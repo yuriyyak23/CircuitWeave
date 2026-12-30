@@ -39,3 +39,21 @@ For `-7 / 4` the quotient is -1 and the remainder is -3. Minimum signed values d
 ### C243 · FG-02/10 · T11 · negative constant powers
 
 Owned helpers and initialized by-value local updates accept signed negative powers of two with magnitude at least two. The quotient uses truncation toward zero and sign reversal. Remainder follows the dividend sign. Identity conversions are required for compound updates. General division and MinValue/-1 retain existing rules. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C243 vectors](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).
+
+### C248 · FG-02 · local choices without escaping targets
+
+PlanChoice accepts bounded pure branches with no externally updated local targets. Branch-private declarations and nested scopes remain local. LowerLocalChoice forks each arm from the same incoming frame and merges declared target values through Select. A local missing a value on either path remains unavailable until a later definite assignment. Reads before initialization retain refusal. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C248 vectors](../../TEST_TODO.md#c248--fg-02--syntheticnotrun).
+
+### C250 · FG-01/04 · captured array receiver
+
+BindArrayCaptures recognizes a unique direct by-value `byte[]` formal captured before conditional index evaluation. The exact CFG capture object is bound to the owning formal. Every use must be an array receiver, with the unique definition reached on every backward path. The source memory analysis resolves the original storage identity and transaction projection skips scalar lowering of this receiver capture. Unknown identities, ambiguous definitions and unsupported aliases retain refusal.
+
+For `a[c ? (i&3) : (j&3)]`, preserve the receiver before evaluating the index and retain each index branch's SSA value. This does not enable general CFG diamond writeback scheduling. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C250 vectors](../../TEST_TODO.md#c250--fg-0104--syntheticnotrun).
+
+### C269 · FG-01/04 · M08 · captured Array.Copy receiver
+
+TransactionArrayCopy preserves a receiver flow-capture reference for the direct framework call shape, including an implicit reference upcast to `System.Array`. TransactionLocalReceivers binds the exact CFG capture and its uses to a by-value `byte[]` formal only when definitions and uses are proven within the declaring region and every incoming path reaches a matching definition. C271 extends this to multiple capture definitions when all definitions have the same type and canonical backing and cover every incoming path. The source analysis and transaction projector consume the same canonical storage identity; unresolved aliases, type mismatches, unsupported uses or incomplete paths refuse. C265 scalar argument bounds remain a separate path. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C269/C271 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).
+
+### C270 · FG-01/04 · M01/M08 · immutable local byte-array view
+
+An immutable local view of an admitted `byte[]` formal resolves to that same canonical backing. It creates no additional bank or independent SSA chain. Captured view receivers preserve the same backing identity through C269/C271 capture binding. Reassignment, escape, different backing, mutable alias and unknown receiver remain outside this profile. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C270 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).

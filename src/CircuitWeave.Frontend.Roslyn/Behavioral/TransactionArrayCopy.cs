@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
@@ -98,6 +99,11 @@ internal readonly record struct TransactionArrayCopy(
     private static IOperation? BackingOperand(IArgumentOperation argument, ITypeSymbol array)
     {
         IOperation value = OwnedConstantLookup.Unwrap(argument.Value);
+        // A conditional later argument can make Roslyn save the already
+        // converted System.Array. This binds call shape only. Both consumers
+        // must still resolve the exact capture to a dominating byte[] formal.
+        if (value is IFlowCaptureReferenceOperation && argument.InConversion.IsIdentity &&
+            SymbolEqualityComparer.Default.Equals(value.Type, array)) return value;
         if (value is IConversionOperation { IsImplicit: true, IsTryCast: false, OperatorMethod: null,
                 Conversion: { Exists: true, IsReference: true, IsUserDefined: false } } conversion &&
             SymbolEqualityComparer.Default.Equals(conversion.Type, array))
@@ -106,7 +112,7 @@ internal readonly record struct TransactionArrayCopy(
         // Backing references are effect-free. Index expressions are evaluated
         // separately in the original call argument order.
         return value is (IParameterReferenceOperation { Parameter.RefKind: RefKind.None } or
-                ILocalReferenceOperation { Local.RefKind: RefKind.None }) &&
+                ILocalReferenceOperation { Local.RefKind: RefKind.None } or IFlowCaptureReferenceOperation) &&
             value.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }
             ? value : null;
     }

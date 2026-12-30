@@ -12,9 +12,21 @@ internal sealed partial class RamInductionAddress
     private readonly int preheader;
     private readonly int latch;
     private readonly ImmutableArray<RamPhaseTransfer> headerInputs;
-    private readonly Dictionary<int, int> predecessors = new();
+    private readonly HashSet<int> bodyPhases = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
+    private abstract record PhiSource(int Phase, string Value)
+    {
+        internal RamBankAccess Input(RamBankAccess use) =>
+            use with { Phase = Phase, Order = int.MaxValue, IndexValue = Value };
+    }
+
+    private sealed record PhiLeaf(RamPhaseTransfer Edge) : PhiSource(Edge.ProducerPhase, Edge.IncomingValueId);
+    private sealed record PhiSplit(RamPhaseBranch Branch, PhiSource Yes, PhiSource No)
+        : PhiSource(Branch.Phase, Branch.ConditionValueId);
+
+    private readonly Dictionary<(int Phase, string Value), PhiSource> joins = new();
+    private readonly Dictionary<int, (RamPhaseBranch Branch, bool Taken)[]> armGuards = new();
     private const int PrefixLength = 3;
     private const int MaximumRingPeriod = 1024;
 
@@ -34,8 +46,10 @@ internal sealed partial class RamInductionAddress
     private readonly record struct AddressFootprint(ulong Cells, int First, int Second, int Third,
         int Tail, int Step, bool Known, RingLayout Ring = default,
         byte[]? SampledCells = null, int SamplePeriod = 0, SegmentedSelect? Select = null,
-        AddressOperation? Operation = null)
+        AddressOperation? Operation = null, AffineCondition? Activity = null)
     {
+        internal bool ActiveAt(int trip) => Activity is not { } guard || guard.At(trip);
+
         internal int CellAt(int trip)
         {
             if (Select is { } choice)
@@ -59,6 +73,7 @@ internal sealed partial class RamInductionAddress
         // stays fixed. Use floor division also for negative values and strides.
         internal int BlockEnd(int trip, int horizon)
         {
+            if (Activity is { } guard) horizon = guard.WindowEnd(trip, horizon);
             if (Select is { } choice)
             {
                 int limit = choice.Condition.WindowEnd(trip, horizon);
@@ -68,7 +83,7 @@ internal sealed partial class RamInductionAddress
             }
             if (Operation is { } op)
                 return op.Left.BlockEnd(trip, op.Right.BlockEnd(trip, horizon));
-            if (Ring.BlockBits == 0) return Period == 0 ? trip + 1 : horizon;
+            if (Ring.BlockBits == 0) return AddressPeriod == 0 ? trip + 1 : horizon;
             long width = 1L << Ring.BlockBits;
             long position = RawAt(trip) & (width - 1);
             long remaining = Step > 0 ? width - 1 - position : position;
@@ -77,13 +92,15 @@ internal sealed partial class RamInductionAddress
 
         // A nonstationary unmasked progression inside the bank can visit
         // at most 64 distinct cells. A constant tail repeats in one trip.
-        internal int Period => Select is not null || Operation is not null ? 0 :
+        internal int Period => Activity.HasValue ? 0 : AddressPeriod;
+        private int AddressPeriod => Select is not null || Operation is not null ? 0 :
             SamplePeriod != 0 ? SamplePeriod : Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
-        internal int PeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
+        internal int PeriodAt(int trip) => Math.Max(Activity?.Period ?? 0, AddressPeriodAt(trip));
+        private int AddressPeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
             // Within the intersection of both windows the periods are powers
             // of two. A moving or blocked operand shortens the window itself.
-            Operation is { } op ? Math.Max(op.Left.PeriodAt(trip), op.Right.PeriodAt(trip)) : Period;
-        internal bool HasBlocks => Select is not null || Operation is not null || Ring.BlockBits != 0;
+            Operation is { } op ? Math.Max(op.Left.PeriodAt(trip), op.Right.PeriodAt(trip)) : AddressPeriod;
+        internal bool HasBlocks => Activity.HasValue || Select is not null || Operation is not null || Ring.BlockBits != 0;
     }
 
     private static int ApplyAddressOperation(string op, int left, int right) => op switch
@@ -111,7 +128,8 @@ internal sealed partial class RamInductionAddress
     private readonly CancellationToken token;
 
     internal RamInductionAddress(RamLoopBound loop, ImmutableArray<RamPhaseOperation> operations,
-        ImmutableArray<RamPhaseTransfer> transfers, CancellationToken token)
+        ImmutableArray<RamPhaseTransfer> transfers, CancellationToken token,
+        IReadOnlyDictionary<string, int>? balancedOffsets = null, ImmutableArray<RamPhaseBranch> branches = default)
     {
         this.loop = loop;
         this.token = token;
@@ -121,20 +139,38 @@ internal sealed partial class RamInductionAddress
         latch = phases[loop.Latch].Phase;
         var controlInputs = loop.Phases.SelectMany(phase => new[] { phase.TrueTarget, phase.FalseTarget }
             .OfType<string>().Distinct().Select(target => (Target: target, phase.Phase))).ToLookup(edge => edge.Target);
-        var current = phases[loop.Header];
-        while (current.Block != loop.Latch && current.TrueTarget is { } next)
+        Dictionary<int, int> predecessors = new();
+        if (balancedOffsets is null)
         {
-            token.ThrowIfCancellationRequested();
-            var targets = controlInputs[next];
-            if (targets.Count() != 1 || targets.Single().Phase != current.Phase) break;
-            var successor = phases[next];
-            if (!predecessors.TryAdd(successor.Phase, current.Phase)) break;
-            current = successor;
+            var current = phases[loop.Header];
+            while (current.Block != loop.Latch && current.TrueTarget is { } next)
+            {
+                token.ThrowIfCancellationRequested();
+                var targets = controlInputs[next];
+                if (targets.Count() != 1 || targets.Single().Phase != current.Phase) break;
+                var successor = phases[next];
+                if (!predecessors.TryAdd(successor.Phase, current.Phase)) break;
+                bodyPhases.Add(successor.Phase);
+                current = successor;
+            }
+        }
+        else
+        {
+            // PeriodicOffsets has established equal path lengths and no side
+            // entries. Treat each arm as potentially active on every trip.
+            foreach (string block in balancedOffsets.Keys)
+            {
+                if (block == loop.Header) continue;
+                int phase = phases[block].Phase;
+                bodyPhases.Add(phase);
+                var inputs = controlInputs[block];
+                if (inputs.Count() == 1) predecessors.Add(phase, inputs.Single().Phase);
+            }
         }
         foreach (RamPhaseOperation operation in operations)
         {
             token.ThrowIfCancellationRequested();
-            if ((operation.Phase == header || operation.Phase == preheader || predecessors.ContainsKey(operation.Phase)) &&
+            if ((operation.Phase == header || operation.Phase == preheader || bodyPhases.Contains(operation.Phase)) &&
                 operation.ResultId is { } value && !definitions.TryAdd((operation.Phase, value), operation))
                 throw new InvalidDataException("Ambiguous RAM address definition.");
         }
@@ -146,6 +182,63 @@ internal sealed partial class RamInductionAddress
                 !incoming.TryAdd((transfer.ConsumerPhase, transfer.ArgumentId), transfer))
                 throw new InvalidDataException("Ambiguous RAM address transfer.");
         }
+        if (balancedOffsets is not null)
+        {
+            var byConsumer = transfers.ToLookup(t => t.ConsumerPhase);
+            var choices = branches.ToDictionary(b => b.Phase);
+            armGuards[header] = [];
+            foreach (string block in balancedOffsets.OrderBy(pair => pair.Value).Select(pair => pair.Key))
+            {
+                token.ThrowIfCancellationRequested();
+                int phase = phases[block].Phase;
+                if (phase == header) continue;
+                // Every predecessor is one enabled edge earlier. Keep only
+                // decisions necessary on every path reaching this phase.
+                var required = controlInputs[block].Select(edge => edge.Phase).ToHashSet();
+                var paths = required.ToDictionary(parent => parent, parent =>
+                {
+                    var path = armGuards[parent];
+                    if (parent == header || !choices.TryGetValue(parent, out var branch)) return path;
+                    return path.Append((branch, branch.TruePhase == phase)).ToArray();
+                });
+                armGuards[phase] = paths.Values.Aggregate((a, b) => a.Intersect(b).ToArray());
+                if (required.Count == 1) continue;
+                // Partition only on a decision proved on every incoming edge
+                // of this subset. Inner decisions need not dominate the whole join.
+                PhiSource? ResolveJoin(RamPhaseTransfer[] edges)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (edges.Length == 1) return new PhiLeaf(edges[0]);
+                    if (edges.Length > 8) return null;
+                    foreach (var (branch, _) in paths[edges[0].ProducerPhase])
+                    {
+                        var yes = edges.Where(e => paths[e.ProducerPhase].Contains((branch, true))).ToArray();
+                        if (yes.Length == 0 || yes.Length == edges.Length) continue;
+                        var no = edges.Where(e => paths[e.ProducerPhase].Contains((branch, false))).ToArray();
+                        if (yes.Length + no.Length != edges.Length) continue;
+                        return ResolveJoin(yes) is { } left && ResolveJoin(no) is { } right
+                            ? new PhiSplit(branch, left, right) : null;
+                    }
+                    return null;
+                }
+                foreach (var group in byConsumer[phase].GroupBy(t => t.ArgumentId, StringComparer.Ordinal))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var representative = group.First();
+                    if (representative.ArgumentOrdinal is not >= 0 ||
+                        group.Any(t => t.ArgumentOrdinal != representative.ArgumentOrdinal) ||
+                        group.Count() != required.Count || !required.SetEquals(group.Select(t => t.ProducerPhase)))
+                        continue;
+                    // Reuse a real edge only when every path proves the same
+                    // defining SSA value or the same signed Int32 literal.
+                    var origin = Origin(representative);
+                    if (origin.HasValue && group.Skip(1).All(t => Origin(t) == origin))
+                        incoming.Add((phase, group.Key), representative);
+                    else if (ResolveJoin(group.ToArray()) is { } join)
+                        joins.Add((phase, group.Key), join);
+                }
+            }
+        }
         headerInputs = transfers.Where(transfer => transfer.ConsumerPhase == header).ToImmutableArray();
         bool HasInductionInput(int producer, string value) =>
             definitions.TryGetValue((producer, value), out var definition) && definition.TypeIdentity == "s32" &&
@@ -156,12 +249,37 @@ internal sealed partial class RamInductionAddress
             HasInductionInput(latch, loop.Increment);
     }
 
+    private (int Phase, string Value, long? Literal)? Origin(RamPhaseTransfer transfer)
+    {
+        int phase = transfer.ProducerPhase, before = int.MaxValue;
+        string value = transfer.IncomingValueId;
+        if (definitions.TryGetValue((phase, value), out var producer)
+            ? transfer.ProducerOrder != producer.Order : transfer.ProducerOrder.HasValue) return null;
+        for (int remaining = 32; remaining > 0; remaining--)
+        {
+            token.ThrowIfCancellationRequested();
+            if (definitions.TryGetValue((phase, value), out var node))
+            {
+                if (node.Order >= before || node.ScalarOperands.IsDefault) return null;
+                if (node.Opcode == "Constant" && node.TypeIdentity == "s32" &&
+                    TryReadConstant(phase, value, before, out long literal)) return (-1, "", literal);
+                if (node.Opcode is not ("Copy" or "UnaryPlus") || node.ScalarOperands is not [var source])
+                    return (phase, value, null);
+                value = source;
+                before = node.Order;
+            }
+            else if (!TryFollowTransfer(ref phase, ref value, ref before))
+                return (phase, value, null);
+        }
+        return null;
+    }
+
     private bool TryGetProgression(RamBankAccess access, int depth, out AddressFootprint proof)
     {
         proof = default;
         // The header can execute when the loop test fails, so the body trip
         // envelope cannot justify a memory access made by the header itself.
-        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase)) return false;
+        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase)) return false;
         int trips = loop.MaximumIterations;
         if (trips < 1 || !TryResolveProgression(access.Phase, access.IndexValue, access.Order, 256,
                 out long first, out long second, out long third, out long tail, out long last)) return false;
@@ -500,7 +618,7 @@ internal sealed partial class RamInductionAddress
     {
         int trips = loop.MaximumIterations;
         if (trips <= 1 || depth is < 1 or > 64 ||
-            !predecessors.ContainsKey(producer.Phase) || !predecessors.ContainsKey(consumer.Phase))
+            !bodyPhases.Contains(producer.Phase) || !bodyPhases.Contains(consumer.Phase))
             return null;
 
         var from = Footprint(producer, depth);
@@ -521,6 +639,25 @@ internal sealed partial class RamInductionAddress
 
         if (proof.Known)
         {
+            // The address and the access predicate are independent proofs.
+            // Unknown predicates leave their accesses live on every visit.
+            AffineCondition? active = null;
+            if (bodyPhases.Contains(access.Phase) && access.GuardValueId is { } guardId &&
+                TryGetAffineCondition(access with { IndexValue = guardId }, out var local))
+                active = local;
+            if (armGuards.TryGetValue(access.Phase, out var arms))
+            {
+                foreach (var arm in arms)
+                {
+                    if (!TryGetAffineCondition(access with { Phase = arm.Branch.Phase, Order = int.MaxValue,
+                        IndexValue = arm.Branch.ConditionValueId }, out var split)) continue;
+                    var prior = active;
+                    active = new AffineCondition(t => split.At(t) == arm.Taken && (prior?.At(t) ?? true),
+                        (t, end) => split.WindowEnd(t, prior?.WindowEnd(t, end) ?? end),
+                        Math.Max(split.Period, prior?.Period ?? 1));
+                }
+            }
+            proof = proof with { Activity = active };
             ulong cells = 0;
             int samples = proof.Period == 0 ? loop.MaximumIterations :
                 Math.Min(loop.MaximumIterations, PrefixLength + proof.Period);
@@ -540,7 +677,7 @@ internal sealed partial class RamInductionAddress
                         footprints.Add(key, proof);
                         return proof;
                     }
-                    cells |= 1UL << cell;
+                    if (proof.ActiveAt(sample)) cells |= 1UL << cell;
                 }
                 visit = boundary;
             }
@@ -567,11 +704,25 @@ internal sealed partial class RamInductionAddress
         return true;
     }
 
+    private bool TryPhiAddress(PhiSource source, RamBankAccess use, int depth,
+        ref (int Selects, int Operations) budget, out AddressFootprint proof, uint observed)
+    {
+        var input = source.Input(use);
+        if (source is not PhiSplit split)
+            return TryGetFootprintTree(input, depth, ref budget, out proof, observed);
+        proof = default;
+        if (budget.Selects-- <= 0 || !TryGetAffineCondition(input, out var predicate) ||
+            !TryPhiAddress(split.Yes, use, depth, ref budget, out var yes, observed) ||
+            !TryPhiAddress(split.No, use, depth, ref budget, out var no, observed)) return false;
+        proof = new(0, 0, 0, 0, 0, 0, true, Select: new(predicate, yes, no));
+        return true;
+    }
+
     private bool TryGetFootprintTree(RamBankAccess access, int depth, ref (int Selects, int Operations) budget,
         out AddressFootprint proof, uint observed = uint.MaxValue)
     {
         if (TryGetUnsegmentedFootprint(access, depth, out proof)) return true;
-        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase) || loop.MaximumIterations < 1)
+        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || loop.MaximumIterations < 1)
             return false;
         // An intermediate induction value need not fit the bank. Only its
         // demanded low bits must repeat. Keep raw values for exact prefix replay.
@@ -598,6 +749,8 @@ internal sealed partial class RamInductionAddress
             token.ThrowIfCancellationRequested();
             if (!definitions.TryGetValue((phase, value), out var definition))
             {
+                if (joins.TryGetValue((phase, value), out var join))
+                    return TryPhiAddress(join, access, depth, ref budget, out proof, observed);
                 if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                 continue;
             }
@@ -697,17 +850,17 @@ internal sealed partial class RamInductionAddress
             int consumerCell = to.CellAt(trip);
             if (sameIteration)
             {
-                if (producerCell == consumerCell) return 0;
+                if (producerCell == consumerCell && from.ActiveAt(trip) && to.ActiveAt(trip)) return 0;
                 continue;
             }
             // Read before recording this trip to enforce strictly positive distance.
-            int previous = latest[consumerCell];
+            int previous = to.ActiveAt(trip) ? latest[consumerCell] : -1;
             if (previous >= 0)
             {
                 nearest = Math.Min(nearest, trip - previous);
                 if (nearest == 1) return nearest;
             }
-            latest[producerCell] = trip;
+            if (from.ActiveAt(trip)) latest[producerCell] = trip;
         }
         return nearest < trips ? nearest : null;
     }
@@ -715,7 +868,7 @@ internal sealed partial class RamInductionAddress
     private bool TryGetRing(RamBankAccess access, int depth, out AddressFootprint ring)
     {
         ring = default;
-        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase) || depth is < 1 or > 64 || loop.MaximumIterations < 1) return false;
+        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || depth is < 1 or > 64 || loop.MaximumIterations < 1) return false;
         int phase = access.Phase;
         int beforeAddress = access.Order;
         string addressValue = access.IndexValue;

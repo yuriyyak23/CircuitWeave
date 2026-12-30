@@ -142,6 +142,29 @@ public sealed partial class HardwareCompiler
         PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, emitRtl, token,
             bindBirSchedule: true, bindSharedSchedule: selection != "dedicated", fullBirSchedule: true);
 
+    /// <summary>Map the unfused periodic bank images of a verified full-BIR candidate.</summary>
+    public Task<RamWritebackCandidate> PipelineFullBirRamWritebackMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, CancellationToken token = default) =>
+        PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, false, token,
+            bindBirSchedule: true, bindSharedSchedule: selection != "dedicated", fullBirSchedule: true,
+            includeMapping: true);
+
+    /// <summary>Check all three retained identities before emitting unfused writeback RTL.</summary>
+    public Task<RamWritebackCandidate> ReplayFullBirRamWritebackMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, string expectedCertificateSha256,
+        string expectedLoweredHwirSha256, string expectedMemoryMappingSha256, bool emitRtl,
+        CancellationToken token = default)
+    {
+        RequireCertificatePin(expectedCertificateSha256);
+        if (expectedLoweredHwirSha256 is not { Length: 64 } || !expectedLoweredHwirSha256.All(char.IsAsciiHexDigitLower) ||
+            expectedMemoryMappingSha256 is not { Length: 64 } || !expectedMemoryMappingSha256.All(char.IsAsciiHexDigitLower))
+            throw new InvalidDataException("Canonical lowered HWIR and mapping pins are required for full-BIR replay.");
+        return PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, expectedCertificateSha256,
+            emitRtl, token, bindBirSchedule: true, bindSharedSchedule: selection != "dedicated",
+            expectedLoweredHwirSha256: expectedLoweredHwirSha256, fullBirSchedule: true, includeMapping: true,
+            expectedMemoryMappingSha256: expectedMemoryMappingSha256);
+    }
+
     /// <summary>Check a shorter enabled-cycle placement against the exact dedicated parent.</summary>
     public async Task<RamWritebackHeaderFusionAnalysis> AnalyzeRamWritebackHeaderFusionAsync(
         HardwareMemoryBirRequest input, CompilerStageStore store, string hwirCheckpoint,
@@ -352,7 +375,8 @@ public sealed partial class HardwareCompiler
         {
             if (bindSharedSchedule == allocation.Units.IsEmpty)
                 throw new InvalidDataException("Certified writeback allocation differs from its profile.");
-            int interval = RamWritebackSchedule.InitiationInterval(loop, token);
+            int interval = RamWritebackSchedule.InitiationInterval(loop, token,
+                allowBalanced: fullBirSchedule && headerFusion == HeaderFusionMode.None);
             if (bindSharedSchedule || fullBirSchedule)
             {
                 certificate = RamWritebackSchedule.Create(plan, reference, allocation, interval, token, fullBirSchedule, reportProfileRefusal);
@@ -378,7 +402,11 @@ public sealed partial class HardwareCompiler
                 expectedCertificateSha256 is not null && certificatePin != expectedCertificateSha256)
                 throw new InvalidDataException("Writeback certificate does not match the retained replay pin.");
             if (fullBirSchedule)
+            {
                 VerifyWritebackController(loop, lookup, token);
+                if (headerFusion == HeaderFusionMode.None && !includeMapping)
+                    RamWritebackMemoryMapping.VerifyUnfusedIssues(reference, plan, certificate, token);
+            }
             if (headerFusion != HeaderFusionMode.None)
             {
                 headerFusionSchedule = RamWritebackSchedule.AnalyzeHeaderFusion(plan, reference, allocation, token, reportProfileRefusal);
@@ -427,9 +455,10 @@ public sealed partial class HardwareCompiler
             if (certificate is null || certificatePin is null)
                 throw new InvalidDataException("A RAM mapping requires the verified writeback certificate.");
             // Validate the mapping against the same frozen HWIR used for emission.
-            // If mapping fails, there is no complete v7 stage to send to the backend.
+            // Only a complete mapping can reach the backend on this path.
             mapping = RamWritebackMemoryMapping.Encode(reference, allocation, mappedCandidate.OpenDesign().Design,
-                plan, planPin, certificate, certificatePin, request, snapshot, mappedCandidate.HwirSha256, selection, token);
+                plan, planPin, certificate, certificatePin, request, snapshot, mappedCandidate.HwirSha256, selection, token,
+                foldHeader: headerFusion == HeaderFusionMode.Materialize);
             mappingSha256 = Convert.ToHexStringLower(SHA256.HashData(mapping));
             token.ThrowIfCancellationRequested();
             if (expectedMemoryMappingSha256 is not null && mappingSha256 != expectedMemoryMappingSha256)
@@ -438,6 +467,12 @@ public sealed partial class HardwareCompiler
                 outcome = await clocked.EmitAsync(mappedCandidate, token).ConfigureAwait(false);
         }
         token.ThrowIfCancellationRequested();
+        if (includeMapping && headerFusion == HeaderFusionMode.None &&
+            outcome.Outcome == CompilerOutcome.CandidateOnly &&
+            (outcome.Candidate is not { } mapped || mappingSha256 is null ||
+             expectedLoweredHwirSha256 is not null && mapped.HwirSha256 != expectedLoweredHwirSha256 ||
+             emitRtl && (mapped.RtlSha256 is not { } rtl || !HardwareBuildSession.IsSha256(rtl))))
+            throw new InvalidDataException("Unfused mapping candidate differs from the verified replay.");
         if (headerFusion == HeaderFusionMode.Materialize &&
             outcome is not ({ Outcome: CompilerOutcome.CandidateOnly, Candidate: not null } or
                 { Outcome: CompilerOutcome.BackendFailed, PartialHwir: not null }))

@@ -873,6 +873,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (sourceBlocks.Length + (explicitEntry ? 1 : 0) + (explicitExit ? 1 : 0) > 64)
                 return Refuse("The explicit memory CFG exceeds its block budget.");
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
+            receivers?.BindArrayCaptures(sourceBlocks, compilation, cancellationToken);
             Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors,
                 cancellationToken, compilation, helpers, out var localUpperBounds);
             int budget = 8192;
@@ -889,6 +890,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 Dictionary<ILocalSymbol, IParameterSymbol> memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
                 Dictionary<ISymbol, TransactionStorageIdentity.Choice> choices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
                 IParameterSymbol? RootArray(IOperation operation) =>
+                    receivers?.IsArrayCapture(operation) == true ? receivers.Backing(operation) :
                     Behavioral.TransactionStorageIdentity.StripIdentity(operation) is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
                         ? receivers.Backing(local)
                         : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method)
@@ -1044,6 +1046,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             low = high = (ulong)constant;
                             return true;
                         }
+                        // Use the range from this exact argument evaluation.
+                        // A union of masks may be larger than any actual offset.
+                        if (index is not null && localUpperBounds.TryGetValue(index, out int upper) &&
+                            upper is >= 0 and <= 16)
+                        {
+                            high = (ulong)upper;
+                            if (localMasks.TryGetValue(index, out uint bits)) high = Math.Min(high, (ulong)bits);
+                            return true;
+                        }
                         if (index is not null && localMasks.TryGetValue(index, out uint possible) && possible <= int.MaxValue)
                         {
                             high = possible;
@@ -1174,7 +1185,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             // retains branch-local field effects and joins their SSA values explicitly.
                             return Visit(shortCircuit.LeftOperand, depth + 1) && Visit(shortCircuit.RightOperand, depth + 1);
                         case IFlowCaptureOperation capture:
-                            return Visit(capture.Value, depth + 1);
+                            return receivers?.IsArrayCapture(capture) == true || Visit(capture.Value, depth + 1);
                         case IFlowCaptureReferenceOperation:
                             // The definition was already visited at its ordered source point.
                             return true;

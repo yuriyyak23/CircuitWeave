@@ -10,7 +10,7 @@ internal sealed partial class RamInductionAddress
         visits = null;
         tailPeriod = 0;
         int trips = loop.MaximumIterations;
-        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase) || depth is < 1 or > 64 || trips < 1)
+        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || depth is < 1 or > 64 || trips < 1)
             return false;
 
         int remainingNodes = 512;

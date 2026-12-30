@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
@@ -51,7 +52,111 @@ internal sealed partial class TransactionLocalReceivers
     private IMethodSymbol? owner;
     private readonly Dictionary<IParameterSymbol, IParameterSymbol> backings = new(SymbolEqualityComparer.Default);
     internal IParameterSymbol Canonical(IParameterSymbol root) => backings.GetValueOrDefault(root, root);
+    // Roslyn saves the array receiver before evaluating a conditional index.
+    // Bind that exact CFG object, never a capture ordinal from another graph.
+    private readonly Dictionary<IOperation, IParameterSymbol> arrayCaptures = new(ReferenceEqualityComparer.Instance);
+    internal bool IsArrayCapture(IOperation operation) => arrayCaptures.ContainsKey(operation);
+
+    internal void BindArrayCaptures(BasicBlock[] blocks, Compilation compilation, CancellationToken token)
+    {
+        if (arrayCaptures.Count != 0) return;
+        List<(BasicBlock Block, IOperation Op)> operations = [];
+        int remaining = 8192;
+        foreach (var block in blocks)
+        foreach (var root in block.Operations.Cast<IOperation?>().Append(block.BranchValue).OfType<IOperation>())
+        foreach (var op in root.DescendantsAndSelf())
+        {
+            token.ThrowIfCancellationRequested();
+            if (--remaining < 0) return; // No binding has been published yet.
+            if (op is IFlowCaptureOperation or IFlowCaptureReferenceOperation) operations.Add((block, op));
+        }
+        var references = operations.Where(item => item.Op is IFlowCaptureReferenceOperation)
+            .ToLookup(item => ((IFlowCaptureReferenceOperation)item.Op).Id);
+        foreach (var group in operations.Where(item => item.Op is IFlowCaptureOperation)
+                     .GroupBy(item => ((IFlowCaptureOperation)item.Op).Id))
+        {
+            token.ThrowIfCancellationRequested();
+            // A conditional receiver may have several definitions, but it
+            // can be erased only if every arm names the same canonical bank.
+            var uses = references[group.Key];
+            if (!uses.Any()) continue;
+            Dictionary<BasicBlock, int> definitions = new();
+            IParameterSymbol? backing = null;
+            ITypeSymbol? capturedType = null;
+            ControlFlowRegion? region = null;
+            foreach (var (definition, op) in group)
+            {
+                token.ThrowIfCancellationRequested();
+                int position = definition.Operations.IndexOf(op);
+                if (position < 0 || op is not IFlowCaptureOperation capture ||
+                    definitions.ContainsKey(definition)) break;
+                ControlFlowRegion? scope = definition.EnclosingRegion;
+                while (scope is not null && !scope.CaptureIds.Contains(group.Key)) scope = scope.EnclosingRegion;
+                if (scope is null || region is not null && !ReferenceEquals(scope, region)) break;
+                region = scope;
+                IOperation value = OwnedConstantLookup.Unwrap(capture.Value);
+                if (value is IConversionOperation { IsImplicit: true, IsTryCast: false, OperatorMethod: null,
+                        Conversion: { Exists: true, IsReference: true, IsUserDefined: false } } conversion &&
+                    SymbolEqualityComparer.Default.Equals(conversion.Type, compilation.GetSpecialType(SpecialType.System_Array)))
+                    value = OwnedConstantLookup.Unwrap(conversion.Operand);
+                // The source pass already rejects reassignment and escape of
+                // local views. Capturing a view retains its original storage.
+                if (TransactionStorageIdentity.ResolveByteArray(value, views, null, owner) is not { } root ||
+                    root.RefKind != RefKind.None || !SymbolEqualityComparer.Default.Equals(root.ContainingSymbol, owner) ||
+                    capture.Value.Type is null ||
+                    capturedType is not null && !SymbolEqualityComparer.Default.Equals(capturedType, capture.Value.Type) ||
+                    backing is not null && !SymbolEqualityComparer.Default.Equals(Canonical(backing), Canonical(root)))
+                    break;
+                definitions.Add(definition, position);
+                capturedType = capture.Value.Type;
+                backing = root;
+            }
+            if (backing is null || region is null || definitions.Count != group.Count()) continue;
+            bool ValidUse((BasicBlock Block, IOperation Op) use)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(use.Op.Type, capturedType)) return false;
+                if (definitions.TryGetValue(use.Block, out int position))
+                {
+                    var definition = use.Block;
+                    IOperation root = use.Op;
+                    while (root.Parent is { } parent) root = parent;
+                    if (!ReferenceEquals(root, definition.BranchValue) && definition.Operations.IndexOf(root) <= position)
+                        return false;
+                }
+                if (use.Op.Parent is IArrayElementReferenceOperation element &&
+                    ReferenceEquals(element.ArrayReference, use.Op))
+                    return use.Op.Type is IArrayTypeSymbol;
+                IOperation operand = use.Op;
+                while (operand.Parent is IConversionOperation or IParenthesizedOperation) operand = operand.Parent;
+                return operand.Parent is IArgumentOperation { Parent: IInvocationOperation call } &&
+                    TransactionArrayCopy.TryBind(call, compilation, out var copy) &&
+                    (ReferenceEquals(copy.Source, use.Op) || ReferenceEquals(copy.Destination, use.Op));
+            }
+            if (!uses.All(ValidUse)) continue;
+
+            // Same-block uses follow the definition. Every other backward
+            // path must reach a definition before leaving the capture region.
+            Stack<BasicBlock> pending = new(uses.Select(use => use.Block));
+            HashSet<BasicBlock> seen = [];
+            bool dominated = true;
+            while (pending.TryPop(out var block))
+            {
+                token.ThrowIfCancellationRequested();
+                if (definitions.ContainsKey(block) || !seen.Add(block)) continue;
+                ControlFlowRegion? scope = block.EnclosingRegion;
+                while (scope is not null && !ReferenceEquals(scope, region)) scope = scope.EnclosingRegion;
+                if (scope is null) { dominated = false; break; }
+                if (block.Predecessors.Length == 0) { dominated = false; break; }
+                foreach (var edge in block.Predecessors) pending.Push(edge.Source);
+            }
+            if (!dominated) continue;
+            foreach (var item in group) arrayCaptures.Add(item.Op, backing);
+            foreach (var use in uses) arrayCaptures.Add(use.Op, backing);
+        }
+    }
+
     internal IParameterSymbol Backing(IOperation? operation) =>
+        operation is not null && arrayCaptures.TryGetValue(operation, out var saved) ? Canonical(saved) :
         Canonical(TransactionStorageIdentity.ResolveByteArray(operation, views, null, owner)
         ?? throw new InvalidDataException("Memory view requires an exact byte-array backing formal."));
 

@@ -2312,3 +2312,127 @@ Source review and `git diff --check` (exit 0, tracked changes) cover the local t
 Редактор Codex Core. Core HEAD `31171a0f7f7b42bb753e78604b44d787606a68f9` с локальными изменениями. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns `RamInductionAddress.cs` and `.PeriodicCondition.cs`. Mixed affine and periodic Boolean guards preserve absolute trip boundaries and periods. Both Select arms constrain alternating calendar windows. Unknown proofs retain baseline ordering. General CFG diamond writeback still refuses InitiationInterval. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
 
 Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C246 QA](../../TEST_TODO.md#c246--fg-0711--a12m13a17--syntheticnotrun).
+
+## C248 · FG-02
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными изменениями документации. `SourceReviewed`, QA `Synthetic/NotRun`. OwnedScalarExpressions.PlanChoice допускает чистые ограниченные ветви без внешних целевых переменных. LowerLocalChoice сохраняет отдельные кадры и удаляет значения без определения на обеих ветвях до последующего присваивания. Чтение без определения сохраняет отказ. [C248 QA](../../TEST_TODO.md#c248--fg-02--syntheticnotrun).
+
+## C249 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными изменениями документации. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamInductionAddress.PeriodicCondition.cs. Signed affine comparisons against bounded 0..63 operands support both orientations. Windows stop at possible envelope entry and replay moving values within the envelope. Both arms and final depth require proof. General CFG diamond writeback still refuses InitiationInterval. FG-06 replay requires approved target and certificate pins. No external schema or writer activation changes.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C249 QA](../../TEST_TODO.md#c249--fg-0711--a12m13a17--syntheticnotrun).
+
+## C247 · FG-03/04
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C247/C250. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow. Direct Int32 index capture snapshots follow CFG regions and predecessor joins. Writes invalidate facts. Unknown captures retain conservative bounds. [C247 QA](../../TEST_TODO.md#c247--fg-0304--syntheticnotrun).
+
+## C250 · FG-01/04
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C247/C250. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns TransactionLocalReceivers.BindArrayCaptures, RoslynMemoryAccessAnalysis and TransactionBoundaryProjector. A unique direct by-value byte-array formal capture retains its identity through conditional index evaluation. Uses must be receiver references with a dominating definition. Unknown aliases, ambiguous captures and general CFG diamond writeback retain refusal. No external schema or writer activation changes. FG-06 replay remains blocked on approved target and certificate pins.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C250 QA](../../TEST_TODO.md#c250--fg-0104--syntheticnotrun).
+
+## C251 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C247/C250/C251. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow. PureIndexValue admits bounded captured references under pure index uses. Capture definitions remain capture-free. BoundCapture checks region and safe uses; Mask joins overapproximated bits. Writes and missing incoming facts invalidate the snapshot. Final SSA address and depth remain independently checked. No external schema or writer activation changes. General CFG diamond writeback remains unsupported.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C251 QA](../../TEST_TODO.md#c251--fg-04--m01--syntheticnotrun).
+
+## C252 · FG-06/07/11 · A12/M11/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C247/C250–C253. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamWritebackSchedule and HardwareCompiler.Writeback. Dedicated full-BIR writeback permits balanced paths with equal enabled-edge offsets and a unique latch. Shared binding, header fusion and mapping retain the straight-line restriction. Both branch edges and canonical phi transfers are checked. Unequal lengths, side exits and nonperiodic entries retain refusal.
+
+## C253 · FG-06/07/11 · A12/M11/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C252/C253. `SourceReviewed`, QA `Synthetic/NotRun`. Same-offset mutually exclusive phases share a whole-bank forwarded image issue. Logical BIR identities, guards, order and memory versions remain distinct. FG-06 replay remains blocked on approved target and certificate pins. No external schema or writer activation changes.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C252 QA](../../TEST_TODO.md#c252--fg-060711--a12m11a17--syntheticnotrun) and [C253 QA](../../TEST_TODO.md#c253--fg-060711--a12m11a17--syntheticnotrun).
+
+## C254 · FG-07/11 · M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C247/C250–C254. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamInductionAddress and PeriodicShift. RamWritebackSchedule passes validated balanced offsets into address analysis. Body phases are conservatively possible on all trips. Join transfers require a common SSA origin or identical signed Int32 literal on every incoming edge. Unknown or mismatched origins retain baseline ordering. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C254 QA](../../TEST_TODO.md#c254--fg-0711--m13a17--syntheticnotrun).
+
+## C255/C257/C258 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C255/C257/C258. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamWritebackSchedule and RamInductionAddress. Dedicated full-BIR accepts one direct two-arm split, distinct incoming address values and a bijective ordinal/id mapping at the join. TraceSplit follows synchronized linear arms through at most 32 phases. Boolean phi and Select conditions use the checked branch witness. Unknown branch values retain conservative both-arm address coverage. Shared, folded-header and mapping profiles retain their earlier limits. Unequal arms, nested splits, malformed phi mappings and unsupported predecessor traces refuse. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C255/C257/C258 QA](../../TEST_TODO.md#c255c257c258--fg-0711--a12m13a17--syntheticnotrun).
+
+## C256 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C256/C259. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow. Nested pure capture dependencies discharge leaf-to-root. Cycles, missing inputs, unsafe uses and region mismatches leave roots unbound. Index masks stay overapproximated.
+
+## C259 · FG-06/07/11 · A12/M11/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C256/C259. `SourceReviewed`, QA `Synthetic/NotRun`. Unfused full-BIR balanced placement supports dedicated allocation and checks shared combinational lanes by ResourceId, instance and cycle. A collision reports ProfileLimit. Missing exact memory refinement retains conservative ordering and is recorded separately. Shared combinational allocations require distinct lane reservations at each offset. Fusion and mapping remain straight-line. No external schema or writer activation changes. Target and certificate pins still block replay integration.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C256 QA](../../TEST_TODO.md#c256--fg-04--m01--syntheticnotrun) and [C259 QA](../../TEST_TODO.md#c259--fg-060711--a12m11a17--syntheticnotrun).
+
+## C260 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C255–C260. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamInductionAddress and its RefinePhaseMemoryOrder consumers. Traced split arms carry activity predicates into footprint cells, same-phase overlap and directed VisitDistance. Producer and consumer activity are intersected with local Select guards. Required common control and memory edges remain. Unknown activity stays conservative. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C260 QA](../../TEST_TODO.md#c260--fg-0711--a12m13a17--syntheticnotrun).
+
+## C261 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C255–C261. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamInductionAddress. Nested balanced joins intersect required branch facts, derive two-input diamonds only from opposite outcomes of one split, and attach path activity to footprint and distance analysis. Missing facts retain conservative ordering. Common required control and memory edges remain.
+
+## C262 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C256/C262. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow. Pure captured references can initialize by-value Int32 locals used in index expressions when value identity and capture provenance match. Captures elsewhere remain unsafe. Unknown dependencies, writes and region exits invalidate the transfer.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C261 QA](../../TEST_TODO.md#c261--fg-0711--a12m13a17--syntheticnotrun) and [C262 QA](../../TEST_TODO.md#c262--fg-04--m01--syntheticnotrun).
+
+## C262 · точность capture assignments
+
+Редактор Codex Core. Capture reference считается допустимым через assignment или initializer только при точном соответствии правой части, чистом выражении и by-value Int32 назначении. Другие uses помечают snapshot unsafe. Уточнение сохранено в [C262 vectors](../../TEST_TODO.md#c262--fg-04--m01--syntheticnotrun).
+
+## C263 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C261–C263. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RamInductionAddress and PeriodicCondition. Recursive phi reconstruction accepts up to eight incoming edges when a shared branch fact partitions the entire current subset into nonempty sides. Leaves retain actual transfer identities. Boolean phi guards use the same tree. Invalid multi-input phi mappings reject the schedule. Unresolved or over-budget trees retain conservative ordering. Common required control and memory dependencies remain.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C263 QA](../../TEST_TODO.md#c263--fg-0711--a12m13a17--syntheticnotrun).
+
+## C264 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C262–C264. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow and Array.Copy admission in RoslynMemoryAccessAnalysis. IndexCaptureFact carries mask, upper and lower facts into a matching by-value Int32 local before invalidation. Existing TryResolveCount decides the bounded copy length. The result depends on Roslyn emitting the expected capture/initializer CFG. Unknown or absent facts preserve refusal.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C264 QA](../../TEST_TODO.md#c264--fg-04--m08--syntheticnotrun).
+
+## C265 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C264/C265. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryIndexDataflow and RoslynMemoryAccessAnalysis.ArrayCopy.OffsetRange. Pure scalar capture arguments retain exact-point bounds. Dynamic offsets use upper bounds in 0..16 intersected with possible bits, then the prior mask fallback. Argument evaluation stays in source order. Count validation precedes extent checks. Array receiver captures do not use this path. Unknown values and unresolved backings retain refusal.
+
+Source review and `git diff --check 31171a0` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C265 QA](../../TEST_TODO.md#c265--fg-04--m08--syntheticnotrun).
+
+## C266 v1 · FG-07/11 · A12/M13/A17 · Proposed
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C252–C266. Core Scheduling owns `RamWritebackSchedule.cs`, `RamWritebackMemoryMapping.cs` and `HardwareCompiler.Writeback.cs`. Core-only `PipelineFullBirRamWritebackMappingAsync` and `ReplayFullBirRamWritebackMappingAsync` support unfused dedicated and combinational shared full-BIR. Both retain request, snapshot, BIR, allocation, plan, certificate, lowered HWIR and mapping identities. Dedicated mapping reuses v1, shared combinational mapping reuses v2. One logical BIR row is kept per access and one forwarded bank image per enabled cycle. Replay requires independent certificate, HWIR and mapping SHA-256 pins, with optional RTL. Unfused, single latch, balanced equal-length paths and no staged ports. C266 mapping supports balanced paths; folded behavior is untouched. No CLI/HB/Studio call, external exchange or publication. Host and target owners still owe FG-06 target and replay pins. Status remains Proposed.
+
+Source review and `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamWritebackSchedule.cs src/CircuitWeave.Orchestration/RamWritebackMemoryMapping.cs src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs` returned exit 0. No build, restore or tests run. [C266 v1 QA](../../TEST_TODO.md#c266-v1--fg-0711--a12m11a17--proposed-syntheticnotrun).
+
+## C267/C268 · FG-06/07/11 · A12/M11/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C267/C268. `SourceReviewed`, QA `Synthetic/NotRun`. C267 (FG-05 A04/A05) shares one physical combinational FU issue across distinct phases only when retained `unit.Id` and offset are equal in unfused full-BIR. Existing shared allocation, PC one-hot, lane and unit are retained; different retained unit at same lane/offset remains `ProfileLimit`. This is a placement conflict, separate from missing exact address refinement. C268 validates ordinary v4/v5 with internal `BindIssues`; `Encode` runs only for optional mapping export, and Row does not serialize the internal guard. Image ID ownership is the minimum phase for each bank/cycle, including rows with unavailable source origin. C266 owns the balanced-path mapping extension; no CLI mapping fields, HB/Studio writer activation, external exchange or publication. FG-06 target/replay pins remain blocked on Host/target owners.
+
+Source review and `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamWritebackSchedule.cs src/CircuitWeave.Orchestration/RamWritebackMemoryMapping.cs src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs` returned exit 0. No build, restore or tests run. [C267/C268 vectors](../../TEST_TODO.md#c267c268--fg-060711--a12m11a17--syntheticnotrun).
+
+## C269-C271 · FG-01/04 · M01/M08
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальными C269-C271. `SourceReviewed`, QA `Synthetic/NotRun`. C269 binds exact captured Array.Copy receivers, including implicit System.Array upcasts, to a dominating by-value byte[] formal. C271 (M10) permits multiple definitions only within one declaring region, with identical captured type and canonical backing, and definitions covering every incoming path. C270 preserves an immutable local byte[] view as that same canonical backing without a new bank or independent SSA chain. Source analysis and transaction projection use the canonical identity. Unknown paths/backings, unsupported uses, reassignment, escape or aliases retain refusal. C265 scalar offset/count bounds stay a separate path.
+
+Source review and `git diff --check 31171a0 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionArrayCopy.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLocalReceivers.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs` returned exit 0. No build, restore or tests run. [C269-C271 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).
+
+## C272 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` с локальным C272. `SourceReviewed`, QA `Synthetic/NotRun`. `RamInductionAddress.PeriodicCondition` proves Boolean equality/inequality between two Boolean SSA conditions, including nested Select/phi resolution, polarity and intersected windows, under the shared 32-step budget. Unknown or over-budget leaves retain conservative dependencies and common required edges.
+
+Source review and `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamInductionAddress.PeriodicCondition.cs` returned exit 0. No build, restore or tests run. [C272 vectors](../../TEST_TODO.md#c272--fg-0711--a12m13a17--syntheticnotrun).
+
+## C273-C275 v1 | FG-05/07/11 | Proposed
+
+Editor Codex Core. Core Scheduling/HWIR owns src/CircuitWeave.Orchestration/{HardwareCompiler.Writeback,HardwareCompiler.FoldedSearch,RamWritebackSchedule,RamWritebackHeaderFusion,RamWritebackMemoryMapping}.cs at de965d382f4bd3f9914a2058f99c4d5d428609be plus local C252-C272 including balanced full-BIR offsets, bank images and shared FU coalescing. Existing PipelineRamWritebackHeaderFusionMappingAsync and shared equivalent, folded search and replay. Permit equal-length acyclic body alternatives with one unconditional latch, pure header, no header shared issue, no staged ports, latch-only writes. Fold the header only. Preserve existing certificate v6/v8, mapping v1/v2, stage and pin domains, source identities, selection, parent and lowered HWIR checks. No change to external readers, flags, writer schemas, publication or custody. No HB or Studio exchange. Approved target and independent replay pins remain external inputs from target owner and Host. Synthetic/NotRun.

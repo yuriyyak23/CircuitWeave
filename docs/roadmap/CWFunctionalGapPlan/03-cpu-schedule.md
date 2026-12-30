@@ -46,3 +46,25 @@
 ### C236 · FG-07 · A12 · conditional address distances
 
 The RAM footprint calendar can derive directed distances across nested affine selections and equality boundaries. Modulo scheduling consumes these distances through the existing writeback dependency path. Unproved shapes retain baseline ordering. Certificate replay remains blocked pending FG-06 target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [Calendar profile](04-loop-banking.md#c236--fg-040711--m01m11m13a17--nested-affine-selection) and [C236 vectors](../../TEST_TODO.md#c236--fg-04060711--m01m11m13a17--syntheticnotrun).
+
+### C252/C253 · FG-06/07/11 · A12/M11/A17 · balanced full-BIR writeback
+
+C252 permits balanced header-to-latch paths only in dedicated full-BIR writeback without shared binding, header fusion or mapping. Every join must have one enabled-edge offset, and the unique latch must return to the header. Both branch control/value edges and their canonical phi transfers remain in the certificate. Unequal path lengths, side exits and nonperiodic entries retain refusal. Other profiles retain their previous straight-line limit.
+
+C253 represents the forwarded whole-bank image once per occupied cycle. Mutually exclusive phases at the same offset share that physical issue while individual BIR access identities, guards, order and memory versions remain distinct. This is a bounded register-bank profile. Certificate replay still requires approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C252/C253 vectors](../../TEST_TODO.md#c252--fg-060711--a12m11a17--syntheticnotrun).
+
+### C259 · FG-06/07/11 · A12/M11/A17 · shared issue placement refusal
+
+At C259, distinct shared units with the same ResourceId/instance and offset were documented as a placement conflict. C267 clarified that distinct phases may share one physical issue only when they have the same retained `unit.Id` and equal offset, on the unfused full-BIR path; existing shared allocation, PC one-hot, lane and unit are retained, and a different retained unit at that same lane/offset still returns ProfileLimit. This is separate from missing exact address refinement, which retains conservative memory order. C266 candidate mapping supports balanced equal-length paths; old linear restrictions apply only to folded-header and older shared-only entry points. C268 confirms ordinary v4/v5 full-BIR paths run internal `BindIssues` without new CLI output fields; `Encode` is optional and only runs for mapping export, whose Row does not serialize the internal guard. Target and certificate pins still block replay integration. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C259 vectors](../../TEST_TODO.md#c259--fg-060711--a12m11a17--syntheticnotrun) and [C267/C268 vectors](../../TEST_TODO.md#c267c268--fg-060711--a12m11a17--syntheticnotrun).
+
+### C261 · FG-07/11 · branch facts at nested joins
+
+Balanced full-BIR address refinement intersects necessary branch facts across every incoming path. It refines two-input phis only when the paths establish opposite outcomes of a common split. Missing common facts preserve conservative edges. The required control and memory edges remain present. General unsupported CFG shapes retain their existing refusal.
+
+### C263 · FG-07/11 · multiway join dependency refinement
+
+A balanced multiway phi can refine memory dependencies only when its incoming set recursively partitions on shared split decisions. Each terminal edge remains tied to its source phase and phi slot. Unknown leaves keep conservative dependencies. Required common control and memory edges stay in the schedule. Full-BIR profile limits and replay pins still apply.
+
+### C266 v1 · FG-07/11 · A12/M11/A17 · Proposed
+
+Core exposes unfused dedicated and combinational shared full-BIR candidate mapping plus replay for balanced equal-length paths. The candidate retains request, snapshot, BIR, allocation, plan, certificate, lowered HWIR and mapping identities. Same-unit issue sharing is limited to the same retained `unit.Id` at the same offset across distinct phases. C268 validates ordinary v4/v5 through internal `BindIssues`; `Encode` is optional and runs only for mapping export, with no internal guard serialized in Row. Image identity is owned by the minimum phase for that bank/cycle even when source origin is unavailable. Replay still requires independent certificate, HWIR and mapping pins, with RTL optional. This is a Core-only candidate. No CLI, HB, Studio, external exchange or publication is wired. Folded-header and older shared-only entry-point restrictions remain. Missing target and replay pins remain assigned to Host and target owners. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C266/C267/C268](../../TEST_TODO.md#c266-v1--fg-0711--a12m11a17--proposed-syntheticnotrun).

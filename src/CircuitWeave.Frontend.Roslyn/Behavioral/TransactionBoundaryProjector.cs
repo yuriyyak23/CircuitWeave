@@ -89,7 +89,8 @@ internal static class TransactionBoundaryProjector
         foreach (TransactionBlock block in bir.Blocks)
         foreach (IFlowCaptureOperation capture in block.Operations.SelectMany(op => op.DescendantsAndSelf()).OfType<IFlowCaptureOperation>())
         {
-                BehavioralScalarType type = Scalar(capture.Value.Type);
+            if (receivers.IsArrayCapture(capture)) continue;
+            BehavioralScalarType type = Scalar(capture.Value.Type);
             if (captureTypes.TryAdd(capture.Id, type)) captureOrder.Add(capture.Id);
             else if (captureTypes[capture.Id] != type)
                 throw new InvalidDataException("Transaction capture definitions disagree about their type.");
@@ -347,6 +348,8 @@ internal static class TransactionBoundaryProjector
                         break;
                     case IVariableDeclarationGroupOperation or IVariableDeclarationOperation:
                         foreach (IOperation child in operation.ChildOperations) Statement(child);
+                        break;
+                    case IFlowCaptureOperation capture when receivers.IsArrayCapture(capture):
                         break;
                     case IFlowCaptureOperation capture:
                         captures[capture.Id] = (Lower(capture.Value), Scalar(capture.Value.Type));

@@ -287,3 +287,41 @@ Roslyn TrySecondaryInductionExtent and transaction TrySecondary accept up to fou
 ### C245 · FG-04 · M01 · unary secondary transforms
 
 Source dependent transforms and transaction SSA normalize `-x` to `0-x` and `~x` to `-1-x`. Each unary transform consumes an arithmetic stage. Signed Int32 intermediate bounds must remain representable. Existing secondary tree budgets and cycle rejection remain. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C245 vectors](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C247 · FG-03/04 · direct conditional index captures
+
+The source index dataflow records Int32 capture bits at their definition point. Direct array index references use the captured snapshot. Region ancestry and all reachable predecessors must agree on availability. Writes and aliases invalidate captured facts. Unknown or unsafe captures retain conservative bounds. For `a[c ? (i&3) : (j&3)]` in a cyclic RAM path, both arms bound the index to 0..3. The final bank depth and SSA address must be proved separately. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C247 vectors](../../TEST_TODO.md#c247--fg-0304--syntheticnotrun).
+
+### C251 · FG-04 · M01 · composed captured index
+
+PureIndexValue admits captured Int32 references in pure array-index expressions only when BoundCapture identifies a safe region binding. Index uses may be nested inside arithmetic. Capture definitions must themselves pass the capture-free purity check. Other uses mark the capture unsafe. Mask joins the captured snapshots and carries an overapproximation through the enclosing operation. Missing predecessor facts, region exits and writes invalidate the proof.
+
+For `a[(c ? (i & 3) : (j & 3)) + 4]`, both branches produce indices in [4,7] at depth 8. Check final SSA addresses and bank depth independently. Unknown captures retain conservative bounds. General CFG diamond writeback scheduling remains unsupported. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C251 vectors](../../TEST_TODO.md#c251--fg-04--m01--syntheticnotrun).
+
+### C256 · FG-04 · M01 · nested pure captures
+
+Nested capture definitions used by array indices are resolved from dependency leaves toward their roots. Every capture must be pure, in a known region and used only by an accepted pure index or capture definition. Cycles, missing dependencies and transitive users of unsafe captures remain unbound. The final Mask is an overapproximation and missing incoming values keep the conservative bound. This extends the direct captured receiver/index work in C247/C250/C251 without changing alias or region rules. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C256 vectors](../../TEST_TODO.md#c256--fg-04--m01--syntheticnotrun).
+
+### C262 · FG-04 · M01 · captured values in by-value Int32 locals
+
+A captured value may feed an Int32 local initializer or assignment when the reference is a pure expression, the destination is by-value Int32 and the value identity matches the assignment. The capture dependency is then discharged leaf-to-root and its mask propagates through the local. Other uses, writes, region escapes and unknown inputs invalidate the proof. Final index bounds remain conservative when any dependency is unresolved. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C262 vectors](../../TEST_TODO.md#c262--fg-04--m01--syntheticnotrun).
+
+### C262 · уточнение захваченных локальных значений
+
+Для захваченного значения проверяется точный узел присваивания или инициализатора переменной: значение ссылки должно совпасть с правой частью, цель должна быть by-value Int32, а целое выражение должно оставаться чистым. Это ограничивает допустимые uses; остальные сохраняют unsafe и conservative результат. [C262 сценарии](../../TEST_TODO.md#c262--fg-04--m01--syntheticnotrun).
+
+### C264 · FG-04 · M08 · captured Array.Copy count facts
+
+When Roslyn emits a CFG with pure Int32 captures and matching by-value local initialization, the index dataflow carries mask, upper and lower bounds from capture to local before invalidation. An upper bound of 8 or 16 can prove a copy count of 16 instead of the looser mask-derived 24. The existing Array.Copy TryResolveCount still decides admission. This profile is conditional on the actual CFG shape. Unknown captures or absent bounds keep the previous refusal. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C264 vectors](../../TEST_TODO.md#c264--fg-04--m08--syntheticnotrun).
+
+### C265 · FG-04 · M08 · captured Array.Copy scalar arguments
+
+For framework Array.Copy, pure scalar capture references may be preserved at their direct argument evaluation sites. OffsetRange first uses the exact argument's numeric upper bound when it is within 0..16, then intersects that bound with the possible-bit mask. A mask-only upper bound remains the fallback. Evaluate scalar arguments in source order, including a named length supplied first. Validate count before checking offset plus count against each extent. This path does not bind array receiver captures. Admission still requires resolved byte-array backings and separate count and backing extent checks. If the expected CFG is absent or facts are unknown, the previous refusal remains. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C265 vectors](../../TEST_TODO.md#c265--fg-04--m08--syntheticnotrun).
+
+### C269 · FG-01/04 · M08 · captured Array.Copy receiver
+
+TransactionArrayCopy retains the exact flow-capture reference for a direct framework Array.Copy receiver, including an implicit reference conversion to System.Array. TransactionLocalReceivers binds it to a by-value byte[] formal only when capture definitions and uses are proven in one declaring region, receiver uses are supported, and every incoming path reaches a definition. C271 extends the capture group to multiple definitions only when every definition has the same captured type and canonical backing and all incoming paths are covered. RoslynMemoryAccessAnalysis and TransactionBoundaryProjector use this same backing identity. Unknown identity, aliases, escape, unsupported uses or incomplete paths retain refusal. This is separate from C265 scalar offset/count capture bounds. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C269/C271 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).
+
+### C270 · FG-01/04 · M01/M08 · immutable local view capture
+
+An immutable local byte[] view of an admitted formal resolves through TransactionStorageIdentity to the same canonical backing. It does not create another logical bank or SSA version chain. C269/C271 receiver captures of that view preserve this backing. Mutable/reassigned views, escapes, ambiguous backing, unsupported receiver uses and non-byte-array storage remain refused. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C270 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).

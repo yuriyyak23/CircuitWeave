@@ -2702,3 +2702,173 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - At depth 8, `i=0..7`, `i<5 && (i&1)==0 ? (i&3) : 7` visits [0,7,2,7,0,7,7,7]. Compare with a separately proved companion in both directions.
 - Check periodic and affine predicates on both sides, switches at period boundaries, true and false arm windows, and same-phase overlap. Verify directed RAW/WAR/WAW across switches. Unsupported general CFG diamonds still refuse InitiationInterval.
 - Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C248 · FG-02 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be`. SourceReviewed. Request independent source-to-BIR checks.
+
+- Check branches containing only private locals, nested scopes and no escaping targets. Check a local initialized on one path then assigned unconditionally after the branch. A read before definite assignment must retain refusal. Check both branch values and effectful branch rejection.
+
+### C249 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be`. SourceReviewed. Request independent calendar checks.
+
+- For `i=0..4095`, `i < ((i&3)+4) ? 0 : 1` visits 0 four times then 1 for the remaining visits. Compare the reversed orientation and descending induction.
+- Check wide affine values below 0, inside 0..63 and above 63. Exercise entry, exit, short horizons, stationary values, both Select arms and directed RAW/WAR/WAW. General CFG diamond writeback must retain InitiationInterval refusal.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C247 · FG-03/04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C247/C250. SourceReviewed. Request independent source-to-SSA checks.
+
+- In a cyclic RAM path, `a[c ? (i&3) : (j&3)]` has index bounds 0..3 on both arms. Check captured values at their definitions and the final address SSA.
+- Check region exit, missing predecessor facts, intervening writes and aliases. Unknown capture inputs must remain conservative.
+
+### C250 · FG-01/04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C247/C250. SourceReviewed. Request independent receiver and transaction checks.
+
+- Use one direct by-value `byte[] a` formal with a conditional index. Verify receiver identity, evaluation order, both index arms and SSA joins.
+- Check distinct arrays, aliases, ref formals, ambiguous captures, region boundaries and missing definitions. Refuse unsupported identities and general CFG diamond writeback scheduling.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C251 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C247/C250/C251. SourceReviewed. Request independent source-to-SSA checks.
+
+- At depth 8, `a[(c ? (i & 3) : (j & 3)) + 4]` has index bounds [4,7]. Check both branch snapshots and the enclosing addition, with final SSA addresses and depth verified separately.
+- Check pure uses, capture-free definitions, conservative mask overapproximation, region exits and missing predecessor facts. Intervening writes, aliased or effectful uses and unknown captures must retain conservative treatment.
+- Check general CFG diamond writeback refusal and forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C252 · FG-06/07/11 · A12/M11/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C252/C253. SourceReviewed. Request independent full-BIR certificate checks.
+
+- Header 0, choice 1, arms 2, join 3, latch 4 give unfused II 5. Check both control/value edges and phi inputs. Reject unequal path lengths, side exits, side entries and noncanonical transfers.
+- Check shared binding, header fusion and mapping retain their prior profile restrictions.
+
+### C253 · FG-06/07/11 · A12/M11/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C252/C253. SourceReviewed. Request independent bank image checks.
+
+- Both mutually exclusive arms at offset 2 read one bank. Check one whole-bank physical image issue and distinct logical access IDs, guards, versions and phi results. Check preservation of untouched cells.
+- Check directed RAW/WAR/WAW, forwarding, commit, retirement and stalls separately. Reject mismatched versions or ambiguous bank identities. FG-06 replay requires approved target and certificate pins.
+- `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C254 · FG-07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C247/C250–C254. SourceReviewed. Request independent balanced-body address checks.
+
+- In a balanced diamond, resolve both phi inputs `p` to the same SSA induction `i` through copies. At depth 4, `i=0..7`, write `a=p&3`, read `b=(p+1)&3` after the join. No same-phase overlap. Minimum positive a→b distance 3, b→a distance 1.
+- Check identical signed literals, differing origins, unequal literals, missing or duplicate phi edges, nonunique ordinals, header accesses and unsupported transfers. Unknown branches must remain possible on every trip.
+- Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C255/C257/C258 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C255/C257/C258. SourceReviewed. Request independent dedicated full-BIR writeback and address checks.
+
+- Check one two-arm split with distinct address values entering one join phi. Require complete, unique ordinal/id mapping across both predecessor edges.
+- Check synchronized arms up to 32 phases and the documented 3→(4→5 | 6→7)→8→9 path. Verify unequal lengths, missing or duplicate inputs and nonbijective mappings refuse. Nested splits must preserve conservative ordering when TraceSplit fails.
+- Check Boolean phi and Select guards against the branch witness. Unknown or mismatched conditions must conservatively include both arms or refuse. Check both branch accesses and the join access for same-phase overlap and directed RAW/WAR/WAW.
+- Shared binding, header fusion and mapping remain outside this extension. General CFG scheduling still refuses. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C256 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C256/C259. SourceReviewed. Request independent source-index dependency checks.
+
+- Check nested pure captures from leaves to root. Verify capture-free definitions, accepted pure uses, known regions and overapproximate masks.
+- Check cycles, missing predecessor facts, effectful or aliased uses and any unsafe transitive dependency remain unknown and keep conservative address bounds.
+
+### C259 · FG-06/07/11 · A12/M11/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C256/C259. SourceReviewed. Request independent dedicated and shared balanced full-BIR placement and memory-order checks.
+
+- For C267, place two distinct phases of the same retained `unit.Id` at the same offset and verify one physical FU issue is reused. Use a different retained unit with the same ResourceId/instance/offset and expect ProfileLimit; differing offsets or instances remain separate lanes.
+- Create a schedule with no exact address refinement but no resource collision. Expect conservative dependency ordering, not placement ProfileLimit.
+- Check two different lanes at the same offset and reuse of a lane at different offsets. C266 candidate mapping covers balanced equal-length paths; folded-header and older shared-only entry points retain their own restrictions. FG-06 replay requires target and certificate pins.
+- `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C260 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C255–C260. SourceReviewed. Request independent source-to-calendar checks.
+
+- For `i=0..7`, P writes address 0 at latch when `(i&3)==0`. Q reads address 0 only in the traced split arm active when `(i&3)==1`. Expected directed distances are P→Q 1 and Q→P 3. Check both arm orientations.
+- Check local Select activity combined with split activity, same-phase overlap, inactive consumers, short horizons and period boundaries.
+- Verify common memory and control edges remain. Unknown guards retain conservative ordering. Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C261 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C261. SourceReviewed. Request independent nested split and address checks.
+
+- Check nested balanced joins with two-input phis whose paths share necessary split facts. Verify inner activity reaches footprints and directed distances with local access guards.
+- Check unrelated conditions, missing/duplicate predecessors, more than two phi inputs and unknown branch facts preserve conservative edges. Common required control and memory edges must remain.
+
+### C262 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C256/C262. SourceReviewed. Request source-to-index checks.
+
+- Verify a pure captured expression initializes a by-value Int32 local used in an array index and preserves the overapproximate mask. Check direct assignment identity.
+- Check captures used outside the index or by-value initializer, aliased writes, region escapes, cycles and missing predecessor facts invalidate the proof and retain conservative bounds.
+- `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C263 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C261–C263. SourceReviewed. Request independent multiway phi and calendar checks.
+
+- Build a three-way balanced join from nested binary splits. Use distinct leaf address values and a Boolean phi with matching split structure. Check every leaf transfer, activity, same-phase overlap and both directed distances.
+- Verify a split is accepted only when it partitions the entire current subset. Check conservative fallback on an unresolved split, ninth distinct input, unknown condition or over-budget tree. Expect schedule rejection on missing/duplicate inputs or mismatched ordinals.
+- Verify common dependencies stay in the graph and check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C262 · уточнение capture assignment / initializer · Synthetic/NotRun
+
+Точное сопоставление operation с правой частью и by-value Int32 целью проверяется в [C262 capture vectors](../../TEST_TODO.md#c262--fg-04--m01--syntheticnotrun). Не считать произвольную ссылку внутри initializer или assignment допустимым use.
+
+### C264 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C264. SourceReviewed. Request a source review of the Roslyn CFG shape and downstream count admission.
+
+- When Roslyn emits a pure Int32 capture feeding a by-value local initializer, verify mask, upper and lower facts reach that local before invalidation.
+- For a path maximum of 8 or 16, verify Array.Copy TryResolveCount derives 16 rather than mask-only 24. Confirm the result against the actual CFG and bounds.
+- Check absent captures, impure definitions, region exit, mutation, missing numeric bounds and unsupported CFG forms retain the prior refusal. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C265 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C264/C265. SourceReviewed. Request source review of the emitted CFG and Array.Copy argument ordering.
+
+- Verify a direct framework Array.Copy call whose scalar source/destination offsets are pure captured Int32 arguments. Check exact-point upper bound 8 or 16 intersected with the possible mask.
+- Check named length first and last in source order when the framework call binds directly. Validate count before extent checks. Array receiver captures must not bind through this scalar path.
+- Check mask fallback for missing numeric bounds and numeric fallback for unknown masks. Reject unproved offsets, unresolved backing identity and extent overflow. Existing TryResolveCount remains the final count gate. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C266 v1 · FG-07/11 · A12/M11/A17 · Proposed · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C252–C266. SourceReviewed. This records a candidate boundary only.
+
+- Check unfused dedicated and combinational shared full-BIR mapping formats. Confirm one logical BIR mapping row per access and one forwarded image per bank and enabled cycle.
+- Check retained request, snapshot, BIR, allocation, plan, certificate, lowered HWIR and mapping identities. Replay must reject mismatched certificate, HWIR or mapping pins. RTL remains optional.
+- Unequal branches, multiple latches, staged ports and unsupported shared profiles retain refusal. Folded scheduling remains unchanged. No CLI/HB/Studio or external exchange is connected. Host/target replay inputs remain missing.
+- `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamWritebackSchedule.cs src/CircuitWeave.Orchestration/RamWritebackMemoryMapping.cs src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs` returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C267/C268 · FG-06/07/11 · A12/M11/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C267/C268. SourceReviewed. Request checks for exact retained-unit sharing and ordinary v4/v5 internal mapping validation.
+
+- Confirm only phases with identical retained `unit.Id` and offset reuse one physical FU issue in unfused full-BIR. Existing shared allocation, PC one-hot, lane and unit remain; a different retained unit at the same ResourceId/instance/offset reports ProfileLimit.
+- Check ordinary v4/v5 full-BIR calls run internal BindIssues without adding CLI mapping fields. Encode is optional for mapping export only, and the serialized Row does not contain its internal guard. Check per-bank/per-cycle image owner is the minimum phase, including SourceOriginUnavailable rows.
+- Preserve C266 equal-length balanced-path, single-latch and no-staged-port limits, plus replay pins and no external writer activation. `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamWritebackSchedule.cs src/CircuitWeave.Orchestration/RamWritebackMemoryMapping.cs src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs` returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C269-C271 · FG-01/04 · M01/M08 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C269-C271. SourceReviewed. Review exact CFG captures and the shared canonical storage identity from source analysis through transaction projection.
+
+- Check a direct Array.Copy whose receiver is a captured byte[] formal and whose Roslyn capture has an implicit reference upcast to System.Array. Verify the exact capture is bound to the backing formal and the expected source/destination use is accepted.
+- Check same-block uses after a standalone definition and reject uses before it. For C271, test multiple capture definitions in one declaring region with identical captured type and canonical backing, and verify every incoming path reaches a matching definition. Missing path definitions, mismatched type/backing, ambiguous captures or unsupported uses retain refusal.
+- For C270, check an immutable local byte[] view maps to the same canonical backing with no new bank or SSA chain. Check reassignment, escape, mutable alias and unknown backing refusal. Keep C265 scalar argument range handling separate.
+- `git diff --check 31171a0` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C272 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `de965d382f4bd3f9914a2058f99c4d5d428609be` plus local C272. SourceReviewed. Request calendar checks for Boolean SSA equality/inequality.
+
+- Check two independently proved Boolean SSA values under `==` and `!=`, including nested Select and phi sources, operand reversal and negation. Verify output polarity and window/period intersection.
+- Exercise exactly 32 proof steps and the over-budget boundary. Unknown leaves keep conservative dependencies and common required control/memory edges.
+- `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamInductionAddress.PeriodicCondition.cs` returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.

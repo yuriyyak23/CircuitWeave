@@ -106,58 +106,70 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return value.ConstantValue.Value is sbyte or byte or short or ushort or char or int or uint;
     }
 
+    // A bitwise union can exceed the numeric bound (for example 8 | 16).
+    // Keep independently proved count bounds across the same capture edges.
+    private readonly record struct IndexCaptureFact(uint Bits, int? Upper, int? Lower)
+    {
+        internal IndexCaptureFact Merge(IndexCaptureFact other) => new(Bits | other.Bits,
+            Upper is int a && other.Upper is int b ? Math.Max(a, b) : null,
+            Lower is int c && other.Lower is int d ? Math.Min(c, d) : null);
+    }
+
     // Re-evaluating an expression from the post-scan facts is valid only when
     // none of its operands can change a local during evaluation.
-    private static bool PureIndexValue(IOperation? value, Func<IInvocationOperation, bool>? pureCall = null) => value switch
+    private static bool PureIndexValue(IOperation? value, Func<IInvocationOperation, bool>? pureCall = null,
+        Func<CaptureId, bool>? captured = null) => value switch
     {
         { ConstantValue: { HasValue: true, Value: sbyte or byte or short or ushort or char or int or uint } } => true,
         ILiteralOperation => true,
+        IFlowCaptureReferenceOperation { Type.SpecialType: SpecialType.System_Int32 } reference =>
+            captured?.Invoke(reference.Id) == true,
         ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
-        IParenthesizedOperation group => PureIndexValue(group.Operand, pureCall),
+        IParenthesizedOperation group => PureIndexValue(group.Operand, pureCall, captured),
         IConversionOperation { OperatorMethod: null } conversion
             when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                  (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
                  (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                      conversion, out _, out _, out _)) =>
-            PureIndexValue(conversion.Operand, pureCall),
+            PureIndexValue(conversion.Operand, pureCall, captured),
         IUnaryOperation { OperatorMethod: null, IsLifted: false,
             OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.BitwiseNegation } unary
             when (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) &&
                  TryIntegralShape(unary.Type, out _, out _) &&
                  SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) =>
-            PureIndexValue(unary.Operand, pureCall),
+            PureIndexValue(unary.Operand, pureCall, captured),
         IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
             OperatorKind: UnaryOperatorKind.Minus, Type.SpecialType: SpecialType.System_Int32 } negate
             when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
-            PureIndexValue(negate.Operand, pureCall),
+            PureIndexValue(negate.Operand, pureCall, captured),
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
-            PureIndexValue(checkedIdentity.LeftOperand, pureCall),
+            PureIndexValue(checkedIdentity.LeftOperand, pureCall, captured),
         IBinaryOperation nonnegativeDivision
             when RoslynScalarOperationFacts.TryNonnegativePowerOfTwoDivisor(nonnegativeDivision, out _) =>
-            PureIndexValue(nonnegativeDivision.LeftOperand, pureCall) &&
-            PureIndexValue(nonnegativeDivision.RightOperand, pureCall),
+            PureIndexValue(nonnegativeDivision.LeftOperand, pureCall, captured) &&
+            PureIndexValue(nonnegativeDivision.RightOperand, pureCall, captured),
         IBinaryOperation checkedDivision
             when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
-            PureIndexValue(checkedDivision.LeftOperand, pureCall),
+            PureIndexValue(checkedDivision.LeftOperand, pureCall, captured),
         IBinaryOperation checkedShift
             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift) =>
-            PureIndexValue(checkedShift.LeftOperand, pureCall) && PureIndexValue(checkedShift.RightOperand, pureCall),
+            PureIndexValue(checkedShift.LeftOperand, pureCall, captured) && PureIndexValue(checkedShift.RightOperand, pureCall, captured),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                 BinaryOperatorKind.And or
                 BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
-            PureIndexValue(binary.LeftOperand, pureCall) && PureIndexValue(binary.RightOperand, pureCall),
+            PureIndexValue(binary.LeftOperand, pureCall, captured) && PureIndexValue(binary.RightOperand, pureCall, captured),
         IInvocationOperation call when pureCall?.Invoke(call) == true =>
-            call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall)),
+            call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall, captured)),
         IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no } choice
             when Behavioral.BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
                  Behavioral.OwnedScalarExpressions.Total(choice.Condition) =>
-            PureIndexValue(yes, pureCall) && PureIndexValue(no, pureCall),
+            PureIndexValue(yes, pureCall, captured) && PureIndexValue(no, pureCall, captured),
         _ => false
     };
 
@@ -182,33 +194,95 @@ public sealed partial class BoundedRoslynHardwareFrontend
         upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)>> transfers = new();
         Dictionary<CaptureId, ControlFlowRegion> captureRegions = new();
+        Dictionary<CaptureId, HashSet<CaptureId>> dependencies = new();
+        int collectionBudget = 8192;
         HashSet<CaptureId> unsafeCaptures = new();
+        HashSet<IOperation> indexReferences = new(ReferenceEqualityComparer.Instance);
+        bool BoundCapture(CaptureId id) => captureRegions.ContainsKey(id) && !unsafeCaptures.Contains(id);
+        bool IsByValueIntInitializer(IOperation reference)
+        {
+            IOperation value = reference;
+            while (value.Parent is { } parent && parent is not (ISimpleAssignmentOperation or IVariableInitializerOperation))
+                value = parent;
+            ILocalSymbol? target = value.Parent switch
+            {
+                ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation assignment } write
+                    when ReferenceEquals(write.Value, value) => assignment.Local,
+                IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declarator } initializer
+                    when ReferenceEquals(initializer.Value, value) => declarator.Symbol,
+                _ => null
+            };
+            return target is { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } &&
+                PureIndexValue(value, captured: static _ => true);
+        }
         foreach (BasicBlock block in blocks)
         {
             token.ThrowIfCancellationRequested();
             void Collect(IOperation operation, int depth)
             {
-                if (depth > 64) return;
+                if (--collectionBudget < 0 || depth > 64)
+                    throw new InvalidOperationException("Memory index capture analysis exceeded the CFG operation budget.");
                 if (operation is IFlowCaptureOperation capture &&
                     capture.Value.Type?.SpecialType == SpecialType.System_Int32)
                 {
                     ControlFlowRegion? region = block.EnclosingRegion;
                     while (region is not null && !region.CaptureIds.Contains(capture.Id)) region = region.EnclosingRegion;
-                    if (region is null || !PureIndexValue(capture.Value) ||
+                    if (region is null ||
                         captureRegions.TryGetValue(capture.Id, out var prior) && !ReferenceEquals(prior, region))
                         unsafeCaptures.Add(capture.Id);
                     else captureRegions[capture.Id] = region;
+                    if (!dependencies.TryGetValue(capture.Id, out var inputsForCapture))
+                        dependencies.Add(capture.Id, inputsForCapture = []);
+                    if (!PureIndexValue(capture.Value, captured: static _ => true))
+                        unsafeCaptures.Add(capture.Id);
+                    else
+                        foreach (var nested in capture.Value.DescendantsAndSelf().OfType<IFlowCaptureReferenceOperation>())
+                        {
+                            indexReferences.Add(nested);
+                            inputsForCapture.Add(nested.Id);
+                        }
+                }
+                // A reference must occur in a pure index or a pure by-value
+                // capture or local initializer. Other uses invalidate its identity.
+                if (operation is IArrayElementReferenceOperation { Indices: [var index] } &&
+                    PureIndexValue(index, captured: static _ => true))
+                    foreach (var use in index.DescendantsAndSelf().OfType<IFlowCaptureReferenceOperation>())
+                        indexReferences.Add(use);
+                // Only scalar arguments of the exact framework overload are
+                // by-value consumers. Array backing captures remain excluded.
+                if (operation is IInvocationOperation call &&
+                    Behavioral.TransactionArrayCopy.TryBind(call, compilation, out var copy))
+                {
+                    foreach (var (_, scalar) in copy.ScalarArguments(call))
+                        if (PureIndexValue(scalar, captured: static _ => true))
+                            foreach (var use in scalar.DescendantsAndSelf().OfType<IFlowCaptureReferenceOperation>())
+                                indexReferences.Add(use);
                 }
                 if (operation is IFlowCaptureReferenceOperation reference &&
-                    !(reference.Parent is IArrayElementReferenceOperation access &&
-                      access.Indices.Any(index => ReferenceEquals(index, reference))))
-                    unsafeCaptures.Add(reference.Id);
+                    !indexReferences.Contains(reference) && IsByValueIntInitializer(reference))
+                    indexReferences.Add(reference);
+                else if (operation is IFlowCaptureReferenceOperation unsafeReference && !indexReferences.Contains(unsafeReference))
+                    unsafeCaptures.Add(unsafeReference.Id);
                 foreach (IOperation child in operation.ChildOperations)
                     Collect(child, depth + 1);
             }
             foreach (IOperation operation in block.Operations) Collect(operation, 0);
             if (block.BranchValue is { } branch) Collect(branch, 0);
         }
+        // Discharge definitions from leaves to roots. Cycles, missing inputs
+        // and all transitive users of unsafe snapshots remain unresolved.
+        var usersByInput = dependencies.SelectMany(pair => pair.Value.Select(id => (Input: id, User: pair.Key)))
+            .ToLookup(edge => edge.Input, edge => edge.User);
+        Queue<CaptureId> ready = new(dependencies.Keys.Where(id => BoundCapture(id) && dependencies[id].Count == 0));
+        while (ready.TryDequeue(out var resolved))
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var user in usersByInput[resolved])
+                if (dependencies[user].Remove(resolved) && dependencies[user].Count == 0 && BoundCapture(user))
+                    ready.Enqueue(user);
+        }
+        foreach (var pair in dependencies)
+            if (pair.Value.Count != 0) unsafeCaptures.Add(pair.Key);
         int budget = 8192;
         bool needsNumericCopyBounds = false;
         foreach (BasicBlock block in blocks)
@@ -270,14 +344,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         actions.Add((argument.Local, null, false, false));
                         break;
                     case IInvocationOperation copyCall when Behavioral.TransactionArrayCopy.TryBind(copyCall, compilation, out var copy):
-                        needsNumericCopyBounds |= copy.Count < 0;
+                        needsNumericCopyBounds |= copy.Count < 0 ||
+                            !Behavioral.TransactionArrayCopy.TryConstantIndex(copy.SourceIndex, out _) ||
+                            !Behavioral.TransactionArrayCopy.TryConstantIndex(copy.DestinationIndex, out _);
                         foreach (var (_, index) in copy.ScalarArguments(copyCall))
                         {
                             Scan(index, depth + 1);
                             // Count controls which lanes execute but is not an address.
                             // Snapshot its reaching local mask at this exact argument
                             // position, after earlier actuals and before later actuals.
-                            if (PureIndexValue(index, IsOwnedHelper)) actions.Add((null, index, true, false));
+                            if (PureIndexValue(index, IsOwnedHelper, BoundCapture)) actions.Add((null, index, true, false));
                         }
                         actions.Add((null, null, false, true));
                         break;
@@ -295,9 +371,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         Scan(index, depth + 1);
                         IOperation indexedValue = index;
                         if (indexedValue?.Type?.SpecialType == SpecialType.System_Int32 &&
-                            (indexedValue is IFlowCaptureReferenceOperation reference && captureRegions.ContainsKey(reference.Id) &&
-                                !unsafeCaptures.Contains(reference.Id) ||
-                             PureIndexValue(indexedValue, IsOwnedHelper) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                            (PureIndexValue(indexedValue, IsOwnedHelper, BoundCapture) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
                                 op is IConversionOperation { OperatorMethod: null } conversion &&
@@ -311,12 +385,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 helperIndexRoots.Add(indexedValue);
                         }
                         break;
-                    case IAssignmentOperation assignment:
-                        foreach (IOperation child in assignment.ChildOperations) Scan(child, depth + 1);
+                    case IAssignmentOperation otherAssignment:
+                        foreach (IOperation child in otherAssignment.ChildOperations) Scan(child, depth + 1);
                         actions.Add((null, null, false, true));
                         break;
-                    case IIncrementOrDecrementOperation increment:
-                        foreach (IOperation child in increment.ChildOperations) Scan(child, depth + 1);
+                    case IIncrementOrDecrementOperation otherIncrement:
+                        foreach (IOperation child in otherIncrement.ChildOperations) Scan(child, depth + 1);
                         actions.Add((null, null, false, true));
                         break;
                     default:
@@ -342,6 +416,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             [entry] = new(SymbolEqualityComparer.Default)
         };
+        Dictionary<BasicBlock, Dictionary<CaptureId, IndexCaptureFact>> captureInputs = new() { [entry] = new() };
         Queue<BasicBlock> pending = new Queue<BasicBlock>();
         HashSet<BasicBlock> queued = new HashSet<BasicBlock> { entry };
         pending.Enqueue(entry);
@@ -353,8 +428,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             Dictionary<ILocalSymbol, uint> facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
             Dictionary<ILocalSymbol, int> numericFacts = new Dictionary<ILocalSymbol, int>(upperInputs[block], SymbolEqualityComparer.Default);
             Dictionary<ILocalSymbol, int> numericMinimums = new Dictionary<ILocalSymbol, int>(lowerInputs[block], SymbolEqualityComparer.Default);
+            Dictionary<CaptureId, IndexCaptureFact> captureFacts = new(captureInputs[block]);
             uint Mask(IOperation? value) =>
-                value is not ICompoundAssignmentOperation && !PureIndexValue(value) ? uint.MaxValue : value switch
+                value is IFlowCaptureReferenceOperation reference ? (captureFacts.TryGetValue(reference.Id, out var saved) ? saved.Bits : uint.MaxValue) :
+                value is not ICompoundAssignmentOperation && !PureIndexValue(value, captured: BoundCapture) ? uint.MaxValue : value switch
             {
                 IOperation constant when TryConstantMask(constant, out uint bits) =>
                     NormalizeIntegralMask(bits, constant.Type),
@@ -978,7 +1055,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     return shiftUpdate.OperatorKind != BinaryOperatorKind.LeftShift ? shiftInput : null;
                 }
-                if (!PureIndexValue(value, IsOwnedHelper)) return null;
+                if (frame is null && value is IFlowCaptureReferenceOperation reference)
+                    return captureFacts.TryGetValue(reference.Id, out var snapshot) ? snapshot.Upper : null;
+                if (!PureIndexValue(value, IsOwnedHelper, BoundCapture)) return null;
                 if (value is IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no })
                     return Bound(yes) is int onTrue && Bound(no) is int onFalse ? Math.Max(onTrue, onFalse) : null;
                 if (value is IParameterReferenceOperation parameter && frame is not null &&
@@ -1087,7 +1166,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         return beforeDecrement - 1;
                     return null;
                 }
-                if (!PureIndexValue(value, IsOwnedHelper)) return null;
+                if (frame is null && value is IFlowCaptureReferenceOperation reference)
+                    return captureFacts.TryGetValue(reference.Id, out var snapshot) ? snapshot.Lower : null;
+                if (!PureIndexValue(value, IsOwnedHelper, BoundCapture)) return null;
                 int? Minimum(IOperation operand) => LowerBound(operand, depth + 1, frame, frameLower);
                 int? Maximum(IOperation operand) => UpperBound(operand, depth + 1, frame, frameLower: frameLower);
                 if (value.ConstantValue is { HasValue: true, Value: int constant } && constant >= 0 && constant <= 16)
@@ -1361,11 +1442,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 return NormalizeIntegralMask(result, left.Type);
             }
-            remaining -= transfers[block].Count + facts.Count + numericFacts.Count + numericMinimums.Count + 1;
+            remaining -= transfers[block].Count + facts.Count + numericFacts.Count + numericMinimums.Count + captureFacts.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
             foreach ((ILocalSymbol? local, IOperation? value, bool read, bool update) in transfers[block])
             {
-                if (read)
+                if (value is IFlowCaptureOperation capture)
+                {
+                    // Snapshot at the definition, without re-evaluating the source
+                    // after control flow reaches the array index.
+                    uint bits = Mask(capture.Value);
+                    int? maximum = needsNumericCopyBounds ? UpperBound(capture.Value) : null;
+                    int? minimum = maximum.HasValue ? LowerBound(capture.Value) : null;
+                    if (bits == uint.MaxValue && !maximum.HasValue) captureFacts.Remove(capture.Id);
+                    else captureFacts[capture.Id] = new(bits, maximum, minimum);
+                }
+                else if (read)
                 {
                     uint useMask = Mask(value);
                     if (value is not null && helperIndexRoots.Contains(value) && value.Type?.SpecialType == SpecialType.System_Int32 &&
@@ -1385,15 +1476,19 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 else if (local is { RefKind: RefKind.None } && TryIntegralShape(local.Type, out _, out _))
                 {
-                    // A nested mutation already had its own transfer. Do not
-                    // evaluate its expression again against post-update facts.
-                    bool available = value is not null && (update || PureIndexValue(value, IsOwnedHelper));
+                    // Resolve the initializer before invalidating capture snapshots.
+                    // The local receives this value even though later uses cannot
+                    // depend on the capture id itself.
+                    bool available = value is not null &&
+                        (update || PureIndexValue(value, IsOwnedHelper, BoundCapture));
                     uint bits = !available ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
                     int? upper = needsNumericCopyBounds && available && value is not null &&
                         SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
                         ? UpperBound(value, update: update) : null;
                     int? lower = upper.HasValue
                         ? LowerBound(value, update: update) : null;
+                    // Resolve all three facts at the same point before the write.
+                    captureFacts.Clear();
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
                     if (upper is { } knownUpper) numericFacts[local] = knownUpper;
@@ -1402,6 +1497,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         numericMinimums[local] = knownLower;
                     else numericMinimums.Remove(local);
                 }
+                else if (update || local is not null) captureFacts.Clear();
             }
             foreach (BasicBlock next in successors[block])
             {
@@ -1411,6 +1507,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
                     upperInputs.Add(next, new(numericFacts, SymbolEqualityComparer.Default));
                     lowerInputs.Add(next, new(numericMinimums, SymbolEqualityComparer.Default));
+                    captureInputs.Add(next, captureFacts.Where(pair => captureRegions.TryGetValue(pair.Key, out var region) &&
+                        IsRegionAncestor(region, next.EnclosingRegion)).ToDictionary(pair => pair.Key, pair => pair.Value));
                     changed = true;
                 }
                 else
@@ -1454,6 +1552,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         int minimum = Math.Min(prior, incoming);
                         if (minimum == prior) continue;
                         lowerMerged[local] = minimum;
+                        changed = true;
+                    }
+                    // Every reachable predecessor must supply the capture in its
+                    // declaring region. Missing and unknown snapshots are dropped.
+                    Dictionary<CaptureId, IndexCaptureFact> captureMerged = captureInputs[next];
+                    foreach ((CaptureId id, IndexCaptureFact prior) in captureMerged.ToArray())
+                    {
+                        if (!captureFacts.TryGetValue(id, out var incoming) ||
+                            !captureRegions.TryGetValue(id, out var region) || !IsRegionAncestor(region, next.EnclosingRegion))
+                        {
+                            captureMerged.Remove(id);
+                            changed = true;
+                            continue;
+                        }
+                        var union = prior.Merge(incoming);
+                        if (union == prior) continue;
+                        if (union.Bits == uint.MaxValue && !union.Upper.HasValue) captureMerged.Remove(id);
+                        else captureMerged[id] = union;
                         changed = true;
                     }
                 }

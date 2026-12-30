@@ -46,6 +46,8 @@ internal sealed partial class RamInductionAddress
             token.ThrowIfCancellationRequested();
             if (!definitions.TryGetValue((phase, value), out var definition))
             {
+                if (joins.TryGetValue((phase, value), out var join))
+                    return TryPhiCondition(join, use, negate, ref budget, out condition);
                 if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                 continue;
             }
@@ -68,14 +70,8 @@ internal sealed partial class RamInductionAddress
             if (definition.Opcode == "Select" && definition.ScalarOperands is [var test, var yes, var no])
             {
                 var input = use with { Phase = phase, Order = definition.Order, IndexValue = test };
-                if (!TryGetAffineCondition(input, ref budget, out var predicate) ||
-                    !TryGetAffineCondition(input with { IndexValue = yes }, ref budget, out var onTrue) ||
-                    !TryGetAffineCondition(input with { IndexValue = no }, ref budget, out var onFalse)) return false;
-                condition = new(
-                    t => negate ^ (predicate.At(t) ? onTrue.At(t) : onFalse.At(t)),
-                    (t, end) => predicate.WindowEnd(t, onTrue.WindowEnd(t, onFalse.WindowEnd(t, end))),
-                    Math.Max(predicate.Period, Math.Max(onTrue.Period, onFalse.Period)));
-                return true;
+                return TrySelectCondition(input, input with { IndexValue = yes }, input with { IndexValue = no },
+                    negate, ref budget, out condition);
             }
             if (definition.Opcode is "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" &&
                 definition.ScalarOperands is [var lhs, var rhs])
@@ -113,7 +109,19 @@ internal sealed partial class RamInductionAddress
                         Math.Max(1, Math.Max(x.Period, y.Period)));
                     return true;
                 }
-                if (!boundedLeft && !boundedRight) return false;
+                if (!boundedLeft && !boundedRight)
+                {
+                    // Equality also accepts Boolean operands. Both sides must
+                    // independently resolve as bool in this same SSA budget.
+                    if (definition.Opcode is not ("Equal" or "NotEqual") ||
+                        !TryGetAffineCondition(input, ref budget, out var firstPredicate) ||
+                        !TryGetAffineCondition(other, ref budget, out var secondPredicate)) return false;
+                    bool invertEquality = negate ^ (definition.Opcode == "NotEqual");
+                    condition = new(t => invertEquality ^ (firstPredicate.At(t) == secondPredicate.At(t)),
+                        (t, end) => firstPredicate.WindowEnd(t, secondPredicate.WindowEnd(t, end)),
+                        Math.Max(firstPredicate.Period, secondPredicate.Period));
+                    return true;
+                }
                 var narrow = boundedLeft ? x : y;
                 var wide = boundedLeft ? other : input;
                 var bounded = boundedLeft ? input : other;
@@ -215,6 +223,37 @@ internal sealed partial class RamInductionAddress
         }
         return false;
     }
+
+    private bool TryPhiCondition(PhiSource source, RamBankAccess use, bool negate,
+        ref int budget, out AffineCondition condition)
+    {
+        var input = source.Input(use);
+        if (source is not PhiSplit split)
+            return TryGetAffineCondition(input, ref budget, out condition);
+        condition = default;
+        if (!TryGetAffineCondition(input, ref budget, out var predicate) ||
+            !TryPhiCondition(split.Yes, use, false, ref budget, out var yes) ||
+            !TryPhiCondition(split.No, use, false, ref budget, out var no)) return false;
+        condition = SelectCondition(predicate, yes, no, negate);
+        return true;
+    }
+
+    private bool TrySelectCondition(RamBankAccess test, RamBankAccess whenTrue, RamBankAccess whenFalse,
+        bool negate, ref int budget, out AffineCondition condition)
+    {
+        condition = default;
+        if (!TryGetAffineCondition(test, ref budget, out var predicate) ||
+            !TryGetAffineCondition(whenTrue, ref budget, out var onTrue) ||
+            !TryGetAffineCondition(whenFalse, ref budget, out var onFalse)) return false;
+        condition = SelectCondition(predicate, onTrue, onFalse, negate);
+        return true;
+    }
+
+    private static AffineCondition SelectCondition(AffineCondition predicate, AffineCondition onTrue,
+        AffineCondition onFalse, bool negate) => new(
+            t => negate ^ (predicate.At(t) ? onTrue.At(t) : onFalse.At(t)),
+            (t, end) => predicate.WindowEnd(t, onTrue.WindowEnd(t, onFalse.WindowEnd(t, end))),
+            Math.Max(predicate.Period, Math.Max(onTrue.Period, onFalse.Period)));
 
     private delegate bool ResolvePeriodicOperand(RamBankAccess use, uint bits,
         [NotNullWhen(true)] out Func<int, int>? valueAt, out int period);
