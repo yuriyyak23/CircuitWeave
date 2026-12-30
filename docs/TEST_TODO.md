@@ -3438,3 +3438,19 @@ C276/C277 source review at Core HEAD `357c26c4b09a63a1360a57a5e8f618927a842015` 
 ### C410 · FG-04 · локальные таблицы в scalar CFG
 
 Проверить acyclic scalar CFG `if` с одним shared local table, созданной до ветвления и читаемой на обеих ветвях, затем после join. Точное `IArrayCreationOperation` должно сохраниться через все predecessor по `ReferenceEquals`; scalar local phi остаётся. Два разных branch-local создания, разные type/tree/span, loop, escape, неподходящая ownership и более 16 array declarators должны отказать. Линейный метод остаётся source projection. Сопоставить корректность `cfg.OriginalOperation` source identity и локального `TryLocalTable` proof.
+
+## C411–C417 · FG-04 · M03/M04/M05 · Synthetic/NotRun
+
+Редактор Codex Core. Проверен HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` с промежуточной реализацией C411–C414 и локальными изменениями C411–C417. Статус SourceReviewed, входы Synthetic. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+### C411–C412 · форма и адресация строк
+
+Для `int[][] t = new[] { new[] { 10, 11 }, new[] { 20, 21, 22 } }` сверить константы `t[0][1] == 11` и `t[1][2] == 22`. Для `t[x & 1][y & 1]` проверить адреса 0–3, слова ROM, порядок вычислений и эквивалентный `Select`. `t[0][2]` должен получить отказ, хотя плоский адрес 2 существует. Сверить суммы длин 256 и 257, нулевое заполнение, скобки вокруг строки, отсутствие инициализатора внешнего массива, пустую строку, `null`, повторное использование строки, запись, захват и передачу по ссылке.
+
+### C413–C416 · размеры строк и связанные индексы
+
+Для `t[r].Length`, `t[r].Rank`, `t[r].GetLength(0)`, `t[r].GetLowerBound(0)` и `t[r].GetUpperBound(0)` проверить значения для каждой достижимой строки. Отказать для непостоянной/отрицательной оси и оси 1. Для одинакового стабильного bool selector проверить парные row/column choices, включая обратную полярность и выход одной ветви за короткую строку. Положительный from-end случай: `t[x & 1][t[x & 1].Length - 1]`; отдельно `t[x & 1][t[x & 1].GetUpperBound(0) - 0]`. Проверить отказ при разных выражениях row index, разных row lengths, k за границами и превышении proof budget. Проверить preflight, owned closure, packed path и scalar path с одной `Compilation`.
+
+### C417 · одинаковые слова и выбор смещения
+
+Для `new[] { new[] { 7, 7 }, new[] { 7, 7, 7 } }` при допустимых индексах сравнить результат с Constant и убедиться, что динамические row/column expressions всё равно вычисляются ровно один раз. Для равномерных префиксов длины 4 проверить row*4 как `ShiftLeft`; для stride 3 — `Multiply`; stride 1 — прямой row index. При разной длине до Last проверить ROM/Select offsets. Убедиться, что длина последней строки не меняет её prefix offset. Это проверяет scalar BIR lowering; бюджетный выбор RAM target остаётся NotRun и открыт.

@@ -68,9 +68,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
         {
             case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, Tables, out int size):
                 return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
-            case IPropertyReferenceOperation rowProperty when loadMemory is null &&
-                OwnedConstantLookup.TryRowProperty(rowProperty, Tables, cancellationToken, out var selectedRows):
-                return LowerRowProperty(rowProperty, selectedRows, type);
+            case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
+                OwnedConstantLookup.TryRowQuery(operation, Tables, cancellationToken, out var selectedRows):
+                return LowerRowProperty(operation, selectedRows, type);
             case IInvocationOperation dimension when OwnedConstantLookup.TryBindDimension(dimension, Tables, out int extent):
                 return emit(BehavioralOpcode.Constant, [], type, dimension, extent, null, null);
             case IArrayElementReferenceOperation element when loadMemory is not null:
@@ -1408,6 +1408,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (OwnedConstantLookup.TryJaggedRead(read, Tables, cancellationToken, out var rows,
                 out int firstAddress, out int lastAddress))
             return LowerJagged(read, type, rows, firstAddress, lastAddress);
+        if (OwnedConstantLookup.Unwrap(read.ArrayReference) is IArrayElementReferenceOperation)
+            throw new BehavioralExpressionRefusalException(
+                "A jagged lookup needs fresh nonempty scalar rows, at most 256 words and a safe column for every selected row.");
         if (!OwnedConstantLookup.TryBind(read, Tables, out var dimensions, out var entries,
                 out int minimumIndex, out int maximumIndex,
                 cancellationToken))
@@ -1455,32 +1458,58 @@ internal sealed class BehavioralScalarExpressionLowerer(
             i => ConstantBits(entries[i].ConstantValue.Value!, type), i => entries[i]);
     }
 
-    private string LowerRowProperty(IPropertyReferenceOperation property,
+    private string LowerRowProperty(IOperation property,
         OwnedConstantLookup.JaggedRows rows, BehavioralScalarType type)
     {
         string row = LowerCoordinate(rows.Index, type);
-        if (property.Property.Name == "Rank" || rows.MinimumLength == rows.MaximumLength)
-            return emit(BehavioralOpcode.Constant, [], type, property,
-                property.Property.Name == "Rank" ? 1 : rows.MinimumLength, null, null);
+        int minimum = OwnedConstantLookup.RowValue(property, rows.MinimumLength);
+        if (minimum == OwnedConstantLookup.RowValue(property, rows.MaximumLength))
+            return emit(BehavioralOpcode.Constant, [], type, property, minimum, null, null);
         return EmitLookup(row, type, rows.Index, type, property, rows.First, rows.Last,
-            i => rows.Lengths[i], _ => property);
+            i => OwnedConstantLookup.RowValue(property, rows.Lengths[i]), _ => property);
     }
 
     private string LowerJagged(IArrayElementReferenceOperation read, BehavioralScalarType type,
         OwnedConstantLookup.JaggedRows rows, int first, int last)
     {
         BehavioralScalarType addressType = new("int", 32, true, false);
+        BigInteger Word(int i) => rows.Entries[i] is { } entry
+            ? ConstantBits(entry.ConstantValue.Value!, type) : BigInteger.Zero;
+        BigInteger initial = Word(first);
+        if (Enumerable.Range(first, last - first + 1).All(i => Word(i) == initial))
+        {
+            if (!OwnedConstantLookup.IntegerConstant(rows.Index, out _)) Lower(rows.Index);
+            if (!OwnedConstantLookup.IntegerConstant(read.Indices[0], out _)) Lower(read.Indices[0]);
+            return emit(BehavioralOpcode.Constant, [], type, read, initial, null, null);
+        }
         string row = LowerCoordinate(rows.Index, addressType);
-        int[] offsets = new int[rows.Last + 1];
-        for (int i = 1; i < offsets.Length; i++)
-            offsets[i] = offsets[i - 1] + rows.Lengths[i - 1];
-        string start = EmitLookup(row, addressType, rows.Index, addressType, read.ArrayReference,
-            rows.First, rows.Last, i => offsets[i], _ => rows.Index);
+        // Uniform prefix strides need no second ROM. The last row's length
+        // cannot affect its start, even when it differs from the prefix.
+        string start;
+        if (rows.First != rows.Last && rows.Lengths.Take(rows.Last).All(n => n == rows.Lengths[0]))
+        {
+            int stride = rows.Lengths[0];
+            start = row;
+            if (stride != 1)
+            {
+                bool shift = BitOperations.IsPow2(stride);
+                string scale = emit(BehavioralOpcode.Constant, [], addressType, rows.Index,
+                    shift ? BitOperations.Log2((uint)stride) : stride, null, null);
+                start = emit(shift ? BehavioralOpcode.ShiftLeft : BehavioralOpcode.Multiply,
+                    [row, scale], addressType, read.ArrayReference, null, null, null);
+            }
+        }
+        else
+        {
+            int[] offsets = new int[rows.Last + 1];
+            for (int i = 1; i < offsets.Length; i++)
+                offsets[i] = offsets[i - 1] + rows.Lengths[i - 1];
+            start = EmitLookup(row, addressType, rows.Index, addressType, read.ArrayReference,
+                rows.First, rows.Last, i => offsets[i], _ => rows.Index);
+        }
         string column = LowerCoordinate(read.Indices[0], addressType);
         string address = emit(BehavioralOpcode.Add, [start, column], addressType, read, null, null, null);
-        return EmitLookup(address, addressType, read, type, read, first, last,
-            i => rows.Entries[i] is { } entry ? ConstantBits(entry.ConstantValue.Value!, type) : BigInteger.Zero,
-            i => rows.Entries[i] ?? read);
+        return EmitLookup(address, addressType, read, type, read, first, last, Word, i => rows.Entries[i] ?? read);
     }
 
     private string EmitLookup(string address, BehavioralScalarType addressType, IOperation index,

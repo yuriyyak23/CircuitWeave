@@ -25,8 +25,7 @@ internal static partial class OwnedConstantLookup
         }
         else if (!TryReadShape(fresh, out array, out _, out _, out _))
             return false;
-        if (
-            !SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, array))
+        if (!SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, array))
             return false;
 
         IBlockOperation? block = null;
@@ -77,23 +76,20 @@ internal static partial class OwnedConstantLookup
         {
             IOperation receiver = reference;
             while (receiver.Parent is IParenthesizedOperation) receiver = receiver.Parent;
+            if (receiver.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, receiver))
+                return true;
+            if (receiver.Parent is IInvocationOperation call) return IsDimensionReceiver(call, receiver);
+            if (receiver.Parent is not IArrayElementReferenceOperation row ||
+                !ReferenceEquals(row.ArrayReference, receiver)) return false;
             if (isJagged)
             {
-                if (receiver.Parent is not IArrayElementReferenceOperation row ||
-                    !ReferenceEquals(Unwrap(row.ArrayReference), reference)) return false;
                 IOperation rowValue = row;
                 while (rowValue.Parent is IParenthesizedOperation) rowValue = rowValue.Parent;
                 if (rowValue.Parent is IArrayElementReferenceOperation element &&
-                    ReferenceEquals(Unwrap(element.ArrayReference), rowValue)) return IsReadElement(element);
-                return rowValue.Parent is IPropertyReferenceOperation property &&
-                    IsLengthReceiver(property, rowValue);
+                    ReferenceEquals(element.ArrayReference, rowValue)) return IsReadElement(element);
+                return IsRowConsumer(row);
             }
-            if (receiver.Parent is IArrayElementReferenceOperation element &&
-                ReferenceEquals(Unwrap(element.ArrayReference), reference))
-                return IsReadElement(element);
-            if (receiver.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, receiver))
-                return true;
-            return receiver.Parent is IInvocationOperation call && IsDimensionReceiver(call, receiver);
+            return IsReadElement(row);
         }
 
         static bool IsReadElement(IArrayElementReferenceOperation element)
@@ -137,30 +133,19 @@ internal static partial class OwnedConstantLookup
         int outerLength = (int)outerSize;
         int[] rowLengths = new int[outerLength];
         List<IOperation?> flattened = [];
-        if (creation.Initializer is { } initializer)
+        if (creation.Initializer is not { } initializer || initializer.ElementValues.Length != outerLength)
+            return false;
+        for (int row = 0; row < outerLength; row++)
         {
-            if (initializer.ElementValues.Length != outerLength) return false;
-            int total = 0;
-            for (int row = 0; row < outerLength; row++)
-            {
-                IOperation value = initializer.ElementValues[row];
-                if (value.ConstantValue is { HasValue: true, Value: null } &&
-                    SymbolEqualityComparer.Default.Equals(value.Type, rowType)) continue;
-                if (Unwrap(value) is not IArrayCreationOperation rowCreation ||
-                    !TryReadShape(rowCreation, out var rowArray, out var rowShape, out int rowLength,
-                        out IReadOnlyList<IOperation> rowEntries) ||
-                    !SymbolEqualityComparer.Default.Equals(rowArray, rowType) ||
-                    rowShape.Length != 1 || rowLength <= 0 || total + rowLength > 256)
-                    return false;
-                rowLengths[row] = rowLength;
-                total += rowLength;
-                if (rowCreation.Initializer is null)
-                {
-                    for (int column = 0; column < rowLength; column++) flattened.Add(null);
-                }
-                else
-                    foreach (IOperation entry in rowEntries) flattened.Add(entry);
-            }
+            if (Unwrap(initializer.ElementValues[row]) is not IArrayCreationOperation rowCreation ||
+                !TryReadShape(rowCreation, out var rowArray, out _, out int rowLength, out var rowEntries) ||
+                !SymbolEqualityComparer.Default.Equals(rowArray, rowType) ||
+                flattened.Count + rowLength > 256)
+                return false;
+            rowLengths[row] = rowLength;
+            // A null slot denotes a default scalar word, never a null row.
+            for (int column = 0; column < rowLength; column++)
+                flattened.Add(rowEntries.Count == 0 ? null : rowEntries[column]);
         }
 
         array = type;

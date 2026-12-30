@@ -8,8 +8,8 @@ internal static partial class OwnedConstantLookup
     internal sealed record JaggedRows(IOperation Index, int First, int Last, int[] Lengths,
         IReadOnlyList<IOperation?> Entries)
     {
-        internal int MinimumLength => Lengths.AsSpan(First, Last - First + 1).ToArray().Min();
-        internal int MaximumLength => Lengths.AsSpan(First, Last - First + 1).ToArray().Max();
+        internal int MinimumLength { get; } = Lengths.Skip(First).Take(Last - First + 1).Min();
+        internal int MaximumLength { get; } = Lengths.Skip(First).Take(Last - First + 1).Max();
     }
 
     internal static bool IsTable(IArrayCreationOperation creation) =>
@@ -20,7 +20,8 @@ internal static partial class OwnedConstantLookup
         IOperation operand = row;
         while (operand.Parent is IParenthesizedOperation group) operand = group;
         return operand.Parent is IArrayElementReferenceOperation read && ReferenceEquals(read.ArrayReference, operand) ||
-            operand.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, operand);
+            operand.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, operand) ||
+            operand.Parent is IInvocationOperation call && IsDimensionReceiver(call, operand);
     }
 
     private static bool TryRows(IOperation receiver,
@@ -43,15 +44,30 @@ internal static partial class OwnedConstantLookup
         return true;
     }
 
-    internal static bool TryRowProperty(IPropertyReferenceOperation property,
+    internal static bool TryRowQuery(IOperation query,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, CancellationToken token,
         out JaggedRows rows)
     {
         rows = null!;
         int budget = 2048;
-        return property.Instance is { } receiver && IsLengthReceiver(property, receiver) &&
+        return RowReceiver(query) is { } receiver &&
             TryRows(receiver, tables, token, ref budget, 0, true, out rows);
     }
+
+    private static IOperation? RowReceiver(IOperation query) => query switch
+    {
+        IPropertyReferenceOperation { Instance: { } source } property when IsLengthReceiver(property, source) => source,
+        IInvocationOperation { Instance: { } source } call when IsDimensionReceiver(call, source) => source,
+        _ => null
+    };
+
+    internal static int RowValue(IOperation query, int length) => query switch
+    {
+        IPropertyReferenceOperation { Property.Name: "Rank" } => 1,
+        IInvocationOperation { TargetMethod.Name: "GetLowerBound" } => 0,
+        IInvocationOperation { TargetMethod.Name: "GetUpperBound" } => length - 1,
+        _ => length
+    };
 
     internal static bool TryJaggedRead(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, CancellationToken token,
@@ -71,11 +87,79 @@ internal static partial class OwnedConstantLookup
         // A flattened address alone cannot prove a column is in its own row.
         // For two choices on the same stable selector, check each possible pair.
         if (range.Max >= rows.MinimumLength &&
-            !ProvePairs(rows, column, tables, ref budget, token)) return false;
+            !ProvePairs(rows, column, tables, ref budget, token) &&
+            !ProveFromEnd(rows, column, tables, ref budget, token)) return false;
         firstAddress = rows.Lengths.Take(rows.First).Sum() + (int)range.Min;
         lastAddress = rows.Lengths.Take(rows.Last).Sum() +
             Math.Min(rows.Lengths[rows.Last] - 1, (int)range.Max);
         return firstAddress <= lastAddress && lastAddress < rows.Entries.Count;
+    }
+
+    // Both row expressions still execute at their original sites. Only their
+    // values are equated, and only for the same stable built-in expression.
+    private static bool ProveFromEnd(JaggedRows rows, IOperation column,
+        IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, ref int budget, CancellationToken token)
+    {
+        IOperation query = Unwrap(column);
+        int minimum = 0, maximum = 0;
+        if (query is IBinaryOperation { OperatorKind: BinaryOperatorKind.Subtract,
+                IsLifted: false, OperatorMethod: null, Type.SpecialType: SpecialType.System_Int32 } subtract)
+        {
+            if (!TryIndexRange(subtract.RightOperand, tables, ref budget, token, out var distance) ||
+                distance.Min < 0 || distance.Max < distance.Min || distance.Max > rows.MinimumLength) return false;
+            minimum = (int)distance.Min;
+            maximum = (int)distance.Max;
+            query = Unwrap(subtract.LeftOperand);
+        }
+        if (RowReceiver(query) is not { } receiver ||
+            query is IPropertyReferenceOperation { Property.Name: "Rank" } or
+                IInvocationOperation { TargetMethod.Name: "GetLowerBound" } ||
+            !TryRows(receiver, tables, token, ref budget, 0, true, out var selected) ||
+            !rows.Lengths.AsSpan().SequenceEqual(selected.Lengths) ||
+            !SameIndex(rows.Index, selected.Index, ref budget, token))
+            return false;
+        int adjustment = query is IInvocationOperation { TargetMethod.Name: "GetUpperBound" } ? 1 : 0;
+        return minimum + adjustment >= 1 && maximum + adjustment <= rows.MinimumLength;
+    }
+
+    private static bool SameIndex(IOperation left, IOperation right, ref int budget, CancellationToken token, int depth = 0)
+    {
+        token.ThrowIfCancellationRequested();
+        if (depth >= 32 || --budget < 0) return false;
+        left = Unwrap(left);
+        right = Unwrap(right);
+        if (!SymbolEqualityComparer.Default.Equals(left.Type, right.Type)) return false;
+        if (left.ConstantValue.HasValue && right.ConstantValue.HasValue)
+            return Equals(left.ConstantValue.Value, right.ConstantValue.Value);
+        switch (left, right)
+        {
+            case (IParameterReferenceOperation { Parameter.RefKind: RefKind.None } a,
+                  IParameterReferenceOperation b):
+                return SymbolEqualityComparer.Default.Equals(a.Parameter, b.Parameter) &&
+                    StableSelector(a, a.Parameter, ref budget, token);
+            case (ILocalReferenceOperation { Local.RefKind: RefKind.None } a, ILocalReferenceOperation b):
+                return SymbolEqualityComparer.Default.Equals(a.Local, b.Local) &&
+                    StableSelector(a, a.Local, ref budget, token);
+            case (IConditionalOperation { IsRef: false, WhenFalse: { } af } a,
+                  IConditionalOperation { IsRef: false, WhenFalse: { } bf } b):
+                if (!TrySelector(a.Condition, out var selector, out bool reverseA) ||
+                    !TrySelector(b.Condition, out var other, out bool reverseB) ||
+                    !SymbolEqualityComparer.Default.Equals(selector, other) ||
+                    !StableSelector(a.Condition, selector!, ref budget, token)) return false;
+                return SameIndex(a.WhenTrue, reverseA == reverseB ? b.WhenTrue : bf, ref budget, token, depth + 1) &&
+                    SameIndex(af, reverseA == reverseB ? bf : b.WhenTrue, ref budget, token, depth + 1);
+            case (IBinaryOperation a, IBinaryOperation b):
+                return a.OperatorMethod is null && b.OperatorMethod is null && !a.IsLifted && !b.IsLifted &&
+                    a.OperatorKind == b.OperatorKind && a.IsChecked == b.IsChecked &&
+                    SameIndex(a.LeftOperand, b.LeftOperand, ref budget, token, depth + 1) &&
+                    SameIndex(a.RightOperand, b.RightOperand, ref budget, token, depth + 1);
+            case (IConversionOperation a, IConversionOperation b):
+                return a.OperatorMethod is null && b.OperatorMethod is null &&
+                    a.Conversion.IsNumeric && b.Conversion.IsNumeric && a.IsChecked == b.IsChecked &&
+                    SameIndex(a.Operand, b.Operand, ref budget, token, depth + 1);
+            default:
+                return false;
+        }
     }
 
     private static bool ProvePairs(JaggedRows rows, IOperation column,

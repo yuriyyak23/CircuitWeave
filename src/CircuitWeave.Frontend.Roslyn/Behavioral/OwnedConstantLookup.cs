@@ -77,15 +77,21 @@ internal static partial class OwnedConstantLookup
     internal static bool IsOwnedDimensionCall(IInvocationOperation call, CancellationToken token)
     {
         if (call.Instance is not { } receiver || !IsDimensionReceiver(call, receiver)) return false;
-        if (Unwrap(receiver) is IArrayCreationOperation fresh)
-            return IsTable(fresh);
-        return Unwrap(receiver) is ILocalReferenceOperation local &&
+        IOperation source = Unwrap(receiver);
+        bool rowQuery = source is IArrayElementReferenceOperation;
+        if (source is IArrayElementReferenceOperation row) source = Unwrap(row.ArrayReference);
+        if (source is IArrayCreationOperation fresh)
+            return rowQuery ? TryRowQuery(call, null, token, out _) : IsTable(fresh);
+        return source is ILocalReferenceOperation local &&
             call.SemanticModel is { } model &&
             model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is IMethodSymbol owner &&
             local.Local.DeclaringSyntaxReferences is [var site] && site.SyntaxTree == model.SyntaxTree &&
             model.GetOperation(site.GetSyntax(token), token) is IVariableDeclaratorOperation variable &&
             SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local) &&
-            TryLocalTable(variable, owner, token, out _);
+            TryLocalTable(variable, owner, token, out var table) &&
+            (!rowQuery || TryRowQuery(call,
+                new Dictionary<ILocalSymbol, IArrayCreationOperation>(SymbolEqualityComparer.Default)
+                    { [local.Local] = table }, token, out _));
     }
 
     internal static bool TryBindDimension(IInvocationOperation call,
@@ -261,11 +267,10 @@ internal static partial class OwnedConstantLookup
             range = (length, length);
             return true;
         }
-        if (operation is IPropertyReferenceOperation { Instance: { } receiver } rowProperty &&
-            IsLengthReceiver(rowProperty, receiver) &&
+        if (RowReceiver(operation) is { } receiver &&
             TryRows(receiver, tables, token, ref budget, depth, correlate, out var rows))
         {
-            range = rowProperty.Property.Name == "Rank" ? (1, 1) : (rows.MinimumLength, rows.MaximumLength);
+            range = (RowValue(operation, rows.MinimumLength), RowValue(operation, rows.MaximumLength));
             return true;
         }
         if (operation is IInvocationOperation call && TryBindDimension(call, tables, out int dimension))

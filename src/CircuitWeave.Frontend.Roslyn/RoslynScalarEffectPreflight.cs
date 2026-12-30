@@ -391,8 +391,8 @@ public sealed class RoslynScalarEffectPreflight
                     Visit(rows.Index);
                     Visit(jagged.Indices[0]);
                     return;
-                case IPropertyReferenceOperation rowProperty when requireBehavioralCfg &&
-                    Behavioral.OwnedConstantLookup.TryRowProperty(rowProperty, tables, cancellationToken, out var selectedRows):
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryRowQuery(operation, tables, cancellationToken, out var selectedRows):
                     Visit(selectedRows.Index);
                     return;
                 case IArrayElementReferenceOperation lookup when requireBehavioralCfg &&

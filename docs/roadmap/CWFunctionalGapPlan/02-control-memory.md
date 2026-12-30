@@ -718,9 +718,9 @@ Signed or unsigned word recurrence seeds may be literals or closed preheader exp
 
 `ObservablePeriod` сокращает период до наименьшего делителя, для которого совпадают наблюдаемые биты на всём доказанном цикле. После преобразований проверяются все слова готовой таблицы. Совпадения нескольких первых адресов недостаточно. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
 
-## C393–C410 · FG-04/07/11, FG-04 и FG-02 · Core Roslyn и Scheduling
+## C393–C417 · FG-02/04/07/11 · Core Roslyn и Scheduling
 
-Редактор Codex Core. HEAD `755bfe426337c221aaf74ecb1955d09de6537384` и локальные C393–C410. SourceReviewed. Входы Synthetic. Сборка, restore, тесты, runtime и qualification — NotRun. Для full-BIR A12/A17 сохраняется CandidateOnly.
+Редактор Codex Core. HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` содержит C393–C410 и промежуточную реализацию C411–C414. Для C411–C417 нужны также локальные изменения. SourceReviewed. Входы Synthetic. Сборка, restore, тесты, runtime и qualification — NotRun. Для full-BIR A12/A17 сохраняется CandidateOnly.
 
 Для штатной транзакции `RamLoopBound.TripCapacity(phases)` ограничивает число итераций величиной `floor(65535 / phases) − 1`. При четырёх фазах это 16382 итерации. Предел 65536 относится к внутреннему анализу. Прежние сценарии с большими горизонтами проверяют только алгоритм на синтетических входах. Они не подтверждают допуск транзакции.
 
@@ -764,4 +764,18 @@ C409 переносит диапазон через built-in unchecked integral 
 
 C410 допускает до 16 локальных таблиц в acyclic scalar CFG с `if` при совпадении creation по symbol, source tree/span и type с `cfg.OriginalOperation`, и при успехе `TryLocalTable`. Binding переживает join только если один `IArrayCreationOperation` доступен по `ReferenceEquals` с каждого predecessor. Для массива phi нет; scalar phi сохраняется по прежнему профилю. Линейные тела остаются на source projection. CFG вне ограничений, разные branch creations, циклы, превышение лимитов и таблицы с escape сохраняют отказ.
 
-Для C405–C410 review выполнен только по исходникам Core на HEAD `755bfe426337c221aaf74ecb1955d09de6537384` с локальным diff. Входы Synthetic. Команды: `git rev-parse HEAD`, `git status --short`, `git diff --stat HEAD`, `git diff --check HEAD`. Последняя проверяет whitespace diff, не поведение. Build, restore, tests, runtime и qualification — NotRun. Контрактов и межпроектных передач нет.
+Для C405–C410 review был выполнен по исходникам Core на HEAD `755bfe426337c221aaf74ecb1955d09de6537384` с локальным diff. Входы Synthetic. Build, restore, tests, runtime и qualification — NotRun. Контрактов и межпроектных передач нет.
+
+### C411–C412 · FG-04 · M03 · массивы скалярных строк
+
+`OwnedConstantLookup.TryReadJagged` принимает свежий `T[][]` или его неизменяемую локальную привязку. Каждая строка создаётся отдельно, содержит скалярные константы либо заполняется нулями. Суммарная длина составляет 1–256 элементов. Пустые строки, `null`, общие ссылки и записи исключены. `TryJaggedRead` проверяет строку, затем столбец для каждой достижимой строки. `LowerJagged` вычисляет смещение строки, добавляет столбец и передаёт адрес в `RomRead` или дерево `Select`. За границей профиля сохраняются отказы `HWR0407`, `BIR0005` или `BIRCFG0001` в зависимости от точки входа. Транзакционная RAM остаётся на отдельном пути.
+
+### C413–C416 · FG-04 · M03/M04 · запросы выбранной строки
+
+C413 вычисляет `table[r].Length` и `Rank`. C416 поддерживает `GetLength(0)`, `GetLowerBound(0)` и `GetUpperBound(0)` для выбранной строки. Номер оси должен быть постоянным нулём. C414 сопоставляет ветви двух условных индексов по одному стабильному логическому символу с учётом отрицания. C415 допускает `table[x & 1][table[x & 1].Length - k]` при `1 ≤ k ≤ минимальная достижимая длина`. Для `GetUpperBound(0) - k` допустимо `0 ≤ k < минимальная достижимая длина`. Оба обращения сохраняют вычисление индекса. Доказательство требует эквивалентных чистых выражений и совпадения длин строк. При недостатке доказательств остаётся независимая проверка диапазонов.
+
+### C417 · FG-04 · M03/M05 · вычисление смещений строк
+
+Если все слова в доказанном интервале совпадают, `LowerJagged` возвращает `Constant`, сохраняя вычисление динамических индексов в исходном порядке. При постоянном шаге от нулевой до последней достижимой строки смещение равно индексу для шага 1, вычисляется через `ShiftLeft` для степени двойки и через `Multiply` в остальных случаях. Длина последней строки на её начало не влияет. При разных шагах используются `RomRead` или `Select`. Выбор физического ресурса по бюджету цели остаётся открытым.
+
+Для C411–C417 просмотрены Core `OwnedConstantLookup.Jagged.cs`, `OwnedConstantLookup.Shape.cs`, `OwnedConstantLookup.cs`, `BehavioralScalarExpressionLowerer.cs` и потребители preflight, owned closure, packed projection/lowering. HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` содержит C393–C410; локальный diff включает проверки escape/null, C415–C416 и C417 lowering selection. Редактор Codex Core. Входы Synthetic; проверки поведения NotRun. Выполнены `git rev-parse HEAD`, `git status --short`, `git diff --stat HEAD`, просмотр исходного diff и `git diff --check HEAD`. Контрактов и межпроектных передач нет.
