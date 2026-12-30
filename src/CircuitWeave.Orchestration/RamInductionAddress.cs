@@ -108,10 +108,10 @@ internal sealed class RamInductionAddress
                     start = loop.Induction?.Start ?? 0;
                     step = loop.Induction?.Stride ?? 1;
                     second = trips > 1 ? start + step : start;
+                    third = trips > 2 ? start + 2 * step : second;
                 }
                 else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), out start, out second, out third, out step)) return false;
-                third = trips > 2 ? start + 2 * step : trips == 2 ? second : start;
-                end = start + Math.Max(0, trips - 1L) * step;
+                end = trips > 2 ? third + (trips - 3L) * step : trips == 2 ? second : start;
             }
             else if (TryReadConstant(at, value, before, out long constant)) start = second = third = end = constant;
             else if (definitions.TryGetValue((at, value), out var definition))
@@ -221,7 +221,9 @@ internal sealed class RamInductionAddress
             long firstUpdate = scale * sourceFirst + offset;
             long secondUpdate = scale * sourceSecond + offset;
             long tailUpdate = scale * sourceTail + offset;
-            long finalUpdate = scale * (sourceFirst + (loop.MaximumIterations - 1L) * sourceStep) + offset;
+            int trips = loop.MaximumIterations;
+            long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep : trips == 2 ? sourceSecond : sourceFirst;
+            long finalUpdate = scale * sourceLast + offset;
             if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue || secondUpdate < int.MinValue || secondUpdate > int.MaxValue || tailUpdate < int.MinValue || tailUpdate > int.MaxValue ||
                 finalUpdate < int.MinValue || finalUpdate > int.MaxValue) return false;
             resultFirst = start;
@@ -302,12 +304,27 @@ internal sealed class RamInductionAddress
         var b = Footprint(right, depth);
         if ((a.Cells & b.Cells) == 0) return false;
         if (!a.Known || !b.Known) return true;
-        if (a.First == b.First) return true;
-        if (loop.MaximumIterations == 1) return false;
+        int trips = loop.MaximumIterations;
+        if (a.First == b.First || (trips > 1 && a.Second == b.Second)) return true;
+        if (trips <= 2) return false;
+        for (int cell = 0; cell < depth; cell++)
+        {
+            ulong bit = 1UL << cell;
+            if ((a.TailCells & bit) != 0)
+            {
+                int tailTrip = a.Step == 0 ? 2 : a.TailTrip(cell);
+                if ((b.First == cell && tailTrip == 0) || (trips > 1 && b.Second == cell && tailTrip == 1)) return true;
+            }
+            if ((b.TailCells & bit) != 0)
+            {
+                int tailTrip = b.Step == 0 ? 2 : b.TailTrip(cell);
+                if ((a.First == cell && tailTrip == 0) || (trips > 1 && a.Second == cell && tailTrip == 1)) return true;
+            }
+        }
         int delta = a.Step - b.Step, difference = b.Tail - a.Tail;
         if (delta == 0) return difference == 0;
         int trip = difference / delta;
-        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations - 1;
+        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations - 2;
     }
 
     // At fixed positive II, the smallest feasible distance supplies the
@@ -330,15 +347,32 @@ internal sealed class RamInductionAddress
         {
             int cell = System.Numerics.BitOperations.TrailingZeroCount(common);
             common &= common - 1;
-            if ((to.TailCells & (1UL << cell)) == 0) continue;
-            int destination = to.Step == 0 ? 1 : to.TailTrip(cell);
-            if (cell == from.First) nearest = Math.Min(nearest, destination);
-            if ((from.TailCells & (1UL << cell)) != 0)
+            ulong bit = 1UL << cell;
+            int[] fromSeeds = trips > 1 ? new[] { from.First, from.Second } : new[] { from.First };
+            int[] toSeeds = trips > 1 ? new[] { to.First, to.Second } : new[] { to.First };
+            for (int origin = 0; origin < fromSeeds.Length; origin++)
             {
-                int origin = from.Step == 0 ? 1 : from.TailTrip(cell);
-                if (to.Step == 0 && origin < trips - 1 || from.Step == 0 && destination > 1)
+                if (fromSeeds[origin] != cell) continue;
+                for (int destinationSeed = origin + 1; destinationSeed < toSeeds.Length; destinationSeed++)
+                    if (toSeeds[destinationSeed] == cell) nearest = Math.Min(nearest, destinationSeed - origin);
+                if ((to.TailCells & bit) != 0)
+                {
+                    int destination = to.Step == 0 ? 2 : to.TailTrip(cell);
+                    if (destination > origin) nearest = Math.Min(nearest, destination - origin);
+                }
+            }
+            if ((from.TailCells & bit) == 0) continue;
+            int tailOrigin = from.Step == 0 ? 2 : from.TailTrip(cell);
+            for (int destinationSeed = 0; destinationSeed < toSeeds.Length; destinationSeed++)
+                if (toSeeds[destinationSeed] == cell && destinationSeed > tailOrigin)
+                    nearest = Math.Min(nearest, destinationSeed - tailOrigin);
+            if ((to.TailCells & bit) == 0) continue;
+            int destinationTail = to.Step == 0 ? 2 : to.TailTrip(cell);
+            if ((from.TailCells & bit) != 0)
+            {
+                if (to.Step == 0 && tailOrigin < trips - 1 || from.Step == 0 && destinationTail > 2)
                     return 1;
-                if (destination > origin) nearest = Math.Min(nearest, destination - origin);
+                if (destinationTail > tailOrigin) nearest = Math.Min(nearest, destinationTail - tailOrigin);
             }
             if (nearest == 1) return 1;
         }
@@ -353,17 +387,24 @@ internal sealed class RamInductionAddress
             constant >= 0 && constant < depth)
         {
             ulong cell = 1UL << (int)constant;
-            proof = new(cell, cell, (int)constant, (int)constant, 0, true);
+            proof = new(cell, cell, (int)constant, (int)constant, (int)constant, 0, true);
         }
-        else if (TryGetProgression(access, depth, out int first, out int tail, out int step))
+        else if (TryGetProgression(access, depth, out int first, out int second, out int tail, out int step))
         {
-            ulong tailCells = loop.MaximumIterations > 1 ? 1UL << tail : 0;
-            if (step != 0)
-                for (int i = 2; i < loop.MaximumIterations; i++)
-                    tailCells |= 1UL << (tail + (i - 1) * step);
-            proof = new(tailCells | (1UL << first), tailCells, first, tail, step, true);
+            ulong tailCells = 0;
+            if (loop.MaximumIterations > 2)
+            {
+                if (step == 0) tailCells = 1UL << tail;
+                else for (int cell = 0; cell < depth; cell++)
+                {
+                    int delta = cell - tail;
+                    if (delta % step == 0 && delta / step >= 0 && delta / step < loop.MaximumIterations - 2)
+                        tailCells |= 1UL << cell;
+                }
+            }
+            proof = new(tailCells | (1UL << first) | (loop.MaximumIterations > 1 ? 1UL << second : 0), tailCells, first, second, tail, step, true);
         }
-        else proof = new(ulong.MaxValue, 0, 0, 0, 0, false);
+        else proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
         footprints.Add(key, proof);
         return proof;
     }

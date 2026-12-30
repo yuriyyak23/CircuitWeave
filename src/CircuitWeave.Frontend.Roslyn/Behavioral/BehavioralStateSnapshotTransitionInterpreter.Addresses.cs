@@ -264,11 +264,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
 
         bool TryProgression(RamLoopBound loop, string block, string id,
-            out string phiId, out long start, out long step, out long? tailFirst, int beforeOrder = int.MaxValue)
+            out string phiId, out long start, out long step, out long? secondSeed, out long? tailFirst,
+            int beforeOrder = int.MaxValue)
         {
             phiId = loop.InductionPhi;
             start = loop.Induction?.Start ?? 0;
             step = loop.Induction?.Stride ?? 1;
+            secondSeed = null;
             tailFirst = null;
             if (MatchesCounter(loop, block, id, phiId, beforeOrder)) return true;
             if (root is null || !root.NestedLoops.IsDefault || arguments is null) return false;

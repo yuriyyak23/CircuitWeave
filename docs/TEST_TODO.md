@@ -2021,6 +2021,7 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 
 - [ ] Проверить `i < ((input & 7) << 2)` при bounded signed Int32 input: source interval и bound должны быть `[0,28]`; сверить исходный CFG, BIR `TransactionLoopBound.Derive` и физический validator `RamControlBinding.ValidatePhysical`.
 - [ ] Проверить literal count masking: `(input & 1) << 32` эквивалентен count 0 и даёт `[0,1]`; `(input & 1) << -1` использует count 31 и должен отказать по signed Int32 диапазону. Проверить HWIR `shl32_mask5` и ожидаемый типизированный refusal при widened interval overflow.
+- [ ] Сверить `checked((input & 7) << 33)` и `unchecked((input & 7) << 33)` с одинаковой границей `[0,14]` и маскированием count до `[4:0]` в clocked SystemVerilog. Проверить, что outer mask не скрывает signed wrap в `(((input & 1) << -1) & 7)`.
 - [ ] Проверить variable count, two formal inputs, неправильную signedness/type/width и BIR/HWIR opcode-envelope mismatch как типизированный отказ. Убедиться, что unrelated shift-right C196 behaviour сохраняется.
 
 Редактор Codex Core. Точный focused runner/command для C198 не установлен. Build, restore, тесты, runtime и qualification — NotRun.

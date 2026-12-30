@@ -434,6 +434,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             long sourceStride = signedPrimaryStride;
             (int Lower, int End) sourceBounds = primaryBounds;
+            long sourceFirst = sourceStride > 0 ? sourceBounds.Lower : (long)sourceBounds.End - 1;
+            long sourceTrip1 = trips > 1 ? sourceFirst + sourceStride : sourceFirst;
+            long sourceLast = sourceFirst + (trips - 1) * sourceStride;
+            int sourceExceptionalPrefix = 0;
             if (!SymbolEqualityComparer.Default.Equals(mapping.Source, primary.Local))
             {
                 ILocalReferenceOperation? sourceReference = writes.Where(write => write.Block != predecessor.Source)
@@ -441,31 +445,41 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     .OfType<ILocalReferenceOperation>()
                     .FirstOrDefault(reference => SymbolEqualityComparer.Default.Equals(reference.Local, mapping.Source));
                 if (sourceReference is null || !TrySecondaryInductionExtent(compilation, blocks, sourceReference,
-                    token, out sourceBounds, out sourceStride, out _, out _, out _, out bool sourceHasExceptionalSeed,
-                    chain, depth + 1) || sourceHasExceptionalSeed) return false;
+                    token, out sourceBounds, out sourceStride, out int sourceFirstAddress,
+                    out int sourceTailFirstAddress, out _, out int sourceTailLastAddress,
+                    out sourceExceptionalPrefix, chain, depth + 1) || sourceExceptionalPrefix > 1) return false;
                 if (sourceBounds.End <= sourceBounds.Lower || sourceStride == 0) return false;
+                sourceFirst = sourceFirstAddress;
+                sourceTrip1 = trips > 1 ? sourceTailFirstAddress : sourceFirst;
+                sourceLast = sourceExceptionalPrefix == 0
+                    ? sourceFirst + (trips - 1) * sourceStride
+                    : sourceTailLastAddress;
             }
-            long sourceFirst = sourceStride > 0 ? sourceBounds.Lower : (long)sourceBounds.End - 1;
-            long sourceLast = sourceFirst + (trips - 1) * sourceStride;
             long initialMapped = first;
             long finalMapped = mapping.Sign * sourceLast + mapping.Offset;
             long tailFirstMapped = trips > 1 ? mapping.Sign * sourceFirst + mapping.Offset : initialMapped;
+            long tailSecondMapped = trips > 2 ? mapping.Sign * sourceTrip1 + mapping.Offset : tailFirstMapped;
             long tailLastMapped = trips > 1
-                ? mapping.Sign * (sourceFirst + (trips - 2) * sourceStride) + mapping.Offset
+                ? mapping.Sign * (sourceExceptionalPrefix == 0
+                    ? sourceFirst + (trips - 2) * sourceStride
+                    : trips > 2 ? sourceTrip1 + (trips - 3) * sourceStride : sourceFirst) + mapping.Offset
                 : initialMapped;
             // Check the actual final RHS as well as all values used by the
             // address. Monotonic affine expressions attain extrema at endpoints.
             if (initialMapped < int.MinValue || initialMapped > int.MaxValue ||
                 finalMapped < int.MinValue || finalMapped > int.MaxValue ||
                 tailFirstMapped < int.MinValue || tailFirstMapped > int.MaxValue ||
+                tailSecondMapped < int.MinValue || tailSecondMapped > int.MaxValue ||
                 tailLastMapped < int.MinValue || tailLastMapped > int.MaxValue ||
-                Math.Max(initialMapped, Math.Max(tailFirstMapped, tailLastMapped)) >= int.MaxValue) return false;
+                Math.Max(Math.Max(initialMapped, tailFirstMapped), Math.Max(tailSecondMapped, tailLastMapped)) >= int.MaxValue) return false;
             firstAddress = first;
             tailFirstAddress = (int)tailFirstMapped;
+            tailSecondAddress = (int)tailSecondMapped;
             tailLastAddress = (int)tailLastMapped;
-            hasExceptionalSeed = first != mapping.Sign * (sourceFirst - sourceStride) + mapping.Offset;
-            long low = Math.Min(initialMapped, Math.Min(tailFirstMapped, tailLastMapped));
-            long high = Math.Max(initialMapped, Math.Max(tailFirstMapped, tailLastMapped));
+            exceptionalPrefix = trips <= 1 ? 0 : sourceExceptionalPrefix > 0 ? Math.Min(2, (int)trips) :
+                first == mapping.Sign * (sourceFirst - sourceStride) + mapping.Offset ? 0 : 1;
+            long low = Math.Min(Math.Min(initialMapped, tailFirstMapped), Math.Min(tailSecondMapped, tailLastMapped));
+            long high = Math.Max(Math.Max(initialMapped, tailFirstMapped), Math.Max(tailSecondMapped, tailLastMapped));
             bounds = ((int)low, checked((int)high + 1));
             signedStride = mapping.Sign * sourceStride;
             return true;
@@ -478,6 +492,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         signedStride = stride;
         firstAddress = first;
         tailFirstAddress = trips > 1 ? checked(first + stride) : first;
+        tailSecondAddress = trips > 2 ? checked((int)(first + 2L * stride)) : tailFirstAddress;
         tailLastAddress = trips > 1 ? checked((int)(first + (trips - 1L) * stride)) : first;
         return true;
     }
@@ -500,19 +515,19 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return false;
 
         int remaining = 32;
-        bool Evaluate(IOperation op, out long first, out long tailFirst, out long tailLast)
+        bool Evaluate(IOperation op, out long first, out long tailFirst, out long tailSecond, out long tailLast)
         {
-            first = tailFirst = tailLast = 0;
+            first = tailFirst = tailSecond = tailLast = 0;
             token.ThrowIfCancellationRequested();
             if (--remaining < 0 || op.Type?.SpecialType != SpecialType.System_Int32) return false;
             if (op is IParenthesizedOperation parens)
-                return Evaluate(parens.Operand, out first, out tailFirst, out tailLast);
+                return Evaluate(parens.Operand, out first, out tailFirst, out tailSecond, out tailLast);
             if (op is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus, OperatorMethod: null,
                     IsLifted: false, IsChecked: false } identity)
-                return Evaluate(identity.Operand, out first, out tailFirst, out tailLast);
+                return Evaluate(identity.Operand, out first, out tailFirst, out tailSecond, out tailLast);
             if (op.ConstantValue is { HasValue: true, Value: int constant })
             {
-                first = tailFirst = tailLast = constant;
+                first = tailFirst = tailSecond = tailLast = constant;
                 return true;
             }
             if (op is ILocalReferenceOperation local)
@@ -529,15 +544,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     first = stride > 0 ? bounds.Lower : bounds.End - 1L;
                     long trips = ((long)bounds.End - 1 - bounds.Lower) / Math.Abs(stride) + 1;
                     tailFirst = trips > 1 ? first + stride : first;
+                    tailSecond = trips > 2 ? first + 2 * stride : tailFirst;
                     tailLast = trips > 1 ? first + (trips - 1) * stride : first;
                 }
                 else if (!TrySecondaryInductionExtent(compilation, blocks, local, token, out bounds, out stride,
-                    out int secondaryFirst, out int secondaryTailFirst, out int secondaryTailLast,
-                    out _, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0)) return false;
+                    out int secondaryFirst, out int secondaryTailFirst, out int secondaryTailSecond,
+                    out int secondaryTailLast, out _, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0)) return false;
                 else
                 {
                     first = secondaryFirst;
                     tailFirst = secondaryTailFirst;
+                    tailSecond = secondaryTailSecond;
                     tailLast = secondaryTailLast;
                 }
                 return true;
@@ -547,17 +564,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return false;
             if (binary.OperatorKind == BinaryOperatorKind.Multiply &&
                 !binary.LeftOperand.ConstantValue.HasValue && !binary.RightOperand.ConstantValue.HasValue) return false;
-            if (!Evaluate(binary.LeftOperand, out long lf, out long ltf, out long ltl) ||
-                !Evaluate(binary.RightOperand, out long rf, out long rtf, out long rtl)) return false;
+            if (!Evaluate(binary.LeftOperand, out long lf, out long ltf, out long lts, out long ltl) ||
+                !Evaluate(binary.RightOperand, out long rf, out long rtf, out long rts, out long rtl)) return false;
             // Preserve the exceptional first use independently from the affine tail.
             first = binary.OperatorKind switch { BinaryOperatorKind.Add => lf + rf,
                 BinaryOperatorKind.Subtract => lf - rf, _ => lf * rf };
             tailFirst = binary.OperatorKind switch { BinaryOperatorKind.Add => ltf + rtf,
                 BinaryOperatorKind.Subtract => ltf - rtf, _ => ltf * rtf };
+            tailSecond = binary.OperatorKind switch { BinaryOperatorKind.Add => lts + rts,
+                BinaryOperatorKind.Subtract => lts - rts, _ => lts * rts };
             tailLast = binary.OperatorKind switch { BinaryOperatorKind.Add => ltl + rtl,
                 BinaryOperatorKind.Subtract => ltl - rtl, _ => ltl * rtl };
             return first >= int.MinValue && first <= int.MaxValue &&
                 tailFirst >= int.MinValue && tailFirst <= int.MaxValue &&
+                tailSecond >= int.MinValue && tailSecond <= int.MaxValue &&
                 tailLast >= int.MinValue && tailLast <= int.MaxValue;
         }
         static IEnumerable<IOperation> Flatten(IOperation op)
@@ -566,9 +586,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (IOperation child in op.ChildOperations)
                 foreach (IOperation nested in Flatten(child)) yield return nested;
         }
-        if (!Evaluate(address, out long start, out long tailStart, out long tailFinish)) return false;
-        long lower = Math.Min(start, Math.Min(tailStart, tailFinish));
-        long upper = Math.Max(start, Math.Max(tailStart, tailFinish));
+        if (!Evaluate(address, out long start, out long tailStart, out long tailSecond, out long tailFinish)) return false;
+        long lower = Math.Min(Math.Min(start, tailStart), Math.Min(tailSecond, tailFinish));
+        long upper = Math.Max(Math.Max(start, tailStart), Math.Max(tailSecond, tailFinish));
         if (lower < 0 || (ulong)upper >= extent) return false;
         offset = (ulong)lower;
         length = (ulong)(upper - lower + 1);
@@ -624,8 +644,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (counter is not ILocalReferenceOperation local) return false;
         bool primary = TryInductionExtent(compilation, blocks, local, token, out var bounds);
         if (!primary && (!TrySecondaryInductionExtent(compilation, blocks, local, token, out bounds,
-                out _, out _, out _, out _, out bool exceptionalSeed,
-                new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0) || exceptionalSeed)) return false;
+                out _, out _, out _, out _, out _, out int exceptionalPrefix,
+                new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0) || exceptionalPrefix != 0)) return false;
         long first = bounds.Lower, last = bounds.End - 1L;
         while (count != 0)
         {
