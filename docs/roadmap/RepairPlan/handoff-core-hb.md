@@ -2551,3 +2551,256 @@ Command: git diff --check 357c26c -- src/CircuitWeave.Frontend.Roslyn/Behavioral
 ## C307 · FG-04/06/07/11 · C11/M11/A08/A12/M13
 
 Редактор Codex Core. Core HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 с локальным C307. RamGuardExclusion.StrictChain reuses exact comparison rows around a common intermediate SSA value. A strict path x < y and y <= z excludes x == z and filters incompatible outcomes of a direct comparison between x and z. Two non-strict relations x <= y and y <= z do not exclude equality. This constraint only filters same-phase low-bit collision assignments and same-block forwarding. If any feasible low-bit collision remains, it does not prove disjointness. Unknown or over-budget chains retain conservative behavior. Existing atom and 64-step bounds remain; admission, ports, commit and loop-carried dependencies are unchanged. SourceReviewed, QA Synthetic/NotRun. [C307 vectors](../../TEST_TODO.md#c307--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+## C308 · FG-04 · M01/C11
+
+Редактор Codex Core. Core HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 с локальным C308. BehavioralStateSnapshotTransitionInterpreter.Addresses seeds 32-bit May masks for validated ZeroExtend/SignExtend conversions from 1/8/16-bit values. ZeroExtend bounds possible bits to Mask(width), while SignExtend conservatively uses uint.MaxValue. This covers narrow byte/ushort formals, locals and block arguments when represented by those conversions. Unsigned 32-bit state reads also receive the full-word mask seed. Narrow value & 7 can retain a useful low-bit bound through SSA; a Select containing an unmasked out-of-bank branch still fails. Example flag ? (byteValue & 7) : 255 is not admitted for depth eight. Existing executable BIR address validation remains authoritative. SourceReviewed, QA Synthetic/NotRun. [C308 vectors](../../TEST_TODO.md#c308--fg-04--m01c11--syntheticnotrun).
+
+Редактор Codex Core. Сверка C298–C308 после смены HEAD на `d5171a54539c933109fcb0d54bd11379aa16cc02`. В этой ревизии уже есть исходники C308 и общий файл `src/Shared/RamGuardExclusion.cs`. Локально дополнена документация C308. Команды `git diff --check 357c26c d5171a5` и `git diff --check d5171a5` завершились с кодом 0. Статус SourceReviewed. Входы Synthetic, сборка, restore, тесты, runtime и qualification остаются NotRun.
+
+## C309/C311 · FG-04/06/07/11 · C11/M11/A08/A12/M13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальными C309/C311. BehavioralStateSnapshotTransitionInterpreter.Addresses resolves complete immediate forward joins with two to eight predecessors. It records an address cell map for each parent only when every incoming partition resolves. TransactionAddressRange and TransactionBlockOrder pair maps by the same JoinBlock and predecessor ID; IntersectsInPhase declares disjoint only if every corresponding partition has empty intersection. Backedges, incomplete/mismatched maps and unresolved arms fall back to the existing conservative path. The current NeedsForwarding consumer uses this paired result and retains hold, port and atomic commit behavior. C311 RamInductionAddress constructs a guard resolver per parent for the same complete balanced join, and projects exact incoming constants from that parent. Guard disjointness succeeds only if every parent proves it. Any uncertain parent retains overlap. These are same-phase facts; no cross-iteration dependency or distance is removed. No admission, schema or writer changes. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBlockOrder.cs src/CircuitWeave.Orchestration/RamInductionAddress.cs. Build, restore, tests, WinUI, runtime and qualification remain NotRun. [C309/C311 vectors](../../TEST_TODO.md#c309c311--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+## C310/C312 · FG-04/07/11 · M01/A12/M13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальными C310/C312. RoslynMemoryIndexDataflow добавляет bounded finite value sets 0..63 для чистых локальных индексов и сохраняет conservative fallback для неизвестных или выходящих за профиль значений. RoslynMemoryAccessAnalysis использует только доказанный hull. BehavioralStateSnapshotTransitionInterpreter и RamInductionAddress принимают неизменный secondary phi и constant latch reseed, сохраняя различие между первым body value и tail. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs src/CircuitWeave.Orchestration/RamInductionAddress.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C313 · FG-07/11 · A12/M13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C313. Guard resolver для каждого полного incoming parent может пройти bounded цепочку Copy/UnaryPlus до константы, сохраняя порядок определений и тип. Неполный или неподдержанный путь остаётся opaque. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Orchestration/RamInductionAddress.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C314 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C314. Roslyn index finite-set transfer добавляет безопасный built-in unary minus в профиль 0..63 и сохраняет отказ за его границей. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C315 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C315. Finite index transfer принимает pure built-in shifts с константным count и строгой проверкой профиля 0..63. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C316 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C316. Finite index transfer связывает чистые значения и конечные shift counts, сохраняя bounds и conservative fallback. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C317 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C317. Finite index transfer связывает pure division/remainder с конечными operand sets и отказывает при возможном нулевом divisor. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C318 · FG-04/07/11 · C11/M13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C318. BIR address proof зеркалит конечное division-доказательство источника для `BehavioralOpcode.Divide`, с zero-divisor отказом и сохранением loop-carried, port и commit invariants. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C319 · FG-04/07/11 · C11/M13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C319. BIR address proof зеркалит конечные shift sets источника и сохраняет count, bank, loop-carried, port и commit invariants. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C320 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C320. CFG index transfer сохраняет конечные клетки через unchecked increment/decrement и очищает доказательство за профилем. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C321 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C321. Roslyn memory scan сохраняет evaluation order для postfix/prefix array indexes и не меняет storage identity или BIR contract. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C322 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C322. CFG finite-set transfer принимает bounded compound index updates и сохраняет старый target, RHS, overflow и zero-divisor checks. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C323 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C323. Capture finite-set path расширен на UInt32 без изменения alias, region, signedness и refusal rules. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C324 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C324. Memory index scan расширен на UInt32 read snapshots без изменения storage identity или BIR contract. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C325 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C325. UInt32 increment подключён к bounded memory visitor после C323/C324, без изменения storage identity или region schema. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C326 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C326. UInt32 increment теперь проходит scanner update transfer, сохраняя finite index facts до memory access consumer. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C327 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C327. Finite CFG transfer расширен на pure unchecked local compound shifts `<<=`, `>>=` и `>>>=`; shift counts 0..31 и bank cells 0..63 проверяются по каждой паре. BIR/HB контракт, storage identity и region schema не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C328 · FG-04 · M01
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C328. Boundary projector admits the already-proved built-in unchecked compound shift forms and maps unsigned right shift to the existing `ShiftRight` opcode. Scalar conversion and refusal guards remain authoritative. BIR/HB schema, storage identity and RAM contract не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C330 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C330. Immutable constant-array length/index proof расширен на bounded `LeftShift` с эффективным count и explicit result-type bound. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C331 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C331. Immutable constant-array index range proof расширен на safe nonnegative Divide/Remainder с strictly positive divisor interval и explicit result bounds. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C332 · FG-05 · A04/A05
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C332. HWIR exact expression sharing расширен на generated fixed-width shift nodes при полном совпадении opcode/type/operands и wrapping fault-free contract. Physical unit, latency, issue interval, storage identity и HB schema не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C333 · FG-05 · A04/A05
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C333. Exact shift sharing доведено до generated multi-node envelope: совпадающие physical shift opcode/operands/types переиспользуют первый final signal, лишние bridge nodes удаляются. Signedness conversion, masked count, timing and physical resource contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C334 · FG-05 · A04/A05
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C334. Exact HWIR sharing расширен на multi-node comparison envelopes с source/physical opcode, operand, type, fault и overflow guards. Observable comparison polarity и result type сохраняются. Physical resource, latency, storage identity и HB schema не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+## C335 · FG-05 · A04/A05
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C335. Existing `ShareSingleUseArithmetic` теперь mux-ит branch-exclusive same-opcode bitwise operations `and/or/xor` при прежних one-use/type/wrapping/fault guards. Physical resource, latency, storage identity и HB schema не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C337 · FG-05 · A04/A05
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C337. HWIR materializer exact-shares generated negate envelopes только при zero-constant plus wrapping `sub`, совпадении physical operation type, operand и final result type, а также fault-free/two-state guards. Physical resource, latency, storage identity и HB schema не менялись. Контракт BIR/HB не менялся. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C338 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C338. Immutable constant-array index proof расширен на non-ref conditional arm hull при чистом Boolean predicate, точном типе arms и bounds каждой ветви. Unsupported/effectful predicate, mismatched type, negative или overflowing arm сохраняют typed refusal. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C339 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C339. Immutable constant-array index proof сохраняет bounded range через built-in non-lifted unary plus при совпадении operand/result type. Lifted, overloaded, mismatched и out-of-range forms сохраняют typed refusal. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C340 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C340. Immutable constant-array index proof допускает checked built-in `+`, `-` и `*` только после exact BigInteger interval check внутри signed/unsigned type limits. Возможный overflow, lifted или overloaded operation сохраняет typed refusal. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C341 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C341. Immutable constant-array index proof допускает checked built-in `/` и `%` только при nonnegative dividend, strictly positive divisor interval и exact result bounds, что исключает checked min/-1 overflow. Zero, negative, lifted и overloaded forms сохраняют typed refusal. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C342 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C342. Immutable constant-array index proof перечисляет built-in `|` и `^` только при одном nonnegative integer constant, bounded variable range до 4096 cells и оставшемся work budget. Каждый candidate проверяется против signed/unsigned type limit, поэтому overflow и over-budget forms сохраняют typed refusal. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C343 · FG-04 · M04
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C343. Bounded constant bitwise enumeration расширена на `&` и вычисляет exact candidate min/max перед общим mask fallback. Type limits, remaining budget и conservative handling неизвестных форм сохранены. Shape DTO, storage identity и BIR/HB contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C344 · FG-10/02 · T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C344. Scalar lowerer routes built-in identity conversions through the existing `Copy` BIR path even when Roslyn marks the conversion checked. Exact type identity, non-user-defined conversion and existing scalar admission remain required. Value-changing checked conversions, user-defined and lifted forms retain prior rules. BIR/HB schema, storage identity and timing contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C345 · FG-10/02 · T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C345. Scalar lowerer admits checked built-in integral `&`, `|` and `^` through the existing binary opcode path because these operators do not introduce arithmetic overflow. Width, signedness, literal alignment handling and fault order remain unchanged. Other checked arithmetic, lifted and overloaded forms retain prior gates. BIR/HB schema and timing contracts не менялись. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+### C345 consumer extension · FG-04/M01
+
+C345 также подключает checked integral bitwise expressions к `RoslynMemoryIndexDataflow.PureIndexValue` и существующему finite-cell evaluator. Exact cell analysis remains bounded, while mask-only paths retain conservative fallback. No BIR/HB schema or storage contract changed. SourceReviewed, QA Synthetic/NotRun.
+
+
+## C346 · FG-04/10 · M01/T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C346. `RoslynMemoryIndexDataflow.PureIndexValue` admits checked built-in local `&=`, `|=` and `^=` and reuses existing finite-cell/mask transfer. Target identity, evaluation order, visibility and storage contracts remain unchanged. Other checked compound arithmetic, lifted and overloaded forms retain prior gates. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C347 · FG-02/04/10 · M01/T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C347. Checked integral local compound `&=`, `|=` и `^=` проходят validated scalar lowering только при exact target/value/result types и identity in/out conversions. Existing BIR opcode, local identity and update order remain authoritative. Other checked arithmetic, lifted and overloaded forms retain prior behavior. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C348 · FG-03/04/10 · M01/T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C348. Transaction boundary consumes C347 checked integral local bitwise assignments through `LocalUpdate` only for exact Int32/UInt32 targets and identity conversions. Existing BIR opcode, local identity and update order remain unchanged. Byte-bank and arithmetic forms retain prior gates. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C349 · FG-04/10 · M01/T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C349. Transaction boundary admits checked byte-bank `&=`, `|=` и `^=` only for a promoted Int32 constant RHS in 0..255. Existing zero-extend, binary opcode, truncate, storage identity and commit ordering remain unchanged. Dynamic/out-of-range RHS and other checked operators retain refusal. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+## C350 · FG-04/10 · M01/T13
+
+Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C350. Checked byte-bank `+= 0`, `-= 0` and `*= 0/1` are admitted because the zero-extended result is provably byte-safe. Existing update, storage and commit behavior remain unchanged. Other checked arithmetic and dynamic forms retain refusal. SourceReviewed, QA Synthetic/NotRun.
+
+Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.

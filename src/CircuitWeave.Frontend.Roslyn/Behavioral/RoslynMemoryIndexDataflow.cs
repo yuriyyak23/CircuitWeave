@@ -108,11 +108,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     // A bitwise union can exceed the numeric bound (for example 8 | 16).
     // Keep independently proved count bounds across the same capture edges.
-    private readonly record struct IndexCaptureFact(uint Bits, int? Upper, int? Lower)
+    private readonly record struct IndexCaptureFact(uint Bits, int? Upper, int? Lower, ulong? Cells)
     {
         internal IndexCaptureFact Merge(IndexCaptureFact other) => new(Bits | other.Bits,
             Upper is int a && other.Upper is int b ? Math.Max(a, b) : null,
-            Lower is int c && other.Lower is int d ? Math.Min(c, d) : null);
+            Lower is int c && other.Lower is int d ? Math.Min(c, d) : null,
+            Cells is ulong left && other.Cells is ulong right ? left | right : null);
     }
 
     // Re-evaluating an expression from the post-scan facts is valid only when
@@ -122,7 +123,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         { ConstantValue: { HasValue: true, Value: sbyte or byte or short or ushort or char or int or uint } } => true,
         ILiteralOperation => true,
-        IFlowCaptureReferenceOperation { Type.SpecialType: SpecialType.System_Int32 } reference =>
+        IFlowCaptureReferenceOperation { Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32 } reference =>
             captured?.Invoke(reference.Id) == true,
         ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
@@ -145,6 +146,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
             OperatorKind: UnaryOperatorKind.Minus, Type.SpecialType: SpecialType.System_Int32 } negate
             when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
             PureIndexValue(negate.Operand, pureCall, captured),
+        IIncrementOrDecrementOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+            Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } } update
+            when update.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                 SymbolEqualityComparer.Default.Equals(update.Target.Type, update.Type) =>
+            true,
+        ICompoundAssignmentOperation compound
+            when compound.OperatorMethod is null && !compound.IsLifted &&
+                 (!compound.IsChecked || compound.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                     BinaryOperatorKind.ExclusiveOr)) &&
+                 compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None } target &&
+                 compound.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                 SymbolEqualityComparer.Default.Equals(target.Type, compound.Type) &&
+                 compound.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                    BinaryOperatorKind.Multiply or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder or
+                    BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                    BinaryOperatorKind.UnsignedRightShift or BinaryOperatorKind.And or
+                    BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) =>
+            PureIndexValue(compound.Value, pureCall, captured),
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
             PureIndexValue(checkedIdentity.LeftOperand, pureCall, captured),
@@ -158,11 +177,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IBinaryOperation checkedShift
             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift) =>
             PureIndexValue(checkedShift.LeftOperand, pureCall, captured) && PureIndexValue(checkedShift.RightOperand, pureCall, captured),
-        IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+        IBinaryOperation finiteDivision
+            when finiteDivision.OperatorMethod is null && !finiteDivision.IsChecked && !finiteDivision.IsLifted &&
+                 finiteDivision.OperatorKind is (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) &&
+                 finiteDivision.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                 SymbolEqualityComparer.Default.Equals(finiteDivision.LeftOperand.Type, finiteDivision.Type) &&
+                 SymbolEqualityComparer.Default.Equals(finiteDivision.RightOperand.Type, finiteDivision.Type) =>
+            PureIndexValue(finiteDivision.LeftOperand, pureCall, captured) &&
+            PureIndexValue(finiteDivision.RightOperand, pureCall, captured),
+        IBinaryOperation { OperatorMethod: null, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                 BinaryOperatorKind.And or
-                BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
+                BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary
+            when !binary.IsChecked || binary.Type?.SpecialType is not SpecialType.System_Boolean =>
             PureIndexValue(binary.LeftOperand, pureCall, captured) && PureIndexValue(binary.RightOperand, pureCall, captured),
         IInvocationOperation call when pureCall?.Invoke(call) == true =>
             call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall, captured)),
@@ -178,7 +206,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     private static Dictionary<IOperation, uint> LocalIndexMasks(BasicBlock[] blocks, BasicBlock entry,
         Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token, Compilation compilation,
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers,
-        out Dictionary<IOperation, int> upperBounds)
+        out Dictionary<IOperation, int> upperBounds, out Dictionary<IOperation, ulong> finiteCells)
     {
         IOperation? HelperBody(IInvocationOperation call) =>
             call.Instance is null && call.TargetMethod is { IsStatic: true, IsGenericMethod: false } method &&
@@ -190,6 +218,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         bool IsOwnedHelper(IInvocationOperation call) => HelperBody(call) is not null;
 
         Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
+        finiteCells = new Dictionary<IOperation, ulong>(ReferenceEqualityComparer.Instance);
         HashSet<IOperation> helperIndexRoots = new(ReferenceEqualityComparer.Instance);
         upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)>> transfers = new();
@@ -212,7 +241,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     when ReferenceEquals(initializer.Value, value) => declarator.Symbol,
                 _ => null
             };
-            return target is { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } &&
+            return target is { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32 } &&
                 PureIndexValue(value, captured: static _ => true);
         }
         foreach (BasicBlock block in blocks)
@@ -223,7 +252,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (--collectionBudget < 0 || depth > 64)
                     throw new InvalidOperationException("Memory index capture analysis exceeded the CFG operation budget.");
                 if (operation is IFlowCaptureOperation capture &&
-                    capture.Value.Type?.SpecialType == SpecialType.System_Int32)
+                    capture.Value.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32)
                 {
                     ControlFlowRegion? region = block.EnclosingRegion;
                     while (region is not null && !region.CaptureIds.Contains(capture.Id)) region = region.EnclosingRegion;
@@ -315,10 +344,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         OperatorMethod: null,
                         IsChecked: false,
                         IsLifted: false,
-                        Type.SpecialType: SpecialType.System_Int32,
+                        Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
                         Target: ILocalReferenceOperation
                         {
-                            Local: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } incrementLocal
+                            Local: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32 } incrementLocal
                         } incrementTarget
                     } increment
                         when SymbolEqualityComparer.Default.Equals(increment.Type, incrementTarget.Type):
@@ -367,24 +396,35 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         actions.Add((null, null, false, true));
                         break;
                     case IArrayElementReferenceOperation { Indices: [var index] } access:
+                    {
                         Scan(access.ArrayReference, depth + 1);
+                        // A postfix increment yields the old value to the array
+                        // index even though it updates the local afterward. Prefix
+                        // forms update first and yield the new value.
+                        bool postfixIndex = index is IIncrementOrDecrementOperation { IsPostfix: true };
+                        if (postfixIndex) RecordIndexRead(index);
                         Scan(index, depth + 1);
-                        IOperation indexedValue = index;
-                        if (indexedValue?.Type?.SpecialType == SpecialType.System_Int32 &&
-                            (PureIndexValue(indexedValue, IsOwnedHelper, BoundCapture) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
-                                IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
-                                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
-                                op is IConversionOperation { OperatorMethod: null } conversion &&
-                                    conversion.Conversion.Exists &&
-                                    ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
-                                     Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
-                                         conversion, out _, out _, out _)))))
+                        if (!postfixIndex) RecordIndexRead(index);
+
+                        void RecordIndexRead(IOperation indexedValue)
                         {
-                            actions.Add((null, indexedValue, true, false));
-                            if (indexedValue.DescendantsAndSelf().OfType<IInvocationOperation>().Any(IsOwnedHelper))
-                                helperIndexRoots.Add(indexedValue);
+                            if (indexedValue.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                                (PureIndexValue(indexedValue, IsOwnedHelper, BoundCapture) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                                    IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
+                                    IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
+                                    op is IConversionOperation { OperatorMethod: null } conversion &&
+                                        conversion.Conversion.Exists &&
+                                        ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
+                                         Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                                             conversion, out _, out _, out _)))))
+                            {
+                                actions.Add((null, indexedValue, true, false));
+                                if (indexedValue.DescendantsAndSelf().OfType<IInvocationOperation>().Any(IsOwnedHelper))
+                                    helperIndexRoots.Add(indexedValue);
+                            }
                         }
                         break;
+                    }
                     case IAssignmentOperation otherAssignment:
                         foreach (IOperation child in otherAssignment.ChildOperations) Scan(child, depth + 1);
                         actions.Add((null, null, false, true));
@@ -408,6 +448,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             [entry] = new(SymbolEqualityComparer.Default)
         };
+        Dictionary<BasicBlock, Dictionary<ILocalSymbol, ulong>> cellInputs = new()
+        {
+            [entry] = new(SymbolEqualityComparer.Default)
+        };
         Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>> upperInputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>>
         {
             [entry] = new(SymbolEqualityComparer.Default)
@@ -426,9 +470,180 @@ public sealed partial class BoundedRoslynHardwareFrontend
             token.ThrowIfCancellationRequested();
             queued.Remove(block);
             Dictionary<ILocalSymbol, uint> facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, ulong> cellFacts = new(cellInputs[block], SymbolEqualityComparer.Default);
             Dictionary<ILocalSymbol, int> numericFacts = new Dictionary<ILocalSymbol, int>(upperInputs[block], SymbolEqualityComparer.Default);
             Dictionary<ILocalSymbol, int> numericMinimums = new Dictionary<ILocalSymbol, int>(lowerInputs[block], SymbolEqualityComparer.Default);
             Dictionary<CaptureId, IndexCaptureFact> captureFacts = new(captureInputs[block]);
+            ulong? FiniteCells(IOperation? value, int depth = 0, int budget = 96)
+            {
+                if (value is null || depth > 12 || --budget < 0 || !PureIndexValue(value, IsOwnedHelper, BoundCapture))
+                    return null;
+                if (value is IFlowCaptureReferenceOperation reference)
+                    return captureFacts.TryGetValue(reference.Id, out var saved) ? saved.Cells : null;
+                if (value.ConstantValue is { HasValue: true, Value: not null } constant)
+                {
+                    long number = constant.Value switch
+                    {
+                        sbyte n => n, byte n => n, short n => n, ushort n => n, char n => n,
+                        int n => n, uint n => n, _ => -1
+                    };
+                    return number is >= 0 and < 64 ? 1UL << (int)number : null;
+                }
+                if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
+                    return cellFacts.TryGetValue(local.Local, out ulong saved) ? saved : null;
+                if (value is IParenthesizedOperation group) return FiniteCells(group.Operand, depth + 1, budget);
+                if (value is ICompoundAssignmentOperation compound &&
+                    compound.OperatorMethod is null && !compound.IsChecked && !compound.IsLifted &&
+                    compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None } target &&
+                    compound.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                    SymbolEqualityComparer.Default.Equals(target.Type, compound.Type) &&
+                    cellFacts.TryGetValue(target.Local, out ulong prior))
+                {
+                    ulong? rhs = FiniteCells(compound.Value, depth + 1, budget);
+                    if (rhs is not ulong rightValues) return null;
+                    ulong result = 0;
+                    for (ulong leftBits = prior; leftBits != 0; leftBits &= leftBits - 1)
+                    for (ulong rightBits = rightValues; rightBits != 0; rightBits &= rightBits - 1)
+                    {
+                        int left = System.Numerics.BitOperations.TrailingZeroCount(leftBits);
+                        int right = System.Numerics.BitOperations.TrailingZeroCount(rightBits);
+                        int cell = compound.OperatorKind switch
+                        {
+                            BinaryOperatorKind.Add => left + right,
+                            BinaryOperatorKind.Subtract => left - right,
+                            BinaryOperatorKind.Multiply => left * right,
+                            BinaryOperatorKind.Divide => right == 0 ? -1 : left / right,
+                            BinaryOperatorKind.Remainder => right == 0 ? -1 : left % right,
+                            BinaryOperatorKind.LeftShift => right is < 0 or >= 32 ? -1 : left << right,
+                            BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift =>
+                                right is < 0 or >= 32 ? -1 : left >> right,
+                            BinaryOperatorKind.And => left & right,
+                            BinaryOperatorKind.Or => left | right,
+                            _ => left ^ right
+                        };
+                        if (cell is < 0 or >= 64) return null;
+                        result |= 1UL << cell;
+                    }
+                    return result == 0 ? null : result;
+                }
+                if (value is IIncrementOrDecrementOperation { OperatorMethod: null, IsLifted: false,
+                        IsChecked: false, Target: ILocalReferenceOperation target } update &&
+                    cellFacts.TryGetValue(target.Local, out ulong prior))
+                {
+                    int delta = update.Kind == OperationKind.Increment ? 1 : -1;
+                    ulong result = 0;
+                    for (ulong bits = prior; bits != 0; bits &= bits - 1)
+                    {
+                        int cell = System.Numerics.BitOperations.TrailingZeroCount(bits) + delta;
+                        if (cell < 0 || cell >= 64) return null;
+                        result |= 1UL << cell;
+                    }
+                    if (update.IsPostfix) return prior;
+                    return result == 0 ? null : result;
+                }
+                if (value is IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no })
+                {
+                    ulong? left = FiniteCells(yes, depth + 1, budget), right = FiniteCells(no, depth + 1, budget);
+                    return left is ulong a && right is ulong b ? a | b : null;
+                }
+                if (value is IConversionOperation { OperatorMethod: null } conversion &&
+                    conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
+                    TryIntegralShape(conversion.Operand.Type, out _, out _) &&
+                    (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric))
+                    return FiniteCells(conversion.Operand, depth + 1, budget);
+                if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                        OperatorKind: UnaryOperatorKind.Plus } plus &&
+                    SymbolEqualityComparer.Default.Equals(plus.Type, plus.Operand.Type))
+                    return FiniteCells(plus.Operand, depth + 1, budget);
+                if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                        OperatorKind: UnaryOperatorKind.Minus } minus &&
+                    minus.Type.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                    minus.Operand.Type?.SpecialType == minus.Type.SpecialType)
+                {
+                    ulong? source = FiniteCells(minus.Operand, depth + 1, budget);
+                    if (source is not ulong values) return null;
+                    ulong result = 0;
+                    for (ulong bits = values; bits != 0; bits &= bits - 1)
+                    {
+                        int cell = -System.Numerics.BitOperations.TrailingZeroCount(bits);
+                        if (cell < 0) return null;
+                        result |= 1UL << cell;
+                    }
+                    return result == 0 ? null : result;
+                }
+                if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                        OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                            BinaryOperatorKind.UnsignedRightShift } shift &&
+                    shift.LeftOperand.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
+                    shift.RightOperand.Type?.SpecialType == SpecialType.System_Int32)
+                {
+                    ulong? source = FiniteCells(shift.LeftOperand, depth + 1, budget);
+                    ulong? counts = FiniteCells(shift.RightOperand, depth + 1, budget);
+                    if (source is not ulong values || counts is not ulong countValues) return null;
+                    ulong result = 0;
+                    for (ulong bits = values; bits != 0; bits &= bits - 1)
+                    {
+                        int cell = System.Numerics.BitOperations.TrailingZeroCount(bits);
+                        for (ulong countBits = countValues; countBits != 0; countBits &= countBits - 1)
+                        {
+                            int amount = System.Numerics.BitOperations.TrailingZeroCount(countBits);
+                            if (amount >= 32) return null;
+                            long shifted = shift.OperatorKind == BinaryOperatorKind.LeftShift
+                                ? (long)cell << amount : cell >> amount;
+                            if (shifted is < 0 or >= 64) return null;
+                            result |= 1UL << (int)shifted;
+                        }
+                    }
+                    return result == 0 ? null : result;
+                }
+                if (value is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                        Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32 } binary ||
+                    binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                        BinaryOperatorKind.Multiply or BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder or
+                        BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+                    !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
+                    !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type)) return null;
+                ulong? leftSet = FiniteCells(binary.LeftOperand, depth + 1, budget);
+                ulong? rightSet = FiniteCells(binary.RightOperand, depth + 1, budget);
+                if (leftSet is not ulong leftValues || rightSet is not ulong rightValues) return null;
+                ulong result = 0;
+                for (ulong xs = leftValues; xs != 0; xs &= xs - 1)
+                {
+                    int x = System.Numerics.BitOperations.TrailingZeroCount(xs);
+                    for (ulong ys = rightValues; ys != 0; ys &= ys - 1)
+                    {
+                        int y = System.Numerics.BitOperations.TrailingZeroCount(ys);
+                        int cell = binary.OperatorKind switch
+                        {
+                            BinaryOperatorKind.Add => x + y,
+                            BinaryOperatorKind.Subtract => x - y,
+                            BinaryOperatorKind.Multiply => x * y,
+                            BinaryOperatorKind.Divide => y == 0 ? -1 : x / y,
+                            BinaryOperatorKind.Remainder => y == 0 ? -1 : x % y,
+                            BinaryOperatorKind.And => x & y,
+                            BinaryOperatorKind.Or => x | y,
+                            _ => x ^ y
+                        };
+                        if (cell is < 0 or >= 64) return null;
+                        result |= 1UL << cell;
+                    }
+                }
+                return result == 0 ? null : result;
+            }
+            ulong? UpdatedCells(IOperation value)
+            {
+                if (value is not IIncrementOrDecrementOperation { Target: ILocalReferenceOperation target } update ||
+                    !cellFacts.TryGetValue(target.Local, out ulong prior)) return FiniteCells(value);
+                int delta = update.Kind == OperationKind.Increment ? 1 : -1;
+                ulong result = 0;
+                for (ulong bits = prior; bits != 0; bits &= bits - 1)
+                {
+                    int cell = System.Numerics.BitOperations.TrailingZeroCount(bits) + delta;
+                    if (cell < 0 || cell >= 64) return null;
+                    result |= 1UL << cell;
+                }
+                return result == 0 ? null : result;
+            }
             uint Mask(IOperation? value) =>
                 value is IFlowCaptureReferenceOperation reference ? (captureFacts.TryGetValue(reference.Id, out var saved) ? saved.Bits : uint.MaxValue) :
                 value is not ICompoundAssignmentOperation && !PureIndexValue(value, captured: BoundCapture) ? uint.MaxValue : value switch
@@ -1451,14 +1666,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     // Snapshot at the definition, without re-evaluating the source
                     // after control flow reaches the array index.
                     uint bits = Mask(capture.Value);
+                    ulong? cells = FiniteCells(capture.Value);
                     int? maximum = needsNumericCopyBounds ? UpperBound(capture.Value) : null;
                     int? minimum = maximum.HasValue ? LowerBound(capture.Value) : null;
-                    if (bits == uint.MaxValue && !maximum.HasValue) captureFacts.Remove(capture.Id);
-                    else captureFacts[capture.Id] = new(bits, maximum, minimum);
+                    if (bits == uint.MaxValue && !maximum.HasValue && !cells.HasValue) captureFacts.Remove(capture.Id);
+                    else captureFacts[capture.Id] = new(bits, maximum, minimum, cells);
                 }
                 else if (read)
                 {
                     uint useMask = Mask(value);
+                    if (FiniteCells(value) is ulong exactCells) finiteCells[value!] = exactCells;
+                    else finiteCells.Remove(value!);
                     if (value is not null && helperIndexRoots.Contains(value) && value.Type?.SpecialType == SpecialType.System_Int32 &&
                         PureIndexValue(value, IsOwnedHelper) && UpperBound(value) is int indexUpper &&
                         indexUpper is >= 0 and <= 16 && LowerBound(value) is int indexLower && indexLower >= 0 && indexLower <= indexUpper)
@@ -1482,6 +1700,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     bool available = value is not null &&
                         (update || PureIndexValue(value, IsOwnedHelper, BoundCapture));
                     uint bits = !available ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
+                    ulong? cells = available ? UpdatedCells(value!) : null;
                     int? upper = needsNumericCopyBounds && available && value is not null &&
                         SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
                         ? UpperBound(value, update: update) : null;
@@ -1491,6 +1710,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     captureFacts.Clear();
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
+                    if (cells is ulong possibleCells) cellFacts[local] = possibleCells;
+                    else cellFacts.Remove(local);
                     if (upper is { } knownUpper) numericFacts[local] = knownUpper;
                     else numericFacts.Remove(local);
                     if (lower is { } knownLower && upper is { } maximum && knownLower <= maximum)
@@ -1505,6 +1726,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (!inputs.TryGetValue(next, out Dictionary<ILocalSymbol, uint>? merged))
                 {
                     inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
+                    cellInputs.Add(next, new(cellFacts, SymbolEqualityComparer.Default));
                     upperInputs.Add(next, new(numericFacts, SymbolEqualityComparer.Default));
                     lowerInputs.Add(next, new(numericMinimums, SymbolEqualityComparer.Default));
                     captureInputs.Add(next, captureFacts.Where(pair => captureRegions.TryGetValue(pair.Key, out var region) &&
@@ -1519,6 +1741,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (union == prior) continue;
                         if (union == uint.MaxValue) merged.Remove(local);
                         else merged[local] = union;
+                        changed = true;
+                    }
+                    Dictionary<ILocalSymbol, ulong> cellsMerged = cellInputs[next];
+                    foreach ((ILocalSymbol local, ulong prior) in cellsMerged.ToArray())
+                    {
+                        if (!cellFacts.TryGetValue(local, out ulong incoming))
+                        {
+                            cellsMerged.Remove(local);
+                            changed = true;
+                            continue;
+                        }
+                        ulong union = prior | incoming;
+                        if (union == prior) continue;
+                        cellsMerged[local] = union;
                         changed = true;
                     }
                     Dictionary<ILocalSymbol, int> numericMerged = upperInputs[next];
@@ -1568,7 +1804,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         }
                         var union = prior.Merge(incoming);
                         if (union == prior) continue;
-                        if (union.Bits == uint.MaxValue && !union.Upper.HasValue) captureMerged.Remove(id);
+                        if (union.Bits == uint.MaxValue && !union.Upper.HasValue && !union.Cells.HasValue) captureMerged.Remove(id);
                         else captureMerged[id] = union;
                         changed = true;
                     }

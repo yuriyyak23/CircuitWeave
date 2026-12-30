@@ -236,6 +236,15 @@ internal sealed partial class RamInductionAddress
                         group.Any(t => t.ArgumentOrdinal != representative.ArgumentOrdinal) ||
                         group.Count() != required.Count || !required.SetEquals(group.Select(t => t.ProducerPhase)))
                         continue;
+                    // Preserve simultaneous phi bindings even when the
+                    // branch itself has no induction-based trip predicate.
+                    if (required.Count <= 8)
+                    {
+                        if (!joinParents.ContainsKey(phase))
+                            joinParents.Add(phase, required.Order().ToArray());
+                        foreach (var edge in group)
+                            joinInputs.Add((phase, edge.ProducerPhase, group.Key), edge);
+                    }
                     // Reuse a real edge only when every path proves the same
                     // defining SSA value or the same signed Int32 literal.
                     var origin = Origin(representative);
@@ -408,7 +417,20 @@ internal sealed partial class RamInductionAddress
         string root = update.IncomingValueId;
         if (!Peel(ref origin, ref root, ref limit)) return false;
         if (!definitions.TryGetValue((origin, root), out var operation))
-            return root != phi && TryDependent([root], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
+        {
+            if (origin != header) return false;
+            if (root != phi)
+                return TryDependent([root], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
+            first = second = third = tail = start;
+            return true;
+        }
+        if (TryReadConstant(origin, root, limit, out long reset))
+        {
+            // The first body access precedes the first latch assignment.
+            first = start;
+            second = third = tail = trips > 1 ? reset : start;
+            return true;
+        }
         long stride;
         if ((operation.Opcode is "Add" or "Subtract") && operation.ScalarOperands is [var left, var amount] &&
             IsSelf(left) && TryReadConstant(origin, amount, operation.Order, out long rightConstant))
@@ -608,36 +630,92 @@ internal sealed partial class RamInductionAddress
         return true;
     }
 
-    private readonly Dictionary<int, RamGuardExclusion> guardsByPhase = new();
+    private readonly Dictionary<int, int[]> joinParents = new();
+    private readonly Dictionary<(int Phase, int Parent, string Id), RamPhaseTransfer> joinInputs = new();
+    private readonly Dictionary<(int Phase, int? Parent), RamGuardExclusion> guardsByPhase = new();
 
     private bool GuardsDisjoint(RamBankAccess left, RamBankAccess right)
     {
         int phase = left.Phase;
-        if (!guardsByPhase.TryGetValue(phase, out var resolver))
+        if (Disjoint(null)) return true;
+        if (!joinParents.TryGetValue(phase, out var parents)) return false;
+        foreach (int parent in parents)
         {
+            token.ThrowIfCancellationRequested();
+            if (!Disjoint(parent)) return false;
+        }
+        return true;
+
+        bool Disjoint(int? parent)
+        {
+            var key = (phase, parent);
+            if (!guardsByPhase.TryGetValue(key, out var resolver))
+            {
+                resolver = CreateResolver(parent);
+                guardsByPhase.Add(key, resolver);
+            }
+            return resolver.Disjoint(left.GuardValueId, left.Order, right.GuardValueId, right.Order,
+                left.IndexValue, right.IndexValue);
+        }
+
+        RamGuardExclusion CreateResolver(int? parent)
+        {
+            // Only project exact constants at entry. All other incoming
+            // values stay opaque, with their original phase-local identity.
+            RamPhaseOperation? IncomingConstant(string id)
+            {
+                if (parent is not int from || definitions.ContainsKey((phase, id)) ||
+                    !joinInputs.TryGetValue((phase, from, id), out var edge) ||
+                    !definitions.TryGetValue((from, edge.IncomingValueId), out var source) ||
+                    source.Order != edge.ProducerOrder) return null;
+                string value = edge.IncomingValueId;
+                int before = edge.ProducerOrder;
+                for (int remaining = 16; remaining-- > 0;)
+                {
+                    if (source.ScalarOperands.IsDefault) return null;
+                    if (source.Opcode == "Constant" && source.ScalarOperands.Length == 0) return source;
+                    if (source.Opcode is not ("Copy" or "UnaryPlus") ||
+                        source.ScalarOperands is not [var operand]) return null;
+                    value = operand;
+                    before = source.Order;
+                    if (!definitions.TryGetValue((from, value), out source) || source.Order >= before)
+                        return null;
+                }
+                return null;
+            }
             System.Numerics.BigInteger? Literal(string id, int before)
             {
-                if (!definitions.TryGetValue((phase, id), out var op) || op.Order >= before ||
-                    op.Opcode != "Constant" || op.ScalarOperands.IsDefault || op.ScalarOperands.Length != 0 ||
+                if (definitions.TryGetValue((phase, id), out var op))
+                {
+                    if (op.Order >= before) return null;
+                }
+                else op = IncomingConstant(id);
+                if (op is null || op.Opcode != "Constant" || op.ScalarOperands.IsDefault ||
+                    op.ScalarOperands.Length != 0 ||
                     op.TypeIdentity is not ("s8" or "u8" or "s16" or "u16" or "s32" or "u32" or "s64" or "u64"))
                     return null;
                 int width = int.Parse(op.TypeIdentity.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture);
                 return RamGuardExclusion.DecodeLiteral(op.ScalarConstantBits, width, op.TypeIdentity[0] == 's');
             }
-            resolver = new RamGuardExclusion(id =>
-                definitions.TryGetValue((phase, id), out var node) && node.TypeIdentity == "bool" &&
-                !node.ScalarOperands.IsDefault
-                    ? new RamGuardExclusion.Node(node.Order, node.Opcode, node.ScalarOperands, node.ScalarConstantBits)
-                    : null, Literal, id =>
-                definitions.TryGetValue((phase, id), out var word) && word.TypeIdentity is "s32" or "u32" &&
-                !word.ScalarOperands.IsDefault
-                    ? RamGuardExclusion.Node.Word(word.Order, word.Opcode, word.ScalarOperands,
-                        word.TypeIdentity == "s32", word.ScalarConversion)
-                    : null);
-            guardsByPhase.Add(phase, resolver);
+            RamGuardExclusion.Node? Lookup(string id)
+            {
+                if (definitions.TryGetValue((phase, id), out var node))
+                    return node.TypeIdentity == "bool" && !node.ScalarOperands.IsDefault
+                        ? new(node.Order, node.Opcode, node.ScalarOperands, node.ScalarConstantBits) : null;
+                return IncomingConstant(id) is { TypeIdentity: "bool" } bit
+                    ? new(-1, bit.Opcode, bit.ScalarOperands, bit.ScalarConstantBits) : null;
+            }
+            RamGuardExclusion.Node? Word(string id)
+            {
+                if (definitions.TryGetValue((phase, id), out var word))
+                    return word.TypeIdentity is "s32" or "u32" && !word.ScalarOperands.IsDefault
+                        ? RamGuardExclusion.Node.Word(word.Order, word.Opcode, word.ScalarOperands,
+                            word.TypeIdentity == "s32", word.ScalarConversion) : null;
+                return IncomingConstant(id) is { TypeIdentity: "s32" or "u32" } value
+                    ? new(-1, value.Opcode, value.ScalarOperands, value.ScalarConstantBits) : null;
+            }
+            return new RamGuardExclusion(Lookup, Literal, Word);
         }
-        return resolver.Disjoint(left.GuardValueId, left.Order, right.GuardValueId, right.Order,
-            left.IndexValue, right.IndexValue);
     }
 
     internal bool MayOverlapInPhase(RamBankAccess left, RamBankAccess right, int depth)

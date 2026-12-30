@@ -1478,6 +1478,17 @@ internal static class RoslynScalarOperationFacts
             operation.Type?.SpecialType == SpecialType.System_Boolean;
     }
 
+    internal static bool IsSafeCheckedIntegralCompoundBitwise(ICompoundAssignmentOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) &&
+            operation.InConversion.IsIdentity && operation.OutConversion.IsIdentity &&
+            operation.Target.Type is { } targetType && operation.Value.Type is { } valueType && operation.Type is { } resultType &&
+            SymbolEqualityComparer.Default.Equals(targetType, valueType) &&
+            SymbolEqualityComparer.Default.Equals(targetType, resultType) &&
+            RoslynBehavioralScalarBuilder.ScalarType(targetType) is { IsBoolean: false };
+    }
+
     internal static bool IsSafeCheckedComparison(IBinaryOperation operation)
     {
         return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&

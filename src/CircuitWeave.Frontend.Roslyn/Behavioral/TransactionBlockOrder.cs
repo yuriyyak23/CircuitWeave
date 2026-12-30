@@ -10,9 +10,19 @@ internal readonly record struct TransactionAddressRange(ulong Cells, string? Ind
     internal long? ThirdSeed { get; init; }
     internal long? TailFirst { get; init; }
 
+    internal string? JoinBlock { get; init; }
+    internal IReadOnlyDictionary<string, ulong>? CellsByParent { get; init; }
+
     internal bool IntersectsInPhase(TransactionAddressRange other)
     {
         if ((Cells & other.Cells) == 0) return false;
+        // The two accesses are in the same execution of this block. Only
+        // compare corresponding edges of two complete incoming partitions.
+        if (JoinBlock is not null && JoinBlock == other.JoinBlock &&
+            CellsByParent is { Count: > 0 } left && other.CellsByParent is { } right &&
+            left.Count == right.Count &&
+            left.All(edge => right.TryGetValue(edge.Key, out ulong cells) && (edge.Value & cells) == 0))
+            return false;
         if (InductionPhi is null || InductionPhi != other.InductionPhi || Trips != other.Trips) return true;
         if (First == other.First) return true;
         if (Trips <= 1) return false;

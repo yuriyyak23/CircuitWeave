@@ -98,3 +98,31 @@ TransactionBlockOrder.NeedsForwarding now benefits when a guard pins input value
 ### C307 · FG-04/06 · C11/M11/A08 · strict comparison dependencies
 
 TransactionBlockOrder reuses strict comparison relations from validated guards to eliminate infeasible low-bit address collisions. A strict relation in x <= mid <= z prevents x and z from being equal, so a proved write/read pair can omit its forwarding producer dependency. Two non-strict links alone do not rule out equality. This only changes same-block dependency projection; port scheduling, atomic commit and loop-carried edges remain unchanged. Status SourceReviewed, QA Synthetic/NotRun. [C307 vectors](../../TEST_TODO.md#c307--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C309 · FG-04/06 · C11/M11/A08 · forwarding over paired partitions
+
+The existing NeedsForwarding call uses paired per-parent address sets when both memory operations are in the same complete immediate forward join. It omits the write producer dependency only if corresponding incoming-parent address sets are disjoint for every parent. This prevents unrelated union cells from being paired across different branches. Missing parent entries, mismatched join identities, backedges or any overlapping parent keep forwarding conservative. Read hold, port issue and atomic commit remain unchanged. No cross-iteration edge is removed. Status SourceReviewed, QA Synthetic/NotRun. [C309/C311 vectors](../../TEST_TODO.md#c309c311--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C312 · FG-07/11 · A12/M13 · secondary phi invariant and reset
+
+The bounded secondary-phi proof accepts a header phi whose latch transfer is an unchanged identity and records a zero step. It also recognizes a constant latch reseed, keeping the initial body value separate from the post-latch tail. All latch predecessors must agree on the recurrence family and signed Int32 range. Unknown transfers retain the existing refusal and do not alter cross-iteration evidence. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C332 · FG-05 · A04/A05 · shift expression sharing
+
+The HWIR materializer's exact expression-sharing pool now includes generated fixed-width shift nodes (`shl32/64_mask`, `ashr32/64_mask`, `lshr32/64_mask`). Sharing requires the same opcode, result type, operands, wrapping overflow mode and fault-free contract, so signedness, count masking and observable timing remain unchanged. Multi-node conversion envelopes retain their own identities. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C333 · FG-05 · A04/A05 · multi-node shift envelope sharing
+
+The materializer now recognizes the physical shift node inside its generated bitcast/count envelope. When the physical opcode, shifted operands, operation type and final result type match a prior envelope, all newly generated bridge nodes are removed and the result reuses the first envelope's final signal. This keeps the conversion envelope and masked-count semantics intact while making C332 reachable for actual generated shifts. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C334 · FG-05 · A04/A05 · comparison envelope sharing
+
+The materializer extends exact pure-expression sharing to generated comparison envelopes. `!=`, `<=` and `>=` compare nodes followed by inversion can reuse a prior envelope only when the source comparison opcode, physical compare opcode, physical operands, operation type and final result type all match. Fault, overflow and four-state guards remain mandatory. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C335 · FG-05 · A04/A05 · branch-exclusive bitwise sharing
+
+`ShareSingleUseArithmetic` now handles same-opcode `and`, `or` and `xor` branch operations in the existing operand-mux transformation. It still requires one-use branch producers, equal result types, wrapping overflow and fault-free nodes. Add/sub/mul opposite-opcode handling remains unchanged, and shifts retain their separate envelope guards. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C337 · FG-05 · A04/A05 · negate envelope sharing
+
+The HWIR materializer shares generated `Negate` envelopes when the physical zero-constant plus wrapping `sub` node has the same operation type, operand and final result type as an earlier envelope. The proof requires fault-free two-state nodes and keeps the zero constant, signedness, overflow and result identity semantics intact. Unsupported or differently typed envelopes retain their original nodes. Status SourceReviewed, QA Synthetic/NotRun.

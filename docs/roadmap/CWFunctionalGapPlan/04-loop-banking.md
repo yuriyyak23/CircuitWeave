@@ -367,3 +367,23 @@ Address bit comparison now filters candidate equalities through the exact feasib
 ### C307 · FG-07/11 · A12/M13 · strict comparison chains
 
 StrictChain propagates existing three-way comparison rows across a shared intermediate SSA value. For x < y and y <= z, the proof excludes x == z and disallows comparison outcomes inconsistent with the strict path. Two non-strict links, x <= y and y <= z, still permit x == y == z and therefore cannot establish disjointness. The resolver reuses existing relation atoms and budgets. Unknown, unsupported or over-budget chains keep conservative overlap. This remains a same-phase proof and does not infer distances. Status SourceReviewed, QA Synthetic/NotRun. [C307 vectors](../../TEST_TODO.md#c307--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C311 · FG-07/11 · A12/M13 · per-parent guard proofs
+
+RamInductionAddress evaluates guard disjointness independently for every exact incoming parent of a balanced join with two to eight complete transfers. Each resolver can read signed/unsigned constants attached to that parent edge and applies the same phase-local Boolean proof. The result is disjoint only when every parent proves it. A missing edge, nonconstant unresolved incoming value or any parent with possible overlap preserves the conservative result. This proof applies only within the same phase and does not infer a cross-iteration distance. Status SourceReviewed, QA Synthetic/NotRun. [C309/C311 vectors](../../TEST_TODO.md#c309c311--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C312 · FG-07/11 · A12/M13 · secondary phi invariant and reset
+
+RamInductionAddress and the Roslyn bounded progression proof handle identity-preserved secondary header phis and constant reseeds. The first body sample remains the pre-latch seed, while later samples use the reset value. Any incomplete or inconsistent latch path preserves conservative scheduling and distance checks. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C313 · FG-07/11 · A12/M13 · forwarded parent constants through identity copies
+
+The per-parent guard resolver now follows a bounded chain of same-phase `Copy` and `UnaryPlus` values from an exact incoming edge to a typed constant. Any other operation, missing definition, order mismatch or chain longer than sixteen values remains opaque and preserves conservative overlap. This changes only same-phase guard exclusion and does not infer a loop-carried distance. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C318 · FG-07/11 · M13 · bounded BIR division cells
+
+The calendar receives the same finite division cell set used by source analysis after the BIR address tree is reconstructed. It removes no loop-carried dependency and changes no port or commit rule. Unsupported or zero-divisor pairs preserve conservative scheduling. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C319 · FG-07/11 · M13 · bounded BIR shift cells
+
+The calendar receives bounded shift-derived cells from the same reconstructed BIR expression tree. This refines address overlap only and does not change loop-carried edges, port reservations or commit timing. Status SourceReviewed, QA Synthetic/NotRun.

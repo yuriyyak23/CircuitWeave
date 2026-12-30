@@ -319,7 +319,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             throw new InvalidDataException("Unresolved transaction address SSA input.");
         RamLoopBound? root = null;
         Dictionary<string, HashSet<string>> excluded = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        Dictionary<string, BehavioralBlockArgument>? arguments = null;
+        var arguments = function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
         Dictionary<string, HashSet<string>> predecessors = function.Body.Blocks.ToDictionary(
             block => block.Id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in function.Body.Blocks)
@@ -327,7 +327,6 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             predecessors[target].Add(block.Id);
         bool MatchesCounter(RamLoopBound loop, string block, string id, string expectedPhi, int beforeOrder = int.MaxValue)
         {
-            arguments ??= function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
             if (!excluded.TryGetValue(loop.Header, out HashSet<string>? forbidden))
             {
                 // Remove the true edge. All blocks still reachable may see the final i == bound.
@@ -391,7 +390,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             thirdSeed = null;
             tailFirst = null;
             if (MatchesCounter(loop, block, id, phiId, beforeOrder)) return true;
-            if (root is null || !root.NestedLoops.IsDefault || arguments is null) return false;
+            if (root is null || !root.NestedLoops.IsDefault) return false;
             string[] latches = loop.Latches.ToArray();
             if (latches.Length == 0 || !predecessors.TryGetValue(loop.Header, out var headerIncoming) ||
                 !headerIncoming.SetEquals(latches.Append(loop.Preheader))) return false;
@@ -450,6 +449,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 List<RecurrenceStep>? commonTransform = null;
                 string[]? commonSources = null;
                 bool selfRecurrence = false;
+                long? commonReset = null;
                 foreach (string latchBlock in latches)
                 {
                     token.ThrowIfCancellationRequested();
@@ -484,6 +484,27 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             before = order;
                         }
                         return false;
+                    }
+
+                    // Every latch must use the same recurrence family. A reset
+                    // changes the affine tail only after the first body visit.
+                    if (Constant(updateId, int.MaxValue, out long reset))
+                    {
+                        if (selfRecurrence || commonTransform is not null ||
+                            commonReset is long priorReset && priorReset != reset) return false;
+                        commonReset = reset;
+                        commonDelta = 0;
+                        if (loop.MaximumIterations > 1 && reset != unchecked((int)(uint)initialBits))
+                            commonTailFirst = reset;
+                        continue;
+                    }
+                    if (commonReset.HasValue) return false;
+                    if (MatchesCounter(loop, latchBlock, updateId, candidate.Id))
+                    {
+                        if (commonTransform is not null || commonDelta is long priorStep && priorStep != 0) return false;
+                        selfRecurrence = true;
+                        commonDelta = 0;
+                        continue;
                     }
 
                     if (definitions.TryGetValue(updateId, out var update) && update.Block == latchBlock &&
@@ -767,7 +788,15 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             }
             return true;
         }
-        bool TryBoundedSelection(string block, int elementCount, string id, int before, int depth,
+        var blockOrder = function.Body.Blocks.Select((block, ordinal) => (block.Id, ordinal))
+            .ToDictionary(item => item.Id, item => item.ordinal, StringComparer.Ordinal);
+
+        // Only trace complete forward joins. Header recurrences retain their
+        // fixed-point mask and the existing per-trip induction proof.
+        bool ForwardJoin(string block) => predecessors[block].Count is > 0 and <= 8 &&
+            predecessors[block].All(parent => blockOrder[parent] < blockOrder[block]);
+
+        bool TryBoundedSelection(string block, string? incomingBlock, int elementCount, string id, int before, int depth,
             ref int remaining, ref int pairs, HashSet<string> active,
             out ulong selectedCells, out bool sawSelect)
         {
@@ -776,6 +805,24 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (depth > 16 || --remaining < 0 || !active.Add(id)) return false;
             try
             {
+                if (arguments.TryGetValue(id, out var phi) && ForwardJoin(block))
+                {
+                    if (phi.BlockId != block || phi.Type is not { Width: 32, IsSigned: true } ||
+                        !predecessors[block].SetEquals(phi.IncomingByPredecessor.Keys)) return false;
+                    ulong union = 0;
+                    foreach (var (parent, value) in phi.IncomingByPredecessor)
+                    {
+                        if (incomingBlock is not null && parent != incomingBlock) continue;
+                        token.ThrowIfCancellationRequested();
+                        if (!TryBoundedSelection(parent, null, elementCount, value, int.MaxValue, depth + 1,
+                            ref remaining, ref pairs, active, out ulong arm, out bool nested)) return false;
+                        union |= arm;
+                        sawSelect |= nested;
+                    }
+                    selectedCells = union;
+                    sawSelect |= predecessors[block].Count > 1;
+                    return union != 0;
+                }
                 if (definitions.TryGetValue(id, out var definition))
                 {
                     BehavioralInstruction instruction = definition.Instruction;
@@ -783,7 +830,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         instruction.Type is not { Width: 32, IsSigned: true }) return false;
                     if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
                         instruction.Operands is [var copied])
-                        return TryBoundedSelection(block, elementCount, copied, order, depth + 1, ref remaining, ref pairs, active,
+                        return TryBoundedSelection(block, incomingBlock, elementCount, copied, order, depth + 1, ref remaining, ref pairs, active,
                             out selectedCells, out sawSelect);
                     if (instruction.Opcode == BehavioralOpcode.Select &&
                         instruction.Operands is [var test, var whenTrue, var whenFalse] &&
@@ -791,9 +838,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         (!definitions.TryGetValue(test, out var testDefinition) ||
                          testDefinition.Block == block && testDefinition.Instruction.EffectOrder is int testOrder && testOrder < order))
                     {
-                        if (!TryBoundedSelection(block, elementCount, whenTrue, order, depth + 1, ref remaining, ref pairs, active,
+                        if (!TryBoundedSelection(block, incomingBlock, elementCount, whenTrue, order, depth + 1, ref remaining, ref pairs, active,
                                 out ulong yes, out _) ||
-                            !TryBoundedSelection(block, elementCount, whenFalse, order, depth + 1, ref remaining, ref pairs, active,
+                            !TryBoundedSelection(block, incomingBlock, elementCount, whenFalse, order, depth + 1, ref remaining, ref pairs, active,
                                 out ulong no, out _)) return false;
                         selectedCells = yes | no;
                         sawSelect = true;
@@ -804,11 +851,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     // that may not be jointly reachable. Never discard an
                     // out-of-range pair when deriving the result set.
                     if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
-                        BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
+                        BehavioralOpcode.Multiply or BehavioralOpcode.Divide or BehavioralOpcode.ShiftLeft or
+                        BehavioralOpcode.ShiftRight or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
                         BehavioralOpcode.BitwiseXor && instruction.Operands is [var lhs, var rhs] &&
-                        TryBoundedSelection(block, 64, lhs, order, depth + 1, ref remaining, ref pairs, active,
+                        TryBoundedSelection(block, incomingBlock, 64, lhs, order, depth + 1, ref remaining, ref pairs, active,
                             out ulong left, out bool leftSelect) &&
-                        TryBoundedSelection(block, 64, rhs, order, depth + 1, ref remaining, ref pairs, active,
+                        TryBoundedSelection(block, incomingBlock, 64, rhs, order, depth + 1, ref remaining, ref pairs, active,
                             out ulong right, out bool rightSelect) && (leftSelect || rightSelect))
                     {
                         ulong image = 0;
@@ -828,6 +876,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                                     BehavioralOpcode.BitwiseAnd => x & y,
                                     BehavioralOpcode.BitwiseOr => x | y,
                                     BehavioralOpcode.BitwiseXor => x ^ y,
+                                    BehavioralOpcode.Divide => y == 0 ? -1 : x / y,
+                                    BehavioralOpcode.ShiftLeft => y is < 0 or >= 32 ? -1 : x << y,
+                                    BehavioralOpcode.ShiftRight => y is < 0 or >= 32 ? -1 : x >> y,
                                     _ => x * y
                                 };
                                 if (result < 0 || result >= elementCount)
@@ -880,11 +931,36 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             long? tailFirst = null;
             int trips = 0;
             int selectedBudget = 64, pairBudget = 4096;
-            bool selectedAddress = TryBoundedSelection(effect.BlockId, target.ElementCount, effect.IndexValueId, effect.Order, 0,
-                ref selectedBudget, ref pairBudget, new(StringComparer.Ordinal), out ulong selectedCells,
-                out bool selectedHasBranch) && selectedHasBranch;
-            if (selectedAddress)
-                cells = selectedCells;
+            bool selectedAddress = false;
+            ImmutableDictionary<string, ulong>? cellsByParent = null;
+            // Bind all block arguments to the same predecessor. For example,
+            // (3,1) and (4,2) can only yield 2 under subtraction.
+            if (ForwardJoin(effect.BlockId) && predecessors[effect.BlockId].Count > 1)
+            {
+                var partitions = ImmutableDictionary.CreateBuilder<string, ulong>(StringComparer.Ordinal);
+                foreach (string parent in predecessors[effect.BlockId].Order(StringComparer.Ordinal))
+                {
+                    if (!TryBoundedSelection(effect.BlockId, parent, target.ElementCount, effect.IndexValueId, effect.Order, 0,
+                            ref selectedBudget, ref pairBudget, new(StringComparer.Ordinal), out ulong partition,
+                            out bool selected) || !selected) break;
+                    partitions.Add(parent, partition);
+                }
+                if (partitions.Count == predecessors[effect.BlockId].Count)
+                {
+                    cellsByParent = partitions.ToImmutable();
+                    foreach (ulong partition in partitions.Values) cells |= partition;
+                    selectedAddress = true;
+                }
+            }
+            if (!selectedAddress)
+            {
+                selectedBudget = 64;
+                pairBudget = 4096;
+                selectedAddress = TryBoundedSelection(effect.BlockId, null, target.ElementCount, effect.IndexValueId,
+                    effect.Order, 0, ref selectedBudget, ref pairBudget, new(StringComparer.Ordinal),
+                    out ulong selectedCells, out bool selectedHasBranch) && selectedHasBranch;
+                if (selectedAddress) cells = selectedCells;
+            }
             if (!selectedAddress && address.May >= target.ElementCount)
             {
                 root ??= TransactionLoopBound.Derive(function, string.Empty, null);
@@ -1009,7 +1085,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             {
                 SecondSeed = secondSeed,
                 ThirdSeed = thirdSeed,
-                TailFirst = tailFirst
+                TailFirst = tailFirst,
+                JoinBlock = cellsByParent is null ? null : effect.BlockId,
+                CellsByParent = cellsByParent
             };
         }
         return ranges;

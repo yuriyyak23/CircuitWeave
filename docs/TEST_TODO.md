@@ -2975,3 +2975,180 @@ C276/C277 source review at Core HEAD `357c26c4b09a63a1360a57a5e8f618927a842015` 
 ### C307 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
 
 Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C307. SourceReviewed. Check strict chain x < y && y <= z excludes x == z and makes the equality outcome of x versus z impossible under the same feasible guard assignment. Check reversed operand order and each strict/non-strict opcode placement. Check non-strict x <= y && y <= z still permits x == y == z and cannot prove disjointness. Include missing intermediate relation, independent SSA pairs, unknown values and exhausted budget. Verify strict facts remove a forwarding producer only when every feasible address collision is excluded. Preserve conservative ordering otherwise, with no port, commit or loop-carried changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C308 · FG-04 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C308. SourceReviewed. Check ZeroExtend from byte/ushort formal, local and block argument seeds May to 0..Mask(width), and SignExtend seeds a full-word possibility. Check unsigned 32-bit state seed. Verify narrow value & 7 retains its low-bit mask through the selected address proof. For depth eight, flag ? (byteValue & 7) : 255 must remain out of range and be rejected. Check each arm independently, joins, block argument conversions and unknown conversion kinds. Executable BIR validation remains independent. Build, restore, tests, runtime and qualification remain NotRun.
+
+Редактор Codex Core. Сверка C298–C308 после смены HEAD на `d5171a54539c933109fcb0d54bd11379aa16cc02`. В этой ревизии уже есть исходники C308 и общий файл `src/Shared/RamGuardExclusion.cs`. Локально дополнена документация C308. Команды `git diff --check 357c26c d5171a5` и `git diff --check d5171a5` завершились с кодом 0. Статус SourceReviewed. Входы Synthetic, сборка, restore, тесты, runtime и qualification остаются NotRun.
+
+### C309/C311 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальные C309/C311. SourceReviewed. For C309, use a complete forward join with two to eight incoming parents and paired addresses that overlap as unions but differ on every matching parent, such as parent A: left 0/right 1 and parent B: left 1/right 0. Check complete incoming predecessor sets, exact parent matching and per-access range materialization. A missing/mismatched parent, backedge, ninth input or unresolved leaf must retain the ordinary conservative path. Verify NeedsForwarding suppresses only the producer edge when all matching partitions are disjoint. For C311, use a balanced join whose Boolean guard depends on incoming constants; check the resolver separately per parent and require every parent to prove disjointness. One unresolved parent keeps overlap. Check out-of-order definitions and transfers. Preserve hold, port and commit behavior and all cross-iteration dependencies. FG-06 replay remains separate. SourceReviewed, QA Synthetic/NotRun; build, restore, tests, runtime and qualification remain NotRun.
+
+### C310/C312 · FG-04/07/11 · M01/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальные C310/C312. C310 сохраняет конечные множества 0..63 для чистых Roslyn-индексов через локальные значения, captures, условные arms и CFG joins, а AccessAnalysis строит envelope только из полного множества. C312 принимает identity-preserved secondary phi с нулевым шагом и constant latch reseed, разделяя первый body sample и последующий tail. Неподдержанные операции, неизвестные входы, неполные latch paths и выход за Int32 сохраняют штатный conservative отказ. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C313 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C313. RamInductionAddress guard resolver follows up to sixteen same-phase Copy/UnaryPlus definitions from each exact incoming parent edge to a typed constant. Missing, reordered or unsupported definitions retain conservative overlap. Проверка остаётся same-phase, без loop-carried distance. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C314 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C314. RoslynMemoryIndexDataflow переносит конечное множество через встроенный чистый unary minus только если все результаты остаются в 0..63. Отрицательный результат, unsigned wrap, перегруженный оператор и неизвестный operand сбрасывают факт. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C315 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C315. RoslynMemoryIndexDataflow переносит конечное множество через встроенные сдвиги с константным count 0..31, только при результатах в 0..63. Переполнение, wrapping, переменный count и неизвестные operands сохраняют консервативный путь. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C316 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C316. Finite index transfer принимает чистое конечное множество Int32 shift counts, если каждый count меньше 32. Cross-product значений и counts проверяется на диапазон 0..63, неизвестные и out-of-range counts сохраняют conservative fallback. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C317 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C317. Finite index transfer вычисляет pure Int32/UInt32 `/` и `%` по конечным неотрицательным множествам. Возможный divisor zero, неизвестный operand, неподдержанное преобразование или overflow сохраняют conservative fallback. Purity gate принимает только built-in unchecked Int32/UInt32 operands. Все quotient/remainder должны остаться в 0..63. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C318 · FG-04/07/11 · C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C318. BehavioralStateSnapshotTransitionInterpreter принимает `Divide` в bounded address-cell convolution после Select/phi, проверяет каждый operand pair, zero divisor и предел bank. Неподдержанные пары сохраняют маски и conservative scheduling. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C319 · FG-04/07/11 · C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C319. BIR address-cell convolution принимает `ShiftLeft` и `ShiftRight` после Select/phi, проверяет counts 0..31 и bank range. Неизвестные, out-of-range и overflowing пары сохраняют mask/conservative scheduling. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C320 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C320. RoslynMemoryIndexDataflow purity gate принимает pure unchecked local `i++` и `i--`, затем сохраняет finite index set с проверкой каждой предыдущей клетки. State update uses the new value, while postfix address expressions retain the old value. Checked, lifted, overloaded и non-local forms сохраняют conservative fallback. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C321 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C321. Scan array index фиксирует read старого значения до postfix update и нового значения после prefix update, а state transfer сохраняет новый local value. Порядок вычисления C# и visibility storage сохранены. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C322 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C322. Pure unchecked local compound updates `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=` получают cross-product старого finite target set и чистого RHS. Zero divisor и выход за 0..63 сохраняют conservative fallback. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C323 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C323. RoslynMemoryIndexDataflow сохраняет UInt32 FlowCapture в purity gate, capture region registration и by-value initializer tracking вместе с Int32. Signedness и conservative invalidation сохранены. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C324 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C324. Array-index scan записывает pure UInt32 expressions в тот же read snapshot path, что и Int32, включая capture-backed finite sets. Storage identity и conservative unknown handling не изменены. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C325 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C325. RoslynMemoryAccessAnalysis visitor пропускает pure unchecked UInt32 local increment до существующего Access proof. Checked, overloaded и decrement forms сохраняют прежние guards. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C326 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C326. Scanner классифицирует pure unchecked UInt32 standalone increment как local update, поэтому finite capture/snapshot facts не теряются на CFG transition. Остальные формы сохраняют прежние guards. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C327 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C327. Pure unchecked local compound shifts `<<=`, `>>=` и `>>>=` получают cross-product finite target и shift-count sets. Counts ограничены 0..31, результат каждой клетки должен оставаться в bank 0..63, иначе сохраняется conservative fallback. Checked, lifted, overloaded и non-local forms не расширены. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C328 · FG-04 · M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C328. `TransactionBoundaryProjector.LocalUpdate/UpdateOpcode` теперь пропускает built-in unchecked `<<=`, `>>=` и `>>>=` для согласованных Int32/UInt32 local и byte-bank updates в существующие shift opcodes. `>>>=` явно получает `BehavioralOpcode.ShiftRight`, а scalar lowerer сохраняет unsigned operand envelope. Checked, lifted, overloaded и invalid-conversion forms остаются отказом. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C330 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C330. `OwnedConstantLookup.TryIndexRange` принимает bounded built-in left shift в индексах immutable constant arrays. Effective count использует C# width mask, source должен быть nonnegative, а `input.Max << count` обязан оставаться ниже лимита типа. Negative, overflowing и unsupported forms сохраняют typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C331 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C331. `OwnedConstantLookup.TryIndexRange` расширен на bounded nonnegative `/` и `%` в immutable constant-array indexes. Operand types должны совпадать, divisor range строго положителен, quotient/remainder extrema проверяются против signed/unsigned limit. Zero, negative и overflowing forms сохраняют typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C332 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C332. HWIR materializer включил generated fixed-width shift nodes `shl32/64_mask`, `ashr32/64_mask`, `lshr32/64_mask` в exact expression sharing. Дедупликация разрешена только при совпадении opcode, result type, operands, wrapping overflow и fault-free contract. Signedness, count masking, conversion envelope и observable timing не меняются. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C333 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C333. Materializer находит physical shift node внутри generated bitcast/count envelope. При совпадении physical opcode, shifted operands, operation type и final result type новые bridge nodes удаляются, а результат переиспользует первый final signal. Conversion envelope и masked-count semantics сохраняются. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C334 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C334. HWIR materializer делит generated comparison envelopes для `!=`, `<=`, `>=` только при совпадении source comparison opcode, physical compare opcode, operands, operation type и final result type. Fault, overflow и four-state guards обязательны. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+### C335 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C335. Existing branch-exclusive operand-mux sharing расширен на same-opcode `and`, `or`, `xor`. Сохраняются one-use producers, равные result types, wrapping overflow и fault-free guards. Add/sub/mul opposite-opcode path и shift envelopes не изменены. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C337 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C337. HWIR expression sharing распознаёт generated `Negate` как zero-constant плюс wrapping `sub` и удаляет повторный envelope только при совпадении operation type, operand и final result type. Fault-free, two-state и wrapping guards обязательны. Разные signedness/type, unknown operand, nonzero constant, fault или overflow сохраняют исходные узлы. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C338 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C338. `OwnedConstantLookup.TryIndexRange` принимает `condition ? whenTrue : whenFalse` для immutable constant-array indexes только в non-ref форме с одинаковым типом arms, чистым Boolean predicate и доказанными диапазонами обеих ветвей. Проверить Boolean parameter/local/literal и identity conversion, exact arm hull, nested conditionals, mismatched types, effectful predicates, user-defined conversions, negative and out-of-range arms. Typed refusal сохраняется за профилем. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C339 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C339. Проверить builtin non-lifted unary `+` в immutable constant-array indexes для Int32/UInt32 и nested range expressions. Mismatched type, overloaded operator, lifted form и out-of-range range должны сохранить typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C340 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C340. Проверить checked built-in `+`, `-` и `*` в immutable constant-array indexes для Int32/UInt32. Допуск возможен только если точный BigInteger interval целиком лежит в signed/unsigned result type. Overflow, lifted, overloaded и unknown forms должны сохранить typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C341 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C341. Проверить checked built-in `/` и `%` в immutable constant-array indexes с nonnegative dividend, strictly positive divisor interval и bounds quotient/remainder. Zero divisor, negative divisor, min/-1 overflow, lifted и overloaded forms должны сохранить typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C342 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C342. Проверить immutable constant-array indexes с built-in `|` и `^`, где один operand является nonnegative integer constant, второй имеет bounded range, а span не превышает 4096 candidate values и оставшийся work budget. Проверить operand order, signed/unsigned types, negative constants, nonconstant masks, overflow и budget exhaustion. За профилем сохраняется typed refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C343 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C343. Проверить immutable constant-array indexes с built-in `&` и одним nonnegative integer constant в operand order, exact candidate min/max и fallback для nonconstant, negative, overflow или over-budget forms. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C344 · FG-10/02 · T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C344. Проверить built-in identity conversion в checked context для одинакового operand/result type, включая Int32, UInt32, Int64 и UInt64 при доступном scalar profile. Ожидается существующий BIR `Copy` без изменения width, signedness, value или fault order. Проверить user-defined, changing-type, lifted и value-changing checked conversions, которые должны сохранить прежние rules/refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C345 · FG-10/02 · T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C345. Проверить checked built-in integral `&`, `|` и `^` через обычный BIR binary opcode path, включая signed/unsigned operands, literal mask alignment и both operand order. Checked add/subtract/multiply/divide/remainder, lifted и overloaded operators должны сохранить прежние gates/refusals. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C345 consumer extension · FG-04/M01 · Synthetic/NotRun
+
+Проверить checked Int32/UInt32 `&`, `|` и `^` в pure index expressions после `RoslynMemoryIndexDataflow.PureIndexValue`. Finite-cell evaluation должна сохранить точные cells при bounded operands. Mask-only consumers могут оставаться conservative. Checked arithmetic other than bitwise, bool path, lifted and overloaded forms должны сохранить прежние отказа. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C346 · FG-04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C346. Проверить checked local `&=`, `|=` и `^=` на Int32/UInt32 в CFG, включая prefix/postfix evaluation, exact target identity, finite cells и mask transfer. Checked `+=`, `-=`, `*=` или divide updates, lifted, overloaded и non-local targets должны сохранить прежние отказа. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C347 · FG-02/04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C347. Проверить checked local integral `&=`, `|=` и `^=` с exact target/value/result types и identity in/out conversions через scalar lowering и BIR opcode path. Проверить byte/ushort promotions, nonidentity conversions, overloaded, lifted и checked arithmetic operators, которые должны сохранить typed refusal или прежний path. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C348 · FG-03/04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C348. Проверить checked Int32/UInt32 local `&=`, `|=` и `^=` через `TransactionBoundaryProjector.LocalUpdate`, включая exact BIR opcode, identity conversions, local storage identity and update order. Checked arithmetic, byte-bank targets, lifted, overloaded and nonidentity conversion forms должны сохранить refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C349 · FG-04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C349. Проверить checked byte-bank `&=`, `|=` и `^=` с promoted Int32 constant RHS 0..255 через `BankUpdate` и `UpdateByte`. Проверить operand order, exact zero-extend/truncate, dynamic RHS, negative/out-of-range constants, checked arithmetic, lifted и overloaded forms. Unsafe cases должны сохранить refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C350 · FG-04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C350. Проверить checked byte-bank `+= 0`, `-= 0`, `*= 0` и `*= 1` через `BankUpdate` и `UpdateByte`, включая promoted Int32 constants и unchanged storage value/visibility. Проверить другие constants, dynamic RHS, division, shifts, lifted и overloaded forms, которые должны сохранить refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.

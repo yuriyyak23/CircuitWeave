@@ -875,7 +875,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
             receivers?.BindArrayCaptures(sourceBlocks, compilation, cancellationToken);
             Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors,
-                cancellationToken, compilation, helpers, out var localUpperBounds);
+                cancellationToken, compilation, helpers, out var localUpperBounds, out var localCells);
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -967,6 +967,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         offset = sliceOffset;
                         length = sliceLength;
+                    }
+                    else if (localCells.TryGetValue(boundedAddress, out ulong exactCells) && exactCells != 0)
+                    {
+                        int firstCell = System.Numerics.BitOperations.TrailingZeroCount(exactCells);
+                        int lastCell = 63 - System.Numerics.BitOperations.LeadingZeroCount(exactCells);
+                        if ((ulong)lastCell >= view.Extent) return false;
+                        offset = (ulong)firstCell;
+                        length = (ulong)(lastCell - firstCell + 1);
                     }
                     else if (localMasks.TryGetValue(boundedAddress, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
@@ -1234,7 +1242,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } } increment
                             when (increment.Kind == OperationKind.Increment ||
                                 activeHelpers.Count != 0 && increment.Kind == OperationKind.Decrement) &&
-                                increment.Type?.SpecialType == SpecialType.System_Int32:
+                                increment.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32):
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
                         case IConversionOperation { OperatorMethod: null, Conversion.Exists: true } conversion

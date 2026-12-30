@@ -389,3 +389,138 @@ The source mask range proof accepts a non-ref conditional whose condition is a B
 ### C307 · FG-04/06 · C11/M11/A08 · strict guard chains
 
 The shared guard proof propagates strict ordering facts through comparisons on exact SSA operands. A strict chain such as x < y and y <= z excludes x == z and rules out the incompatible outcomes of a later comparison on that same pair. Two non-strict relations x <= y and y <= z still allow all three values to be equal, so they do not prove disjointness. These facts can filter same-block address-collision candidates and remove a forwarding producer only when no feasible collision remains. Unknown operands, unrelated pairs and exhausted budgets preserve forwarding. No changes to hold, ports, commit or loop-carried dependencies. Status SourceReviewed, QA Synthetic/NotRun. [C307 vectors](../../TEST_TODO.md#c307--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C308 · FG-04 · M01/C11 · typed address mask seeds
+
+CheckTransactionAddresses seeds 32-bit May masks for ZeroExtend and SignExtend from 1/8/16-bit source values, so byte/ushort formals, locals and block arguments retain the bounds implied by their validated conversion. ZeroExtend uses the source-width mask; SignExtend conservatively permits the full word. Unsigned 32-bit state values are seeded as full-word possibilities. Narrow expressions masked with & 7 can use these facts through joins. A Select with an unsafe unmasked branch, such as flag ? (byteValue & 7) : 255 for an eight-cell bank, still fails the range proof. Status SourceReviewed, QA Synthetic/NotRun. [C308 vectors](../../TEST_TODO.md#c308--fg-04--m01c11--syntheticnotrun).
+
+### C309 · FG-04/06 · C11/M11/A08 · paired forward-join address sets
+
+For an immediate forward join with two to eight incoming predecessors, CheckTransactionAddresses can resolve a complete address cell set separately for each parent. TransactionAddressRange stores the join identity and parent-to-cell map. TransactionBlockOrder.IntersectsInPhase proves disjointness only when both accesses have complete maps for the same join and every corresponding parent pair is disjoint. A cross-parent union overlap therefore does not block a valid paired proof. Partial or unmatched partitions, backedges, unknown leaves and exhausted work use the existing conservative path. This feeds the existing NeedsForwarding decision and changes no admission or physical RAM behavior. Status SourceReviewed, QA Synthetic/NotRun. [C309/C311 vectors](../../TEST_TODO.md#c309c311--fg-04060711--c11m11a08a12m13--syntheticnotrun).
+
+### C310 · FG-04 · M01 · finite local index sets
+
+`RoslynMemoryIndexDataflow` now retains a bounded finite set of proven non-negative index values for pure Int32/UInt32 constants, locals, captures, conversions, unary plus and bounded arithmetic or bitwise operations. Conditional arms and all-path CFG joins union the sets, while unsupported, impure, negative or out-of-domain values clear the fact. `RoslynMemoryAccessAnalysis` uses the minimum-to-maximum hull only after the complete finite set is known and keeps the existing extent and offset checks. Values outside 0..63 and unknown inputs retain the prior mask, induction or refusal path. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C314 · FG-04 · M01 · unary index value sets
+
+Finite index propagation accepts a built-in pure unary minus when every resulting value remains in the non-negative 0..63 profile. Any negative result, unsigned wrap, overloaded operator or unknown operand clears the finite set and retains the prior conservative analysis. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C315 · FG-04 · M01 · constant shift index sets
+
+Finite index propagation accepts built-in left, arithmetic-right and unsigned-right shifts with a constant count from 0 through 31 when the pure left operand has a finite set and every result remains in 0..63. Overflow, wrapping, variable shift counts and unknown operands clear the fact. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C316 · FG-04 · M01 · finite shift-count sets
+
+C315 now accepts a pure Int32 finite set as the shift count, provided every count is below 32. The cross-product of source values and counts is bounded by the existing finite-set work budget and each result must remain in 0..63. Unknown counts and out-of-range counts retain conservative analysis. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C317 · FG-04 · M01 · finite division and remainder index sets
+
+Finite index propagation evaluates built-in Int32/UInt32 division and remainder over finite non-negative operand sets. A possible zero divisor, unsupported conversion, overflow form or unknown operand clears the proof. The purity gate admits only built-in unchecked Int32/UInt32 operands. Every quotient and remainder must remain in 0..63. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C318 · FG-04/07/11 · C11/M13 · bounded BIR division cells
+
+The transaction address proof mirrors C317 for BehavioralOpcode.Divide after Select/phi reconstruction. Every operand pair is evaluated within the existing work budget, a zero divisor rejects the proof, and every quotient must fit the target bank. The ordinary mask and conservative ordering paths remain unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C319 · FG-04/07/11 · C11/M13 · bounded BIR shift cells
+
+The BIR address-cell convolution now mirrors finite source shift proofs for `ShiftLeft` and arithmetic `ShiftRight`. Every shift count must be in 0..31 and every result must fit the bank. Unsupported, overflowing or unknown pairs preserve the existing mask and conservative scheduling paths. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C320 · FG-04 · M01 · finite increment/decrement CFG transfer
+
+Pure unchecked local increment and decrement operations now preserve finite index sets across CFG updates. The purity gate admits only built-in unchecked local updates. State transfers use the post-update value, while postfix expressions preserve the old address value. Each prior value is shifted by one, and any negative or out-of-profile result clears the fact. Checked, lifted, overloaded and non-local forms retain the existing conservative behavior. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C321 · FG-04 · M01 · postfix index evaluation order
+
+Array index scanning records a postfix increment/decrement read before the local update, while prefix forms record it after the update. The finite-set state transfer still commits the new local value. This preserves C# evaluation order and storage visibility without widening the accepted operation profile. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C322 · FG-04 · M01 · finite compound index updates
+
+Pure unchecked local compound assignments preserve finite index sets for Add, Subtract, Multiply, Divide, Remainder and built-in bitwise operations. The old target set is combined with the finite RHS set, with zero divisors and out-of-profile results rejecting the proof. Checked, overloaded, lifted and non-local forms remain conservative. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C323 · FG-04 · M01 · UInt32 FlowCapture finite sets
+
+FlowCapture registration, purity and by-value initializer tracking now preserve UInt32 captures alongside Int32 captures. Capture regions, alias invalidation and finite-cell joins remain unchanged, and signedness is retained by the existing normalization path. Unknown or impure capture uses remain conservative. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C324 · FG-04 · M01 · UInt32 array-index snapshots
+
+The array-index scan now records pure UInt32 index expressions in the same read snapshot path as Int32, including capture-backed finite sets. This preserves range analysis and evaluation order without widening storage identity or accepting unknown UInt32 values. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C325 · FG-04 · M01 · UInt32 increment consumer path
+
+The bounded memory visitor now admits pure unchecked UInt32 local increments alongside Int32 before invoking the existing Access proof. Decrement, checked and overloaded forms retain their prior guards. This completes the UInt32 index snapshot path without changing memory identity or region contracts. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C326 · FG-04 · M01 · UInt32 increment CFG transfer
+
+The index dataflow scanner now classifies pure unchecked UInt32 standalone increments as local updates, so C323/C324 finite capture and snapshot facts survive the state transition. Other increment forms retain their existing handling. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C327 · FG-04 · M01 · finite compound shift updates
+
+Pure unchecked local compound assignments `<<=`, `>>=` and `>>>=` now preserve finite index sets. The old target cells are crossed with shift-count cells, counts outside 0..31 reject the proof, and every result must remain in bank cells 0..63. Checked, lifted, overloaded and non-local forms retain conservative behavior. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C328 · FG-04 · M01 · compound shift boundary admission
+
+The transaction boundary projector now maps built-in unchecked `<<=`, `>>=` and `>>>=` Int32/UInt32 local and byte-bank updates to the existing shift opcodes. Unsigned right shift is explicitly projected to `ShiftRight` after the scalar lowerer validates its unsigned operand envelope. User-defined, checked, lifted and invalid-conversion forms remain refused. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C330 · FG-04 · M04 · constant-array length left-shift range
+
+`OwnedConstantLookup.TryIndexRange` now proves a built-in left shift of a bounded nonnegative index expression when the effective C# count is folded with the source width mask and the maximum shifted value remains below the result-type limit. Negative inputs, unsupported counts and overflow retain the existing refusal. This extends the existing immutable 1..256 constant-array `.Length` path without changing array shape or storage identity. Status SourceReviewed, QA Synthetic/NotRun.
+
+### C331 · FG-04 · M04 · constant-array length division range
+
+`OwnedConstantLookup.TryIndexRange` now carries bounded nonnegative `/` and `%` expressions for immutable constant-array indexes when both operands have the same built-in type and the divisor range is strictly positive. Quotient and remainder extrema are checked against the signed or unsigned result limit. Zero, negative and overflowing divisor cases retain typed refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C338 · FG-04 · M04 · conditional constant-array index range
+
+`OwnedConstantLookup.TryIndexRange` now carries a non-ref conditional index when both arms have the exact result type, the predicate is a pure Boolean parameter/local/literal or identity conversion, and both arm ranges remain within the signed or unsigned result limit. The resulting range is the arm hull. Unsupported predicates, mismatched arm types, negative or overflowing arms retain typed refusal. Array shape and storage identity remain unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C339 · FG-04 · M04 · unary-plus constant-array index range
+
+`OwnedConstantLookup.TryIndexRange` now preserves a proven index range through a built-in non-lifted unary plus with the same operand and result type. The existing signed or unsigned bounds remain authoritative, while overloaded, lifted, mismatched or out-of-range forms retain typed refusal. Array shape and storage identity remain unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C340 · FG-04 · M04 · checked bounded index arithmetic
+
+`OwnedConstantLookup.TryIndexRange` now admits built-in checked `+`, `-` and `*` when the exact BigInteger candidate interval remains inside the signed or unsigned result type. Checked semantics therefore agree with the proven mathematical interval, while any possible overflow, lifted or overloaded operation retains typed refusal. Array shape and storage identity remain unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C341 · FG-04 · M04 · checked bounded division and remainder
+
+`OwnedConstantLookup.TryIndexRange` now admits checked built-in `/` and `%` when the dividend is proven nonnegative, the divisor interval is strictly positive and the exact quotient or remainder remains inside the result type. The excluded checked overflow case therefore cannot occur. Zero, negative or lifted and overloaded forms retain typed refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C342 · FG-04 · M04 · bounded constant bitwise index range
+
+`OwnedConstantLookup.TryIndexRange` now evaluates built-in `|` and `^` when one operand is a nonnegative integer constant and the other range is bounded to at most 4096 values. Each candidate is enumerated under the existing type limit and remaining work budget, with a 4096-cell hard ceiling, so signedness and overflow remain explicit. Nonconstant, wider or over-budget forms retain typed refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C343 · FG-04 · M04 · exact constant bitwise-and range
+
+The C342 bounded enumeration now also handles built-in `&` with one nonnegative integer constant. It records the exact minimum and maximum of every enumerated candidate before the existing general mask fallback. Nonconstant or over-budget forms retain the prior conservative range. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C346 · FG-04/10 · M01/T13 · checked compound bitwise updates
+
+`RoslynMemoryIndexDataflow.PureIndexValue` now admits checked built-in local `&=`, `|=` and `^=` updates. Existing finite-cell, mask and identity transfer paths consume these updates, while checked compound arithmetic with possible overflow remains conservative. Storage identity, evaluation order and state visibility are unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C347 · FG-02/04/10 · M01/T13 · checked compound bitwise lowering
+
+`RoslynScalarOperationFacts` and `BehavioralScalarExpressionLowerer` now admit checked integral local `&=`, `|=` and `^=` when target, value and result types match exactly and both compound conversions are identity conversions. The existing binary BIR opcode path is reused, preserving local identity and update order. Other checked compound arithmetic remains unchanged. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C348 · FG-03/04/10 · M01/T13 · checked bitwise transaction locals
+
+`TransactionBoundaryProjector.LocalUpdate` now admits the C347 checked integral `&=`, `|=` and `^=` profile for Int32/UInt32 local targets. The existing BIR update opcode and identity-conversion guards remain in force. Checked arithmetic and byte-bank updates keep their prior boundaries. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C349 · FG-04/10 · M01/T13 · checked constant byte-bank bitwise update
+
+`TransactionBoundaryProjector.BankUpdate` admits checked byte-bank `&=`, `|=` and `^=` only when the promoted Int32 RHS is an integer constant in `0..255`. The zero-extended byte and constant therefore remain inside byte range before the existing truncate conversion. Dynamic or out-of-range RHS and other checked operators retain refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C350 · FG-04/10 · M01/T13 · checked byte-bank identity arithmetic
+
+The bounded checked byte-bank gate now also admits constant `+= 0`, `-= 0` and `*= 0/1`, whose results are provably inside byte range. The existing update path is reused. Other checked arithmetic, dynamic RHS and non-byte-safe constants retain refusal. Status SourceReviewed, QA Synthetic/NotRun.

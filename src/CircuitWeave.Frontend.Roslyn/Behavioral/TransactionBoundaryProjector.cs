@@ -18,21 +18,42 @@ internal static class TransactionBoundaryProjector
             Target: ILocalReferenceOperation { Type.SpecialType: SpecialType.System_Int32,
                 Local: { RefKind: RefKind.None, IsConst: false, Type.SpecialType: SpecialType.System_Int32 } } };
 
-    internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation) =>
-        operation is { Target: ILocalReferenceOperation { Local.RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Int32 }, Value.Type.SpecialType: SpecialType.System_Int32,
-            IsChecked: false, IsLifted: false, OperatorMethod: null,
-            InConversion.IsIdentity: true, OutConversion.IsIdentity: true }
-            ? UpdateOpcode(operation.OperatorKind) : null;
+    internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation)
+    {
+        if (operation is not { Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } target,
+                IsLifted: false, OperatorMethod: null,
+                InConversion.IsIdentity: true, OutConversion.IsIdentity: true } ||
+            operation.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(operation) ||
+            target.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32) ||
+            operation.Value.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32) ||
+            !SymbolEqualityComparer.Default.Equals(target.Type, operation.Value.Type) ||
+            !SymbolEqualityComparer.Default.Equals(target.Type, operation.Type))
+            return null;
+        return UpdateOpcode(operation.OperatorKind);
+    }
 
     internal static BehavioralOpcode? BankUpdate(ICompoundAssignmentOperation update) =>
         update.Target is (IArrayElementReferenceOperation { Indices.Length: 1 } or
             IPropertyReferenceOperation { Arguments.Length: 1 }) &&
         update is { Target.Type.SpecialType: SpecialType.System_Byte, Value.Type.SpecialType: SpecialType.System_Int32,
-            IsChecked: false, IsLifted: false, OperatorMethod: null,
+            IsLifted: false, OperatorMethod: null,
             InConversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
-            OutConversion: { Exists: true, IsNumeric: true, IsUserDefined: false } }
+            OutConversion: { Exists: true, IsNumeric: true, IsUserDefined: false } } &&
+        (!update.IsChecked || IsSafeCheckedByteCompound(update))
             ? UpdateOpcode(update.OperatorKind) : null;
+
+    private static bool IsSafeCheckedByteCompound(ICompoundAssignmentOperation update)
+    {
+        if (update.Value.ConstantValue is not { HasValue: true, Value: int value }) return false;
+        if (update.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr))
+            return value is >= 0 and <= byte.MaxValue;
+        return update.OperatorKind switch
+        {
+            BinaryOperatorKind.Add or BinaryOperatorKind.Subtract => value == 0,
+            BinaryOperatorKind.Multiply => value is 0 or 1,
+            _ => false
+        };
+    }
 
     // C# reads the location before evaluating the RHS, even when a nested
     // invocation writes that same bank. Narrow only the final unchecked result.
@@ -46,11 +67,16 @@ internal static class TransactionBoundaryProjector
         return emit(BehavioralOpcode.Convert, [value], Scalar(update.Target.Type), update, null, null, BehavioralConversionKind.Truncate);
     }
 
-    internal static BehavioralOpcode? UpdateOpcode(BinaryOperatorKind kind) =>
-        BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out BehavioralOpcode opcode) &&
-        opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
-            BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
+    internal static BehavioralOpcode? UpdateOpcode(BinaryOperatorKind kind)
+    {
+        if (kind == BinaryOperatorKind.UnsignedRightShift)
+            return BehavioralOpcode.ShiftRight;
+        return BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out BehavioralOpcode opcode) &&
+            opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+                BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight or
+                BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
             ? opcode : null;
+    }
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         Compilation compilation, CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
         SortedDictionary<string, string> pinnedSources, IMethodSymbol selectedRoot, IInvocationOperation? forwardedCall,

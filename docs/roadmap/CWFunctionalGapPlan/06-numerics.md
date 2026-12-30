@@ -28,3 +28,38 @@ Signed Int32/Int64 division and remainder by positive constant powers of two use
 ### C243 · FG-10/02/04 · T11/M01 · negative powers of two
 
 Signed Int32/Int64 division and remainder by a negative constant `-2^k` for `k>=1` use the positive-magnitude bias proof. The quotient changes sign and the remainder retains the dividend sign. The minimum signed divisor is included. Zero and -1 require existing separate handling. BIR, transaction and bounded HWIR paths share the admission rule. Nonnegative masked Int32 indices receive the low-bit bound for remainder only. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C243 vectors](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).
+
+
+### C344 · FG-10/02 · T13 · checked identity conversion
+
+`BehavioralScalarExpressionLowerer` now routes built-in identity conversions through the existing `Copy` BIR path regardless of the surrounding checked context. The conversion must remain non-user-defined, non-lifted at the Roslyn operation level and preserve exact operand/result type identity, so no value, width, signedness or fault behavior changes. Other checked conversions retain their existing conversion rules. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C345 · FG-10/02 · T13 · checked integral bitwise operations
+
+The scalar lowerer and `RoslynMemoryIndexDataflow.PureIndexValue` admit checked built-in integral `&`, `|` and `^` through the existing binary opcode and finite-cell paths. These operations have no arithmetic overflow effect, so width, signedness, operand order and fault behavior remain unchanged. Checked add, subtract, multiply, division, remainder and unsupported lifted or overloaded forms retain their existing specialized gates or refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C346 · FG-04/10 · M01/T13 · checked compound bitwise updates
+
+Checked built-in local `&=`, `|=` and `^=` now pass the existing pure-index update gate and reuse the finite-cell transfer. These operators do not introduce arithmetic overflow. Checked `+=`, `-=`, `*=` and division updates retain their previous bounded or refusal paths. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C347 · FG-02/04/10 · M01/T13 · checked compound bitwise lowering
+
+Checked integral local `&=`, `|=` and `^=` now use the same validated scalar binary lowering as unchecked forms when Roslyn reports exact target/value/result types and identity in/out conversions. No arithmetic fault or storage update ordering is introduced. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C348 · FG-03/04/10 · M01/T13 · checked bitwise transaction locals
+
+The transaction boundary now consumes validated checked integral local bitwise assignments through the existing `LocalUpdate` opcode mapping. No new fault, port or commit behavior is introduced. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C349 · FG-04/10 · M01/T13 · checked constant byte-bank bitwise update
+
+Checked byte-bank bitwise compound updates now use the existing zero-extend, binary opcode and truncate path when a constant promoted RHS is bounded to `0..255`. This proof does not alter storage identity, visibility or commit order. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C350 · FG-04/10 · M01/T13 · checked byte-bank identity arithmetic
+
+Checked byte-bank identity arithmetic with constant `+= 0`, `-= 0` or `*= 0/1` now uses the existing zero-extend, operation and truncate path because the result remains in byte range. Status SourceReviewed, QA Synthetic/NotRun.

@@ -190,6 +190,83 @@ internal static class OwnedConstantLookup
             range = (length, length);
             return true;
         }
+        if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus,
+                OperatorMethod: null, IsLifted: false, Type: { } unaryType, Operand: { } operand } &&
+            SymbolEqualityComparer.Default.Equals(operand.Type, unaryType) &&
+            TryIndexRange(operand, tables, ref budget, token, out var unaryRange, depth + 1) &&
+            unaryRange.Min >= typeMin && unaryRange.Max < limit)
+        {
+            range = unaryRange;
+            return true;
+        }
+        if (operation is IConditionalOperation { IsRef: false, Type: { } conditionalType,
+                WhenTrue: { } whenTrueOperation, WhenFalse: { } whenFalseOperation } conditional &&
+            SymbolEqualityComparer.Default.Equals(whenTrueOperation.Type, conditionalType) &&
+            SymbolEqualityComparer.Default.Equals(whenFalseOperation.Type, conditionalType) &&
+            IsPureIndexPredicate(conditional.Condition) &&
+            TryIndexRange(whenTrueOperation, tables, ref budget, token, out var whenTrue, depth + 1) &&
+            TryIndexRange(whenFalseOperation, tables, ref budget, token, out var whenFalse, depth + 1))
+        {
+            BigInteger minimum = BigInteger.Min(whenTrue.Min, whenFalse.Min);
+            BigInteger maximum = BigInteger.Max(whenTrue.Max, whenFalse.Max);
+            if (minimum >= typeMin && maximum < limit)
+            {
+                range = (minimum, maximum);
+                return true;
+            }
+        }
+        if (operation is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } bitwise &&
+            SymbolEqualityComparer.Default.Equals(bitwise.LeftOperand.Type, bitwise.Type) &&
+            SymbolEqualityComparer.Default.Equals(bitwise.RightOperand.Type, bitwise.Type))
+        {
+            IOperation? variable = null;
+            BigInteger constant = default;
+            if (TryIntegerLiteral(bitwise.LeftOperand, out BigInteger leftConstant))
+            {
+                variable = bitwise.RightOperand;
+                constant = leftConstant;
+            }
+            else if (TryIntegerLiteral(bitwise.RightOperand, out BigInteger rightConstant))
+            {
+                variable = bitwise.LeftOperand;
+                constant = rightConstant;
+            }
+            if (variable is not null &&
+                TryIndexRange(variable, tables, ref budget, token, out var input, depth + 1) &&
+                input.Min >= 0 && input.Max < limit && input.Max - input.Min <= 4096 &&
+                input.Max - input.Min < budget)
+            {
+                BigInteger minimum = BigInteger.Zero, maximum = BigInteger.Zero;
+                bool first = true;
+                for (BigInteger value = input.Min; value <= input.Max; value++)
+                {
+                    if (--budget < 0) return false;
+                    BigInteger candidate = bitwise.OperatorKind switch
+                    {
+                        BinaryOperatorKind.And => value & constant,
+                        BinaryOperatorKind.Or => value | constant,
+                        _ => value ^ constant
+                    };
+                    if (candidate < typeMin || candidate >= limit) return false;
+                    if (first)
+                    {
+                        minimum = maximum = candidate;
+                        first = false;
+                    }
+                    else
+                    {
+                        minimum = BigInteger.Min(minimum, candidate);
+                        maximum = BigInteger.Max(maximum, candidate);
+                    }
+                }
+                if (!first)
+                {
+                    range = (minimum, maximum);
+                    return true;
+                }
+            }
+        }
         if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
                 OperatorMethod: null, IsLifted: false } mask)
         {
@@ -205,7 +282,7 @@ internal static class OwnedConstantLookup
                 return true;
             }
         }
-        if (operation is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+        if (operation is IBinaryOperation { OperatorMethod: null, IsLifted: false,
                 OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } arithmetic &&
             TryIndexRange(arithmetic.LeftOperand, tables, ref budget, token, out var left, depth + 1) &&
             TryIndexRange(arithmetic.RightOperand, tables, ref budget, token, out var right, depth + 1))
@@ -222,6 +299,27 @@ internal static class OwnedConstantLookup
                 return true;
             }
         }
+        if (operation is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
+            SymbolEqualityComparer.Default.Equals(division.LeftOperand.Type, division.Type) &&
+            SymbolEqualityComparer.Default.Equals(division.RightOperand.Type, division.Type) &&
+            TryIndexRange(division.LeftOperand, tables, ref budget, token, out var dividend, depth + 1) &&
+            TryIndexRange(division.RightOperand, tables, ref budget, token, out var divisor, depth + 1) &&
+            dividend.Min >= 0 && divisor.Min > 0)
+        {
+            BigInteger minimum = division.OperatorKind == BinaryOperatorKind.Divide
+                ? dividend.Min / divisor.Max
+                : BigInteger.Zero;
+            BigInteger maximum = division.OperatorKind == BinaryOperatorKind.Divide
+                ? dividend.Max / divisor.Min
+                : BigInteger.Min(dividend.Max, divisor.Max - 1);
+            if (minimum >= typeMin && maximum < limit)
+            {
+                range = (minimum, maximum);
+                return true;
+            }
+            return false;
+        }
         if (operation is IConversionOperation { OperatorMethod: null } conversion &&
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
@@ -231,12 +329,23 @@ internal static class OwnedConstantLookup
             range = inner;
             return true;
         }
-        if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or
+        if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or
+                BinaryOperatorKind.RightShift or
                 BinaryOperatorKind.UnsignedRightShift } shift &&
             BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) &&
             shift.RightOperand.ConstantValue is { HasValue: true, Value: int shiftCount })
         {
             int count = shiftCount & (type.Width - 1);
+            if (shift.OperatorKind == BinaryOperatorKind.LeftShift)
+            {
+                if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var input, depth + 1) &&
+                    input.Min >= 0 && input.Max <= (limit - 1) >> count)
+                {
+                    range = (input.Min << count, input.Max << count);
+                    return true;
+                }
+                return false;
+            }
             if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var input, depth + 1) &&
                 (input.Min >= 0 || shift.OperatorKind == BinaryOperatorKind.RightShift || count == 0))
             {
@@ -257,6 +366,20 @@ internal static class OwnedConstantLookup
             return true;
         }
         return false;
+
+        static bool IsPureIndexPredicate(IOperation value)
+        {
+            while (value is IParenthesizedOperation parentheses) value = parentheses.Operand;
+            return value switch
+            {
+                IParameterReferenceOperation { Parameter.RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Boolean } => true,
+                ILocalReferenceOperation { Local.RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Boolean } => true,
+                ILiteralOperation { ConstantValue.HasValue: true, Type.SpecialType: SpecialType.System_Boolean } => true,
+                IConversionOperation { OperatorMethod: null, IsChecked: false,
+                    Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false }, Operand: { } operand } => IsPureIndexPredicate(operand),
+                _ => false
+            };
+        }
     }
 
     private static (BigInteger Min, BigInteger Max) ProductRange(

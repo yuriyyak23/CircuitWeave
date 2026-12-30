@@ -125,7 +125,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 (defaultConversion.Operand.Type is null ||
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
-            case IConversionOperation conversion when !conversion.IsChecked &&
+            case IConversionOperation conversion when
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                 conversion.OperatorMethod is null && conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
@@ -244,7 +244,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             }
             case IBinaryOperation shift when SupportsShiftExpression(shift):
                 return LowerShiftExpression(shift, type);
-            case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted:
+            case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsLifted &&
+                (!binary.IsChecked || (binary.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                    BinaryOperatorKind.ExclusiveOr) && binary.Type?.SpecialType is not SpecialType.System_Boolean)):
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
                     binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
@@ -1342,7 +1344,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return;
             case ICompoundAssignmentOperation compound when
                 RoslynBehavioralScalarBuilder.ScalarType(target.Type) is { } type &&
-                (!compound.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound)) &&
+                (!compound.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(compound)) &&
                 BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode) &&
                 BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type):
                 string right = Lower(compound.Value);
