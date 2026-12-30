@@ -62,7 +62,9 @@ internal sealed partial class RamInductionAddress
             if (Select is { } choice)
             {
                 int limit = choice.Condition.WindowEnd(trip, horizon);
-                return choice.ArmAt(trip).BlockEnd(trip, limit);
+                // A periodic guard may select either arm before its next boundary.
+                return choice.Condition.Period == 1 ? choice.ArmAt(trip).BlockEnd(trip, limit) :
+                    choice.WhenTrue.BlockEnd(trip, choice.WhenFalse.BlockEnd(trip, limit));
             }
             if (Operation is { } op)
                 return op.Left.BlockEnd(trip, op.Right.BlockEnd(trip, horizon));
@@ -77,7 +79,7 @@ internal sealed partial class RamInductionAddress
         // at most 64 distinct cells. A constant tail repeats in one trip.
         internal int Period => Select is not null || Operation is not null ? 0 :
             SamplePeriod != 0 ? SamplePeriod : Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
-        internal int PeriodAt(int trip) => Select is { } choice ? choice.ArmAt(trip).PeriodAt(trip) :
+        internal int PeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
             // Within the intersection of both windows the periods are powers
             // of two. A moving or blocked operand shortens the window itself.
             Operation is { } op ? Math.Max(op.Left.PeriodAt(trip), op.Right.PeriodAt(trip)) : Period;
@@ -102,6 +104,8 @@ internal sealed partial class RamInductionAddress
     private sealed record SegmentedSelect(AffineCondition Condition, AddressFootprint WhenTrue, AddressFootprint WhenFalse)
     {
         internal AddressFootprint ArmAt(int trip) => Condition.At(trip) ? WhenTrue : WhenFalse;
+        internal int PeriodAt(int trip) => Condition.Period == 1 ? ArmAt(trip).PeriodAt(trip) :
+            Math.Max(Condition.Period, Math.Max(WhenTrue.PeriodAt(trip), WhenFalse.PeriodAt(trip)));
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;

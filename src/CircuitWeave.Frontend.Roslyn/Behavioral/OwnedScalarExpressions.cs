@@ -586,7 +586,7 @@ internal static class OwnedScalarExpressions
             return true;
         }
         if (!Arm(branch.WhenTrue, ref remaining, out var yes) ||
-            !Arm(branch.WhenFalse, ref remaining, out var no) || targets.Count == 0)
+            !Arm(branch.WhenFalse, ref remaining, out var no))
             return null;
         return new(branch, targets, yes, no);
     }

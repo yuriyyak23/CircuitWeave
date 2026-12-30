@@ -2694,3 +2694,11 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - For `i=0..6`, `y=7`, `y'=7+(~i)`, expect body [7,6,5,4,3,2,1] and final latch 0. Compare with a separately proved address in both directions.
 - Check unary root, nested complement and negation, signed predicate boundaries, MinValue negation overflow and stage exhaustion. Preserve the four-source, 256-call and 32-step Peel limits.
 - Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C246 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `31171a0f7f7b42bb753e78604b44d787606a68f9` plus local C246. SourceReviewed. Request independent calendar checks.
+
+- At depth 8, `i=0..7`, `i<5 && (i&1)==0 ? (i&3) : 7` visits [0,7,2,7,0,7,7,7]. Compare with a separately proved companion in both directions.
+- Check periodic and affine predicates on both sides, switches at period boundaries, true and false arm windows, and same-phase overlap. Verify directed RAW/WAR/WAW across switches. Unsupported general CFG diamonds still refuse InitiationInterval.
+- Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.

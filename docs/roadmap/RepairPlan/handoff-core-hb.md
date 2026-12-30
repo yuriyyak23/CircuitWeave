@@ -2306,3 +2306,9 @@ Source review and `git diff --check` (exit 0, tracked changes) cover the local t
 Редактор Codex Core. Core HEAD `548001531b3daa05a8d3af6598be100de55e64a1` с локальными C242–C245. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns Roslyn dependent transforms, transaction address interpretation and RAM phi progression. Unary negation and complement normalize to subtraction from 0 and -1, consuming one stage. Affine predicates check all five signed points without wrapping. Four sources, eight stages, 256 calls and 32-step Peel remain bounded. MinValue negation overflow retains conservative refusal. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
 
 Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C245 QA](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).
+
+## C246 · FG-07/11 · A12/M13/A17
+
+Редактор Codex Core. Core HEAD `31171a0f7f7b42bb753e78604b44d787606a68f9` с локальными изменениями. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns `RamInductionAddress.cs` and `.PeriodicCondition.cs`. Mixed affine and periodic Boolean guards preserve absolute trip boundaries and periods. Both Select arms constrain alternating calendar windows. Unknown proofs retain baseline ordering. General CFG diamond writeback still refuses InitiationInterval. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C246 QA](../../TEST_TODO.md#c246--fg-0711--a12m13a17--syntheticnotrun).

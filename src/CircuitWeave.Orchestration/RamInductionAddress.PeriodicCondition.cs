@@ -20,9 +20,9 @@ internal sealed partial class RamInductionAddress
             Math.Min(horizon, trip < Start ? Start : trip < End ? End : horizon);
     }
 
-    // Every predicate is constant until the earliest boundary of its inputs.
+    // Predicates repeat within the intersection of their input windows.
     // This also covers the Boolean Select emitted for pure && and ||.
-    private readonly record struct AffineCondition(Func<int, bool> At, Func<int, int, int> WindowEnd)
+    private readonly record struct AffineCondition(Func<int, bool> At, Func<int, int, int> WindowEnd, int Period = 1)
     {
         public static implicit operator AffineCondition(AffineLeaf leaf) => new(leaf.At, leaf.WindowEnd);
     }
@@ -73,7 +73,8 @@ internal sealed partial class RamInductionAddress
                     !TryGetAffineCondition(input with { IndexValue = no }, ref budget, out var onFalse)) return false;
                 condition = new(
                     t => negate ^ (predicate.At(t) ? onTrue.At(t) : onFalse.At(t)),
-                    (t, end) => predicate.WindowEnd(t, onTrue.WindowEnd(t, onFalse.WindowEnd(t, end))));
+                    (t, end) => predicate.WindowEnd(t, onTrue.WindowEnd(t, onFalse.WindowEnd(t, end))),
+                    Math.Max(predicate.Period, Math.Max(onTrue.Period, onFalse.Period)));
                 return true;
             }
             if (definition.Opcode is "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" &&
@@ -89,7 +90,7 @@ internal sealed partial class RamInductionAddress
                         "BitwiseOr" => a.At(t) | b.At(t),
                         _ => a.At(t) ^ b.At(t)
                     }),
-                    (t, end) => a.WindowEnd(t, b.WindowEnd(t, end)));
+                    (t, end) => a.WindowEnd(t, b.WindowEnd(t, end)), Math.Max(a.Period, b.Period));
                 return true;
             }
             if (definition.Opcode is not ("Equal" or "NotEqual" or "LessThan" or "LessThanOrEqual" or "GreaterThan" or "GreaterThanOrEqual") ||
@@ -98,7 +99,53 @@ internal sealed partial class RamInductionAddress
                     out long leftFirst, out long leftSecond, out long leftThird, out long leftTail, out long leftLast) ||
                 !TryResolveProgression(phase, right, definition.Order, 256,
                     out long rightFirst, out long rightSecond, out long rightThird, out long rightTail, out long rightLast))
-                return false;
+            {
+                // A masked comparison can alternate inside an affine branch.
+                // Keep both operands in absolute trip coordinates across switches.
+                var input = use with { Phase = phase, Order = definition.Order, IndexValue = left };
+                var other = input with { IndexValue = right };
+                bool boundedLeft = TryGetUnsegmentedFootprint(input, 64, out var x);
+                bool boundedRight = TryGetUnsegmentedFootprint(other, 64, out var y);
+                if (boundedLeft && boundedRight)
+                {
+                    condition = new(t => Compare(x.CellAt(t), y.CellAt(t)),
+                        (t, end) => x.BlockEnd(t, y.BlockEnd(t, end)),
+                        Math.Max(1, Math.Max(x.Period, y.Period)));
+                    return true;
+                }
+                if (!boundedLeft && !boundedRight) return false;
+                var narrow = boundedLeft ? x : y;
+                var wide = boundedLeft ? other : input;
+                var bounded = boundedLeft ? input : other;
+                // Unsegmented nonliteral leaves are certified in [0,63].
+                // Literal leaves are allowed to exceed that range in arithmetic.
+                if (TryReadConstant(bounded.Phase, bounded.IndexValue, bounded.Order, out long literal) &&
+                    (literal < 0 || literal >= 64)) return false;
+                if (!TryResolveProgression(wide.Phase, wide.IndexValue, wide.Order, 256,
+                    out long f, out long s, out long thirdValue, out long tail, out long last)) return false;
+                long span = trips - (long)PrefixLength - 1;
+                if (span > 0 && (last - tail) % span != 0) return false;
+                long step = span > 0 ? (last - tail) / span : 0;
+                long At(int t) => t switch
+                {
+                    0 => f, 1 => s, 2 => thirdValue, _ => tail + (t - (long)PrefixLength) * step
+                };
+                int WindowEnd(int t, int end)
+                {
+                    // Outside the narrow envelope the comparison is constant
+                    // until the first possible crossing. Inside, replay at most
+                    // 64 visits of the nonstationary signed progression.
+                    if (step == 0) return narrow.BlockEnd(t, end);
+                    long position = At(t);
+                    if (position is >= 0 and < 64) return Math.Min(t + 1, end);
+                    if (position < 0 && step < 0 || position >= 64 && step > 0) return end;
+                    long gap = position < 0 ? -position : position - 63;
+                    return (int)Math.Min(end, t + 1L + (gap - 1) / Math.Abs(step));
+                }
+                condition = new(t => boundedLeft ? Compare(narrow.CellAt(t), At(t)) : Compare(At(t), narrow.CellAt(t)),
+                    WindowEnd, Math.Max(1, narrow.Period));
+                return true;
+            }
 
             bool Compare(long a, long b) => (definition.Opcode switch
             {

@@ -1221,7 +1221,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
         foreach (var local in choice.Targets)
         {
             if (!left.TryGetValue(local, out var onTrue) || !right.TryGetValue(local, out var onFalse))
-                throw new BehavioralExpressionRefusalException("Conditional local lacks a value on one path.");
+            {
+                // A later simple assignment can initialize this local on all paths.
+                // Until then a read must fail through the ordinary missing-value check.
+                locals.Remove(local);
+                continue;
+            }
             if (RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { } type ||
                 !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [selector, type, type], type))
                 throw new BehavioralExpressionRefusalException("Unsupported conditional local type.");

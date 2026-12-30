@@ -181,42 +181,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         HashSet<IOperation> helperIndexRoots = new(ReferenceEqualityComparer.Instance);
         upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)>> transfers = new();
-        Dictionary<CaptureId, List<(BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)>> captureDefinitions = new();
-        Dictionary<BasicBlock, List<int>> captureAliasWriteStarts = new();
-        Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = blocks.ToDictionary(
-            block => block, _ => new HashSet<BasicBlock>());
-        foreach (var (from, targets) in successors)
-            foreach (var target in targets) predecessors[target].Add(from);
-        Dictionary<BasicBlock, HashSet<BasicBlock>> dominators = blocks.ToDictionary(
-            block => block, block => new HashSet<BasicBlock>(blocks));
-        dominators[entry] = [entry];
-        bool domChanged;
-        do
-        {
-            domChanged = false;
-            foreach (BasicBlock block in blocks)
-            {
-                if (ReferenceEquals(block, entry)) continue;
-                if (predecessors[block].Count == 0)
-                {
-                    if (!dominators[block].SetEquals([block]))
-                    {
-                        dominators[block] = [block];
-                        domChanged = true;
-                    }
-                    continue;
-                }
-                HashSet<BasicBlock> next = new(blocks);
-                foreach (BasicBlock predecessor in predecessors[block])
-                    next.IntersectWith(dominators[predecessor]);
-                next.Add(block);
-                if (!next.SetEquals(dominators[block]))
-                {
-                    dominators[block] = next;
-                    domChanged = true;
-                }
-            }
-        } while (domChanged);
+        Dictionary<CaptureId, ControlFlowRegion> captureRegions = new();
+        HashSet<CaptureId> unsafeCaptures = new();
         foreach (BasicBlock block in blocks)
         {
             token.ThrowIfCancellationRequested();
@@ -226,46 +192,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (operation is IFlowCaptureOperation capture &&
                     capture.Value.Type?.SpecialType == SpecialType.System_Int32)
                 {
-                    if (!captureDefinitions.TryGetValue(capture.Id, out var definitions))
-                        captureDefinitions[capture.Id] = definitions = [];
-                    definitions.Add((block, block.EnclosingRegion, capture.Value, capture.Syntax.SpanStart));
+                    ControlFlowRegion? region = block.EnclosingRegion;
+                    while (region is not null && !region.CaptureIds.Contains(capture.Id)) region = region.EnclosingRegion;
+                    if (region is null || !PureIndexValue(capture.Value) ||
+                        captureRegions.TryGetValue(capture.Id, out var prior) && !ReferenceEquals(prior, region))
+                        unsafeCaptures.Add(capture.Id);
+                    else captureRegions[capture.Id] = region;
                 }
-                if (operation is IInvocationOperation invocation &&
-                    invocation.Arguments.Any(argument => argument.Parameter?.RefKind is not null &&
-                        argument.Parameter.RefKind != RefKind.None))
-                {
-                    if (!captureAliasWriteStarts.TryGetValue(block, out var starts))
-                        captureAliasWriteStarts[block] = starts = [];
-                    starts.Add(operation.Syntax.SpanStart);
-                }
+                if (operation is IFlowCaptureReferenceOperation reference &&
+                    !(reference.Parent is IArrayElementReferenceOperation access &&
+                      access.Indices.Any(index => ReferenceEquals(index, reference))))
+                    unsafeCaptures.Add(reference.Id);
                 foreach (IOperation child in operation.ChildOperations)
                     Collect(child, depth + 1);
             }
             foreach (IOperation operation in block.Operations) Collect(operation, 0);
             if (block.BranchValue is { } branch) Collect(branch, 0);
-        }
-        IOperation? ResolveCapture(IFlowCaptureReferenceOperation reference, BasicBlock readBlock, int readSpan)
-        {
-            if (!captureDefinitions.TryGetValue(reference.Id, out var definitions)) return null;
-            var candidates = definitions.Where(definition =>
-                dominators[readBlock].Contains(definition.Block) &&
-                IsRegionAncestor(definition.Region, readBlock.EnclosingRegion) &&
-                (definition.Block != readBlock || definition.SpanStart < readSpan)).ToArray();
-            if (candidates.Length == 0) return null;
-            if (candidates.Length == 1) return candidates[0].Value;
-
-            (BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)? latest = null;
-            foreach (var candidate in candidates)
-            {
-                bool dominatesEveryOther = candidates.All(other =>
-                    other.Block == candidate.Block
-                        ? other.SpanStart <= candidate.SpanStart
-                        : dominators[candidate.Block].Contains(other.Block));
-                if (!dominatesEveryOther) continue;
-                if (latest is not null) return null;
-                latest = candidate;
-            }
-            return latest?.Value;
         }
         int budget = 8192;
         bool needsNumericCopyBounds = false;
@@ -281,6 +223,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 {
                     case IFlowCaptureOperation capture:
                         Scan(capture.Value, depth + 1);
+                        if (captureRegions.ContainsKey(capture.Id) && !unsafeCaptures.Contains(capture.Id))
+                            actions.Add((null, capture, false, false));
                         break;
                     case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment:
                         Scan(assignment.Value, depth + 1);
@@ -335,6 +279,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             // position, after earlier actuals and before later actuals.
                             if (PureIndexValue(index, IsOwnedHelper)) actions.Add((null, index, true, false));
                         }
+                        actions.Add((null, null, false, true));
                         break;
                     case IInvocationOperation invocation:
                         foreach (IOperation child in invocation.ChildOperations) Scan(child, depth + 1);
@@ -343,20 +288,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             if (actual.Parameter is { RefKind: not RefKind.None } &&
                                 actual.Value is ILocalReferenceOperation aliased)
                                 actions.Add((aliased.Local, null, false, false));
+                        actions.Add((null, null, false, true));
                         break;
                     case IArrayElementReferenceOperation { Indices: [var index] } access:
                         Scan(access.ArrayReference, depth + 1);
                         Scan(index, depth + 1);
-                        IOperation? capturedValue = index is IFlowCaptureReferenceOperation reference
-                            ? ResolveCapture(reference, block, index.Syntax.SpanStart)
-                            : null;
-                        IOperation? indexedValue = capturedValue is not null &&
-                            !captureAliasWriteStarts.Any(pair =>
-                                dominators[block].Contains(pair.Key) &&
-                                (pair.Key != block || pair.Value.Any(start => start <= index.Syntax.SpanStart)))
-                            ? capturedValue : index;
+                        IOperation indexedValue = index;
                         if (indexedValue?.Type?.SpecialType == SpecialType.System_Int32 &&
-                            (PureIndexValue(indexedValue, IsOwnedHelper) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                            (indexedValue is IFlowCaptureReferenceOperation reference && captureRegions.ContainsKey(reference.Id) &&
+                                !unsafeCaptures.Contains(reference.Id) ||
+                             PureIndexValue(indexedValue, IsOwnedHelper) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
                                 op is IConversionOperation { OperatorMethod: null } conversion &&
@@ -369,6 +310,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             if (indexedValue.DescendantsAndSelf().OfType<IInvocationOperation>().Any(IsOwnedHelper))
                                 helperIndexRoots.Add(indexedValue);
                         }
+                        break;
+                    case IAssignmentOperation assignment:
+                        foreach (IOperation child in assignment.ChildOperations) Scan(child, depth + 1);
+                        actions.Add((null, null, false, true));
+                        break;
+                    case IIncrementOrDecrementOperation increment:
+                        foreach (IOperation child in increment.ChildOperations) Scan(child, depth + 1);
+                        actions.Add((null, null, false, true));
                         break;
                     default:
                         foreach (IOperation child in operation.ChildOperations) Scan(child, depth + 1);

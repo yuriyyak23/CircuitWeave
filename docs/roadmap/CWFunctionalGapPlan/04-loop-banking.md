@@ -241,3 +241,9 @@ For `i=0..5`, initialize `x=1,y=2,z=3,a=0` and update simultaneously `x'=i+1,y'=
 The RAM phi transform normalizes unary negation and complement into subtraction from 0 or -1. This includes a unary root. Each unary step consumes one of eight stages. Affine predicate progression evaluates the offset minus operand at all five signed points in Int64 and rejects nonrepresentable results. The existing four-source, 256-call and 32-step Peel limits remain. A negation overflowing at MinValue cannot establish a nonwrapping affine proof.
 
 For `i=0..6`, initialize `y=7` and update `y'=7+(~i)`. The body visits are [7,6,5,4,3,2,1], with final latch 0. Check the addresses against a separately proved companion and both directed distances. Unsupported shapes retain baseline ordering. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C245 vectors](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C246 · FG-07/11 · A12/M13/A17 · mixed guard windows
+
+The RAM footprint handles Boolean combinations of affine and periodic comparisons in Select guards. Each guard retains its period and affine switch boundaries in absolute trip coordinates. Calendar windows intersect both arms when the guard can alternate, and use the larger period to preserve directed dependencies. Each arm and the guard must have a bounded proof. Unknown operands retain conservative ordering. General CFG diamond writeback still refuses InitiationInterval.
+
+For `i=0..7`, depth 8, `i<5 && (i&1)==0 ? (i&3) : 7` visits [0,7,2,7,0,7,7,7]. Check both sides of the switch at 5 and the alternating guard against a separately proved companion in both directions. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C246 vectors](../../TEST_TODO.md#c246--fg-0711--a12m13a17--syntheticnotrun).
