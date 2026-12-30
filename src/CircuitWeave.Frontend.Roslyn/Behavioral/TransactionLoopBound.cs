@@ -8,6 +8,47 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// increasing block ordinals, so each of at most bound+1 segments visits each block once.</summary>
 internal static class TransactionLoopBound
 {
+    internal static (int Minimum, int Maximum)? DynamicShiftBounds(int minimum, int maximum,
+        int countMinimum, int countMaximum, BehavioralOpcode opcode, bool logical = false)
+    {
+        if (minimum > maximum || countMinimum > countMaximum ||
+            opcode is not (BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight) ||
+            logical && opcode != BehavioralOpcode.ShiftRight) return null;
+        long lower = long.MaxValue, upper = long.MinValue;
+        for (long candidate = countMinimum; candidate <= Math.Min((long)countMaximum, (long)countMinimum + 31); candidate++)
+        {
+            int residue = (int)(candidate & 31);
+            long low, high;
+            if (logical && residue != 0)
+            {
+                if (minimum < 0 && maximum >= 0)
+                {
+                    low = 0;
+                    high = uint.MaxValue >> residue;
+                }
+                else
+                {
+                    low = unchecked((uint)minimum) >> residue;
+                    high = unchecked((uint)maximum) >> residue;
+                }
+            }
+            else if (opcode == BehavioralOpcode.ShiftRight)
+            {
+                low = minimum >> residue;
+                high = maximum >> residue;
+            }
+            else
+            {
+                low = (long)minimum << residue;
+                high = (long)maximum << residue;
+            }
+            if (low < int.MinValue || high > int.MaxValue) return null;
+            lower = Math.Min(lower, low);
+            upper = Math.Max(upper, high);
+        }
+        return lower <= upper ? ((int)lower, (int)upper) : null;
+    }
+
     internal static (long Low, long High) ProductBounds(int leftMin, int leftMax, int rightMin, int rightMax)
     {
         long minMin = (long)leftMin * rightMin;
@@ -223,14 +264,26 @@ internal static class TransactionLoopBound
                         BehavioralInstruction shift = Definition(owner, shiftId);
                         if (shift is not { Opcode: BehavioralOpcode.ShiftRight, Type: { Width: 32, IsSigned: false }, Operands: [var inputBitsId, var countId] } ||
                             shift.EffectOrder is not int shiftOrder || shiftOrder >= order ||
-                            Definition(owner, countId) is not { Opcode: BehavioralOpcode.Constant, Type: { Width: 32, IsSigned: true }, ConstantBits: { } logicalBits } logicalCount ||
-                            logicalCount.EffectOrder is not int countOrder || countOrder >= shiftOrder || logicalBits < 0 || logicalBits > uint.MaxValue ||
+                            Definition(owner, countId) is not { Type: { Width: 32, IsSigned: true } } logicalCount ||
+                            logicalCount.EffectOrder is not int countOrder || countOrder >= shiftOrder ||
                             Definition(owner, inputBitsId) is not { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret,
                                 Type: { Width: 32, IsSigned: false }, Operands: [var signedInputId] } inputBits ||
                             inputBits.EffectOrder is not int inputBitsOrder || inputBitsOrder >= shiftOrder)
                             throw Invalid();
                         BehavioralInstruction signedInput = Definition(owner, signedInputId);
                         if (signedInput.Type != induction.Type || signedInput.EffectOrder is not int signedInputOrder || signedInputOrder >= inputBitsOrder)
+                            throw Invalid();
+                        if (logicalCount.Opcode != BehavioralOpcode.Constant)
+                        {
+                            var logicalInputRange = SignedInputRange(signedInput, depth);
+                            var logicalCountRange = SignedInputRange(logicalCount, depth);
+                            if (logicalInputRange.Ordinal != logicalCountRange.Ordinal) throw Invalid();
+                            var logicalBounds = DynamicShiftBounds(logicalInputRange.Minimum, logicalInputRange.Maximum,
+                                logicalCountRange.Minimum, logicalCountRange.Maximum, BehavioralOpcode.ShiftRight, logical: true);
+                            if (logicalBounds is not { } provenLogicalBounds) throw Invalid();
+                            return (logicalInputRange.Ordinal, provenLogicalBounds.Minimum, provenLogicalBounds.Maximum, null);
+                        }
+                        if (logicalCount.ConstantBits is not { } logicalBits || logicalBits < 0 || logicalBits > uint.MaxValue)
                             throw Invalid();
                         int amount = (int)((uint)logicalBits & 31);
                         if (amount == 0) return Range(signedInput, depth + 1);
@@ -253,9 +306,25 @@ internal static class TransactionLoopBound
                         BehavioralInstruction source = Definition(owner, value), shiftCount = Definition(owner, count);
                         if (source.Type != induction.Type || shiftCount.Type != induction.Type ||
                             source.EffectOrder is not int sourceOrder || shiftCount.EffectOrder is not int countOrder ||
-                            sourceOrder >= order || countOrder >= order ||
-                            shiftCount is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } countBits } ||
-                            countBits < 0 || countBits > uint.MaxValue) throw Invalid();
+                            sourceOrder >= order || countOrder >= order) throw Invalid();
+                        if (shiftCount.Opcode != BehavioralOpcode.Constant)
+                        {
+                            var (valueOrdinal, valueMinimum, valueMaximum, _) = Range(source, depth + 1);
+                            var countRange = shiftCount is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int argumentOrdinal,
+                                    Type: { Width: 32, IsSigned: true } } &&
+                                (uint)argumentOrdinal < (uint)boundary.Parameters.Count &&
+                                boundary.Parameters[argumentOrdinal].Ordinal == argumentOrdinal &&
+                                boundary.Parameters[argumentOrdinal].Type == shiftCount.Type
+                                    ? (argumentOrdinal, int.MinValue, int.MaxValue, (uint?)null)
+                                    : Range(shiftCount, depth + 1);
+                            var (countOrdinal, countMinimum, countMaximum, _) = countRange;
+                            if (valueOrdinal != countOrdinal) throw Invalid();
+                            var shiftBounds = DynamicShiftBounds(valueMinimum, valueMaximum, countMinimum, countMaximum, instruction.Opcode);
+                            if (shiftBounds is not { } provenShiftBounds) throw Invalid();
+                            return (valueOrdinal, provenShiftBounds.Minimum, provenShiftBounds.Maximum, null);
+                        }
+                        if (shiftCount.ConstantBits is not { } countBits || countBits < 0 || countBits > uint.MaxValue)
+                            throw Invalid();
                         int amount = (int)((uint)countBits & 31);
                         var (ordinal, minimum, maximum, mayBits) = Range(source, depth + 1);
                         if (amount == 0) return (ordinal, minimum, maximum, mayBits);
@@ -388,6 +457,17 @@ internal static class TransactionLoopBound
                     };
                     if (lower < int.MinValue || upper > int.MaxValue) throw Invalid();
                     return (innerOrdinal, (int)lower, (int)upper, null);
+                }
+
+                (int Ordinal, int Minimum, int Maximum, uint? MayBits) SignedInputRange(BehavioralInstruction input, int depth)
+                {
+                    if (input is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int inputOrdinal,
+                            Type: { Width: 32, IsSigned: true } } &&
+                        (uint)inputOrdinal < (uint)boundary.Parameters.Count &&
+                        boundary.Parameters[inputOrdinal].Ordinal == inputOrdinal &&
+                        boundary.Parameters[inputOrdinal].Type == input.Type && input.Type == induction.Type)
+                        return (inputOrdinal, int.MinValue, int.MaxValue, null);
+                    return Range(input, depth + 1);
                 }
 
                 (int Ordinal, int Minimum, int Maximum, uint? MayBits) FormalOperand(BehavioralInstruction operand, int depth, int operandOrder)

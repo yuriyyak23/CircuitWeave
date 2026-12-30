@@ -304,10 +304,48 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                     Opcode: "bitcast", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
                                     Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
                                     Operands: [var signedCountId]
-                                } ||
-                                nodes.GetValueOrDefault(signedCountId) is not HwConstantNode
-                                { Type: { Width: 32, Signedness: HwSignedness.Signed } } ||
-                                !Literal(signedCountId, out int shiftCount)) return null;
+                                }) return null;
+                            if (!Literal(signedCountId, out int shiftCount))
+                            {
+                                if (Range(signedValueId, depth + 1) is not { } shiftValueRange ||
+                                    Range(signedCountId, depth + 1) is not { } shiftCountRange) return null;
+                                long lastCount = Math.Min((long)shiftCountRange.Maximum, (long)shiftCountRange.Minimum + 31);
+                                long shiftLow = long.MaxValue, shiftHigh = long.MinValue;
+                                for (long count = shiftCountRange.Minimum; count <= lastCount; count++)
+                                {
+                                    int residue = (int)(count & 31);
+                                    long valueLow, valueHigh;
+                                    if (shifted.Opcode == "lshr32_mask5")
+                                    {
+                                        if (residue == 0)
+                                        {
+                                            valueLow = shiftValueRange.Minimum;
+                                            valueHigh = shiftValueRange.Maximum;
+                                        }
+                                        else if (shiftValueRange.Minimum < 0 && shiftValueRange.Maximum >= 0)
+                                        {
+                                            valueLow = 0;
+                                            valueHigh = uint.MaxValue >> residue;
+                                        }
+                                        else
+                                        {
+                                            valueLow = unchecked((uint)shiftValueRange.Minimum) >> residue;
+                                            valueHigh = unchecked((uint)shiftValueRange.Maximum) >> residue;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        valueLow = shifted.Opcode == "ashr32_mask5"
+                                            ? shiftValueRange.Minimum >> residue : (long)shiftValueRange.Minimum << residue;
+                                        valueHigh = shifted.Opcode == "ashr32_mask5"
+                                            ? shiftValueRange.Maximum >> residue : (long)shiftValueRange.Maximum << residue;
+                                    }
+                                    if (valueLow < int.MinValue || valueHigh > int.MaxValue) return null;
+                                    shiftLow = Math.Min(shiftLow, valueLow);
+                                    shiftHigh = Math.Max(shiftHigh, valueHigh);
+                                }
+                                return ((int)shiftLow, (int)shiftHigh, null);
+                            }
                             int shiftAmount = shiftCount & 31;
                             bool fullSignedArgument = shifted.Opcode == "lshr32_mask5" && shiftAmount != 0 &&
                                 signedValueId == argument && nodes.GetValueOrDefault(signedValueId) is HwRegisterNode

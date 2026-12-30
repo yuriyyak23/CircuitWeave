@@ -1,5 +1,17 @@
 # P0 · Управление Cpu.Step и память процессора
 
+### C223 · FG-03/07 · dynamic signed shifts
+
+The source, BIR and HWIR loop-bound proofs accept signed Int32 left/right shifts whose value and count derive from the same formal. A direct signed Int32 count formal is also accepted. Check interval endpoints over at most 32 masked count residues. The resulting dynamic interval drops possible-bit precision. Left-shift overflow and mixed formals refuse. Dynamic unsigned right shift is outside this profile.
+
+`(x&7)<<(x&3)` has conservative range [0,56]. `(x&7)>>x` has [0,7]. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C223 QA](../../TEST_TODO.md#c223--fg-0307--c06--syntheticnotrun).
+
+
+### C221 · FG-04/06/07/11 · signed literal right shift
+
+Executable address analysis transfers Must and May independently through signed Int32 right shift with count masked by 31. Arithmetic shifting replicates the sign bit in each bound. Unknown counts retain conservative address analysis. The resulting possible cells and overlap proof continue through the existing materializer and required read orders. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C221 QA](../../TEST_TODO.md#c221--fg-04060711--m11m13a17--syntheticnotrun).
+
+
 ### C220 · FG-04/06/07/11 · literal left shifts
 
 Executable address Must/May transfer handles literal ShiftLeft at width 32. Each count is masked with 31 before shifting both bit bounds. A missing constant retains conservative analysis. `TransactionBlockOrder.PossibleCells` and `MayOverlap` continue to feed the materializer's ports and required read orders. Unknown addresses retain baseline ordering. Full bank scheduling and visibility require separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C220 QA](../../TEST_TODO.md#c220--fg-04060711--m11m13a17--syntheticnotrun).

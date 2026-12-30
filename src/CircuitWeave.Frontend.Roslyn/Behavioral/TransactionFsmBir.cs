@@ -134,32 +134,36 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 return unarySource.Minimum == int.MinValue
                     ? null : (-unarySource.Maximum, -unarySource.Minimum, null);
             }
-            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.UnsignedRightShift,
-                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } logicalShift)
-            {
-                IOperation count = Ungroup(logicalShift.RightOperand);
-                if (count.ConstantValue is not { HasValue: true, Value: int shiftCount }) return null;
-                int amount = shiftCount & 31;
-                if (Range(logicalShift.LeftOperand, depth + 1, allowFullSignedInput: amount != 0) is not { } source)
-                    return null;
-                if (amount == 0) return source;
-                uint minimum = unchecked((uint)source.Minimum), maximum = unchecked((uint)source.Maximum);
-                uint? logicalBits = source.MayBits >> amount;
-                if (source.Minimum < 0 && source.Maximum >= 0)
-                    return (0, (int)(uint.MaxValue >> amount), logicalBits);
-                return ((int)(minimum >> amount), (int)(maximum >> amount), logicalBits);
-            }
-            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or BinaryOperatorKind.LeftShift,
-                    OperatorMethod: null, IsLifted: false,
-                    Type.SpecialType: SpecialType.System_Int32 } shift)
+            if (operation is IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.RightShift or BinaryOperatorKind.LeftShift or BinaryOperatorKind.UnsignedRightShift,
+                  OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } shift)
             {
                 IOperation count = Ungroup(shift.RightOperand);
-                if (count.ConstantValue is not { HasValue: true, Value: int shiftCount } ||
-                    Range(shift.LeftOperand, depth + 1) is not { } shifted) return null;
+                bool logical = shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift;
+                bool leftShift = shift.OperatorKind == BinaryOperatorKind.LeftShift;
+                if (count.ConstantValue is not { HasValue: true, Value: int shiftCount })
+                {
+                    if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: logical) is not { } dynamicValue ||
+                        Range(count, depth + 1, allowFullSignedInput: true) is not { } dynamicCount) return null;
+                    var bounds = TransactionLoopBound.DynamicShiftBounds(dynamicValue.Minimum, dynamicValue.Maximum,
+                        dynamicCount.Minimum, dynamicCount.Maximum,
+                        leftShift ? BehavioralOpcode.ShiftLeft : BehavioralOpcode.ShiftRight, logical);
+                    return bounds is { } interval ? (interval.Minimum, interval.Maximum, null) : null;
+                }
                 int amount = shiftCount & 31;
+                if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: logical && amount != 0) is not { } shifted)
+                    return null;
                 if (amount == 0) return shifted;
+                if (logical)
+                {
+                    uint logicalMinimum = unchecked((uint)shifted.Minimum), logicalMaximum = unchecked((uint)shifted.Maximum);
+                    uint? logicalBits = shifted.MayBits >> amount;
+                    if (shifted.Minimum < 0 && shifted.Maximum >= 0)
+                        return (0, (int)(uint.MaxValue >> amount), logicalBits);
+                    return ((int)(logicalMinimum >> amount), (int)(logicalMaximum >> amount), logicalBits);
+                }
                 uint? nonnegativeBits = shifted.MayBits is <= int.MaxValue ? shifted.MayBits : null;
-                if (shift.OperatorKind == BinaryOperatorKind.RightShift)
+                if (!leftShift)
                     return (shifted.Minimum >> amount, shifted.Maximum >> amount, nonnegativeBits >> amount);
                 long minimum = (long)shifted.Minimum << amount;
                 long maximum = (long)shifted.Maximum << amount;

@@ -2464,3 +2464,42 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - [ ] Verify overlap, read orders, pending writes and retirement against baseline when proof is absent. Full bank scheduling remains separate.
 
 The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C220 returned exit 0, 0 errors, 3207 warnings, 11.78 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C221 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225` plus local C216–C221 at build time. Current source review at `6c02fa2` plus working changes. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C221](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c221--fg-04060711--m11m13a17).
+
+- [ ] Check signed Int32 right shift with counts 1, 33, -31 and 32, including negative values and sign replication in both Must and May.
+- [ ] Check `(i>>1)&3` for `i=0..7`: [0,0,1,1,2,2,3,3], self distance 1. Compare `((i>>1)&3)<<1` and `i&6` with sufficient bank depth.
+- [ ] Unknown count, projection beyond the supported low six input bits and out-of-bank addresses must retain conservative ordering or refusal. Check pending write visibility and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C221 returned exit 0, 0 errors, 6114 warnings, 13.27 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+Повторная инкрементальная сборка той же командой на Core `6c02fa2` с локальными правками документации завершилась за 1,21 с. Код выхода 0, ошибок 0, предупреждений в этом запуске 0. Счётчик относится к повторной сборке. Сценарии зависимостей, forwarding и retirement остаются `Synthetic/NotRun`.
+
+## C222 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222/C223. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C222](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c222--fg-04060711--m11m13a17).
+
+- [ ] Check `(i>>6)&3` and `(i>>8)&3` for `i=0..1023`: self distance 1, periods 256 and 1024. Compare phase and carried ordering to the finite sequence.
+- [ ] Check three exceptional seeds, tail invariant bits and signed slope differences requiring 33 bits. Exercise a long period with a short finite horizon and refusal beyond the supported cap.
+- [ ] Verify unknown counts, sign replication and unsupported projections retain baseline or refuse. Check pending write visibility and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `6c02fa2` plus local C222/C223 returned exit 0, 0 errors, 2059 warnings, 4.71 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C223 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222/C223. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C223](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c223--fg-0307--c06).
+
+- [ ] Check `(x&7)<<(x&3)` → [0,56] and `(x&7)>>x` → [0,7] across source, BIR and HWIR proofs.
+- [ ] Exercise negative counts, direct same-ordinal formal counts and all 32 residues. Mixed formals, signed left overflow and dynamic unsigned right shift must refuse. Check final loop cap.
+
+## C224 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222–C224. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C224](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c224--fg-04060711--m11m13a17).
+
+- [ ] Check `A=(i>>10)&3`, `B=A^2` for `i=0..4095`: no same-phase overlap, directed distance 1025 in both directions for 2049 or more visits, none for 2048.
+- [ ] Compare descending and negative signed inputs, three exceptional prefix visits and block boundaries. Exercise 64 versus 65 blocks and the short finite-tail fallback.
+- [ ] Compare directed retirement and pending-write visibility to baseline, including conflicts inside blocks and across boundaries. Full bank scheduling remains separate.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `6c02fa2` plus local C222–C224 returned exit 0, 0 errors, 2059 warnings, 4.63 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.

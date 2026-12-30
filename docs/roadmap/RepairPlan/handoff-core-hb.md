@@ -2132,3 +2132,35 @@ The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c
 For `i=0..7`, `(i&3)<<1` and `((i&3)<<1)|1` occupy disjoint even/odd cells and each repeats at distance 4. `(i<<1)&6` matches the first layout. Counts 33 and -31 act as 1, and 32 acts as 0. The overlap and distance proof feeds the existing scheduling path. Full bank scheduling, visibility and retirement need separate evidence. No schema or target pin changes.
 
 The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C220. Exit 0, 0 errors, 3207 warnings, 11.78 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`. [Core QA C220](../../TEST_TODO.md#c220--fg-04060711--m11m13a17--syntheticnotrun).
+
+## CWFG Functional C221 · FG-04/06/07/11 · M11/M13/A17
+
+Редактор Codex Core. Core HEAD `58aa225` plus local C216–C221 at build time. Current source review at `6c02fa2` plus working changes. Status `SourceReviewed`, QA `Synthetic/NotRun`. Executable address analysis propagates Must and May independently through signed Int32 right shift, including sign replication. Literal counts are masked by 31. The RAM ring resolver admits projections into bits 0..5 with a proved in-bank result. Unknown counts and unsupported projections retain baseline ordering.
+
+For `i=0..7`, `(i>>1)&3` visits [0,0,1,1,2,2,3,3] with self distance 1. `((i>>1)&3)<<1` and `i&6` agree in this profile. The existing overlap and distance consumers remain in place. Full bank scheduling, visibility and retirement need separate evidence. No schema or target pin changes.
+
+The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C221. Exit 0, 0 errors, 6114 warnings, 13.27 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`. [Core QA C221](../../TEST_TODO.md#c221--fg-04060711--m11m13a17--syntheticnotrun).
+
+Повторная инкрементальная сборка той же командой на Core `6c02fa2` с локальными правками документации завершилась за 1,21 с. Код выхода 0, ошибок 0, предупреждений в этом запуске 0. Счётчик относится к повторной сборке. Сценарии зависимостей, forwarding и retirement остаются `Synthetic/NotRun`.
+
+## CWFG Functional C222 · FG-04/06/07/11 · M11/M13/A17
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222/C223. Status `SourceReviewed`, QA `Synthetic/NotRun`. `RamInductionAddress` projects signed right-shift bits through the mask when they refer to actual operand bits. It preserves three exceptional visits, folds invariant tail bits and replays affine stride modulo 2^32. Periods ≤1024 are supported, or the entire finite tail must fit within 1024 visits. Sign replication and unsupported projections retain baseline ordering.
+
+For `i=0..1023`, `(i>>6)&3` and `(i>>8)&3` have self distance 1 and periods 256 and 1024. Overlap and directed distances feed the existing scheduling path. Full bank scheduling, visibility and retirement require separate evidence. No schema or target pin changes.
+
+The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `6c02fa2` plus local C222/C223. Exit 0, 0 errors, 2059 warnings, 4.71 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`. [Core QA C222](../../TEST_TODO.md#c222--fg-04060711--m11m13a17--syntheticnotrun).
+
+## CWFG Functional C223 · FG-03/07 · C06
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222/C223. Status `SourceReviewed`, QA `Synthetic/NotRun`. `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs` prove dynamic signed Int32 left/right shifts from the same formal. A direct signed Int32 count formal is supported. Check interval endpoints for at most 32 masked count residues and discard possible-bit precision. Mixed formals, left-shift overflow and dynamic unsigned right shift refuse.
+
+`(x&7)<<(x&3)` gives [0,56]; `(x&7)>>x` gives [0,7]. The authorized CLI Debug build and its limits are recorded under C222. [Core QA C223](../../TEST_TODO.md#c223--fg-0307--c06--syntheticnotrun).
+
+## CWFG Functional C224 · FG-04/06/07/11 · M11/M13/A17
+
+Редактор Codex Core. Core HEAD `6c02fa2` plus local C222–C224. Status `SourceReviewed`, QA `Synthetic/NotRun`. `RamInductionAddress.BlockEnd` bounds runs of constant projected cells in a monotone signed affine tail. `TryGetRing` admits long periods when at most 64 aligned blocks are crossed. Three exceptional visits remain separate. `VisitDistance` examines the first two partner periods and last partner period in each block to preserve directed distances. Other profiles retain baseline ordering.
+
+For `i=0..4095`, `A=(i>>10)&3` and `B=A^2` have no same-phase overlap. Both directed minimum positive distances are 1025 at 2049 or more visits, with no cross-access distance at 2048. Check descending and negative inputs, the 64/65-block boundary and prefix transitions. Visibility, forwarding and retirement need separate evidence. No schema or target pin changes.
+
+The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `6c02fa2` plus local C222–C224. Exit 0, 0 errors, 2059 warnings, 4.63 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`. [Core QA C224](../../TEST_TODO.md#c224--fg-04060711--m11m13a17--syntheticnotrun).

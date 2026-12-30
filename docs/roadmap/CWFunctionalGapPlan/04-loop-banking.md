@@ -1,5 +1,26 @@
 # Фаза 04 · циклический scheduling и размещение массивов
 
+### C224 · FG-04/06/07/11 · aligned blocks for long-period rings
+
+For long periods, the resolver admits a proved monotone signed affine tail crossing at most 64 aligned blocks at the lowest selected source bit. `BlockEnd` finds the next boundary for ascending or descending values, including negative values. Three exceptional visits remain separate. `VisitDistance` checks block boundaries and the opening two partner periods and final partner period within each block. This preserves internal conflicts, earliest consumers and latest producers for directed distance.
+
+For `i=0..4095`, `A=(i>>10)&3` and `B=A^2` never overlap in the same phase. The minimum positive distance in either direction is 1025 with at least 2049 visits. At 2048 visits there is no cross-access distance. Unknown or unsupported layouts retain baseline ordering. Full bank scheduling, visibility and retirement remain separate evidence. C222's 1024-period/finite-tail bound describes the earlier profile. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C224 QA](../../TEST_TODO.md#c224--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C222 · FG-04/06/07/11 · high-bit projections
+
+The ring resolver projects selected signed right-shift bits back to their source positions, rejecting sign replication beyond the supported projection. Three exceptional visits are mapped separately. The affine tail replays its low 32-bit slope and folds invariant high bits. A period up to 1024 is supported, or the whole finite tail must fit within 1024 visits. Unknown counts and out-of-profile projections retain baseline ordering.
+
+For `i=0..1023`, `(i>>6)&3` and `(i>>8)&3` each have self distance 1. Their periods are 256 and 1024 respectively. Check the first and last visits and a horizon that exceeds the cap. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C222 QA](../../TEST_TODO.md#c222--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C221 · FG-04/06/07/11 · bounded arithmetic right-shift rings
+
+The ring resolver admits signed literal right shifts when the selected input projection fits bits 0..5 and the final address fits the bank. Counts are masked by 31. Unknown counts and unsupported projections retain baseline ordering. The resolver does not infer general signed shift layouts from low-bit residues alone.
+
+For `i=0..7`, `(i>>1)&3` visits [0,0,1,1,2,2,3,3] with self distance 1. `((i>>1)&3)<<1` and `i&6` agree over this profile. Use explicit masks and sufficient bank depth for the corresponding source expressions. Negative input checks must preserve sign replication. Full bank scheduling, visibility and retirement remain separate evidence. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C221 QA](../../TEST_TODO.md#c221--fg-04060711--m11m13a17--syntheticnotrun).
+
+
 ### C220 · FG-04/06/07/11 · shifted masked rings
 
 The ring resolver walks literal signed Int32 left shifts through ordered SSA. Each shift count is masked with 31. Once cumulative shift reaches 32, no original bit survives; fixed bits from the suffix remain. Bank bounds and finite horizon still apply. Unknown counts retain baseline ordering.

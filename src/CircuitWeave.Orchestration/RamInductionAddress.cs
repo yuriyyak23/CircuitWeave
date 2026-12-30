@@ -16,8 +16,9 @@ internal sealed class RamInductionAddress
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
     private const int PrefixLength = 3;
+    private const int MaximumRingPeriod = 1024;
 
-    private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period)
+    private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period, int BlockBits = 0)
     {
         internal int Map(int input) => (Move(input & Mask, Shift) ^ Flip) + Offset;
 
@@ -37,8 +38,23 @@ internal sealed class RamInductionAddress
             if (trip == 0) return First;
             if (trip == 1) return Second;
             if (trip == 2) return Third;
-            int raw = Tail + Step * (trip - PrefixLength);
-            return Ring.Period > 0 ? Ring.Map(raw) : raw;
+            // The SSA proof checks the full signed samples. The difference
+            // of adjacent samples may require 33 bits, so replay its low word.
+            int raw = RawAt(trip);
+            return Ring.Period > 0 || Ring.BlockBits != 0 ? Ring.Map(raw) : raw;
+        }
+
+        private int RawAt(int trip) => unchecked(Tail + Step * (trip - PrefixLength));
+
+        // Until the first selected input bit changes, every mapped cell
+        // stays fixed. Use floor division also for negative values and strides.
+        internal int BlockEnd(int trip, int horizon)
+        {
+            if (Ring.BlockBits == 0) return Period == 0 ? trip + 1 : horizon;
+            long width = 1L << Ring.BlockBits;
+            long position = RawAt(trip) & (width - 1);
+            long remaining = Step > 0 ? width - 1 - position : position;
+            return (int)Math.Min(horizon, trip + 1L + remaining / Math.Abs((long)Step));
         }
 
         // A nonstationary unmasked progression inside the bank can visit
@@ -452,15 +468,20 @@ internal sealed class RamInductionAddress
             ulong cells = 0;
             int samples = proof.Period == 0 ? loop.MaximumIterations :
                 Math.Min(loop.MaximumIterations, PrefixLength + proof.Period);
-            for (int visit = 0; visit < samples; visit++)
+            for (int visit = 0; visit < samples;)
+            {
+                if ((visit & 255) == 0) token.ThrowIfCancellationRequested();
                 cells |= 1UL << proof.CellAt(visit);
+                visit = visit < PrefixLength || proof.Ring.BlockBits == 0
+                    ? visit + 1 : proof.BlockEnd(visit, samples);
+            }
             proof = proof with { Cells = cells };
         }
         footprints.Add(key, proof);
         return proof;
     }
 
-    private static int? VisitDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
+    private int? VisitDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
     {
         // After the prefix, both periodic tails repeat within their larger
         // power-of-two period. A positive dependence may cross one period
@@ -472,8 +493,22 @@ internal sealed class RamInductionAddress
         Span<int> latest = stackalloc int[64];
         latest.Fill(-1);
         int nearest = trips;
+        int boundary = PrefixLength, skipAt = -1;
+        int partnerPeriod = Math.Max(1, period);
+        bool blocked = from.Ring.BlockBits != 0 || to.Ring.BlockBits != 0;
         for (int trip = 0; trip < horizon; trip++)
         {
+            if ((trip & 255) == 0 || trip == boundary) token.ThrowIfCancellationRequested();
+            if (blocked && trip == boundary)
+            {
+                boundary = Math.Min(from.BlockEnd(trip, horizon), to.BlockEnd(trip, horizon));
+                // Between boundaries, one side is constant. The other side
+                // either stays fixed too or repeats with the partner period.
+                // Two opening cycles cover all internal distances and the
+                // first consumer. The final cycle preserves the last producer.
+                skipAt = boundary - trip > 3 * partnerPeriod ? trip + 2 * partnerPeriod : -1;
+            }
+            if (trip == skipAt) trip = boundary - partnerPeriod;
             int producerCell = from.CellAt(trip);
             int consumerCell = to.CellAt(trip);
             if (sameIteration)
@@ -535,9 +570,9 @@ internal sealed class RamInductionAddress
                 }
                 else if (amount != 0 && mask != 0)
                 {
-                    // An arithmetic right shift can replicate the sign bit.
-                    // Project only bits selected from the six known input bits.
-                    if (amount > 5 || mask < 0 || mask > (63 >> amount)) return false;
+                    // Selected outputs must refer to actual operand bits.
+                    // A suffix reaching into replicated sign bits is ambiguous.
+                    if (unchecked((uint)mask) > (uint.MaxValue >> amount)) return false;
                     mask <<= amount;
                     shift -= amount;
                 }
@@ -581,18 +616,36 @@ internal sealed class RamInductionAddress
                 out long first, out long second, out long third, out long tail, out long end)) return false;
         int trips = loop.MaximumIterations;
 
-        // Keep the unmasked residue for carries into sparse mask bits.
-        // For mask 5, input 2 and input 0 name the same cell but diverge two trips later.
-        int tailResidue = (int)tail & 63;
-        // The signed difference may require 33 bits. Only the low six bits
-        // of the exact affine stride affect a bank with at most 64 cells.
-        int step = trips > 4 ? (int)(((end - tail) / (trips - 4L)) & 63) : 0;
-        int modulus = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)mask + 1);
-        int stepMod = step & (modulus - 1);
-        int period = stepMod == 0 ? 1 : modulus / (stepMod & -stepMod);
-        var layout = new RingLayout(mask, shift, flip, offset, period);
-        ring = new(0, layout.Map((int)first), layout.Map((int)second), layout.Map((int)third),
-            tailResidue, step, true, layout);
+        // Apply the original mapping to the exceptional visits before
+        // using the affine endpoints to fold bits that are fixed only in the tail.
+        var prefix = new RingLayout(mask, shift, flip, offset, 1);
+        uint differing = unchecked((uint)(tail ^ end));
+        uint varyingBits = differing == 0 ? 0u :
+            uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(differing);
+        int tailMask = mask & unchecked((int)varyingBits);
+        int tailFlip = flip ^ RingLayout.Move((int)tail & mask & ~tailMask, shift);
+
+        // A masked affine sequence repeats when step * period is zero
+        // modulo the power of two covering the highest varying source bit.
+        // Keep every lower bit for carries into sparse projections.
+        int step = trips > 4 ? unchecked((int)((end - tail) / (trips - 4L))) : 0;
+        int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(unchecked((uint)tailMask));
+        int zeroBits = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)step));
+        long exactPeriod = 1L << Math.Max(0, width - zeroBits);
+        int blockBits = 0;
+        int period = (int)Math.Min(exactPeriod, MaximumRingPeriod);
+        if (exactPeriod > MaximumRingPeriod && trips > PrefixLength + MaximumRingPeriod)
+        {
+            // A high-bit projection may have an enormous theoretical period
+            // but cross only a few aligned blocks before the loop exits.
+            blockBits = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)tailMask));
+            long blocks = 1 + Math.Abs((end >> blockBits) - (tail >> blockBits));
+            if (blockBits == 0 || blocks > 64) return false;
+            period = 0;
+        }
+        var layout = new RingLayout(tailMask, shift, tailFlip, offset, period, blockBits);
+        ring = new(0, prefix.Map((int)first), prefix.Map((int)second), prefix.Map((int)third),
+            (int)tail, step, true, layout);
         return true;
     }
 
