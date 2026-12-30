@@ -112,15 +112,20 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (depth > 8 || --remaining < 0) return null;
             if (operation is ILocalReferenceOperation local)
                 return resolveLocal(local) is { } definition ? Range(definition, depth + 1) : null;
-            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift,
-                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or BinaryOperatorKind.LeftShift,
+                    OperatorMethod: null, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32 } shift)
             {
                 IOperation count = Ungroup(shift.RightOperand);
                 if (count.ConstantValue is not { HasValue: true, Value: int shiftCount } ||
                     Range(shift.LeftOperand, depth + 1) is not { } shifted) return null;
                 int amount = shiftCount & 31;
-                return (shifted.Minimum >> amount, shifted.Maximum >> amount);
+                if (shift.OperatorKind == BinaryOperatorKind.RightShift)
+                    return (shifted.Minimum >> amount, shifted.Maximum >> amount);
+                long minimum = (long)shifted.Minimum << amount;
+                long maximum = (long)shifted.Maximum << amount;
+                return minimum >= int.MinValue && maximum <= int.MaxValue
+                    ? ((int)minimum, (int)maximum) : null;
             }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
                     OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } masked &&

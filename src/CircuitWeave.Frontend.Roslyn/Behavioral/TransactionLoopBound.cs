@@ -190,7 +190,7 @@ internal static class TransactionLoopBound
                 iterations = sbyte.MaxValue;
             }
             else if (bound.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
-                     BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight)
+                     BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
             {
                 int remaining = 256;
                 var (sourceOrdinal, _, sourceMaximum) = Range(bound, 0);
@@ -202,7 +202,7 @@ internal static class TransactionLoopBound
                 {
                     if (depth > 8 || --remaining < 0 || instruction.Type != induction.Type || instruction.EffectOrder is not int order)
                         throw Invalid();
-                    if (instruction.Opcode == BehavioralOpcode.ShiftRight)
+                    if (instruction.Opcode is BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
                     {
                         if (instruction.Operands is not [var value, var count]) throw Invalid();
                         BehavioralInstruction source = Definition(owner, value), shiftCount = Definition(owner, count);
@@ -213,7 +213,12 @@ internal static class TransactionLoopBound
                             countBits < 0 || countBits > uint.MaxValue) throw Invalid();
                         int amount = (int)((uint)countBits & 31);
                         var (ordinal, minimum, maximum) = Range(source, depth + 1);
-                        return (ordinal, minimum >> amount, maximum >> amount);
+                        if (instruction.Opcode == BehavioralOpcode.ShiftRight)
+                            return (ordinal, minimum >> amount, maximum >> amount);
+                        long shiftedMinimum = (long)minimum << amount;
+                        long shiftedMaximum = (long)maximum << amount;
+                        if (shiftedMinimum < int.MinValue || shiftedMaximum > int.MaxValue) throw Invalid();
+                        return (ordinal, (int)shiftedMinimum, (int)shiftedMaximum);
                     }
                     if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply))
                         return FormalOperand(instruction, depth, order);
@@ -267,7 +272,7 @@ internal static class TransactionLoopBound
                             formal.EffectOrder is not int sourceOrder || sourceOrder >= operandOrder)
                             throw Invalid();
                         if (formal.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
-                            BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight)
+                            BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
                         {
                             var (maskedOrdinal, _, _) = Range(formal, depth + 1);
                             return (maskedOrdinal, 0, (int)maskBits);

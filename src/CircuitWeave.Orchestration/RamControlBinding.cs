@@ -282,7 +282,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         if (operation.Opcode == "bitcast" && operation.Operands is [var shiftedId] &&
                             nodes.GetValueOrDefault(shiftedId) is HwOperationNode
                             {
-                                Opcode: "ashr32_mask5", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                Opcode: "ashr32_mask5" or "shl32_mask5", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
                                 Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
                                 Operands: [var lhsBitsId, var rhsBitsId]
                             } shifted)
@@ -310,7 +310,12 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             if (shifted.ResultType != new HwBitVectorType(32, HwSignedness.Unsigned) ||
                                 Range(signedValueId, depth + 1) is not { } signedRange) return null;
                             int amount = shiftCount & 31;
-                            return (signedRange.Minimum >> amount, signedRange.Maximum >> amount);
+                            if (shifted.Opcode == "ashr32_mask5")
+                                return (signedRange.Minimum >> amount, signedRange.Maximum >> amount);
+                            long shiftedMinimum = (long)signedRange.Minimum << amount;
+                            long shiftedMaximum = (long)signedRange.Maximum << amount;
+                            return shiftedMinimum >= int.MinValue && shiftedMaximum <= int.MaxValue
+                                ? ((int)shiftedMinimum, (int)shiftedMaximum) : null;
                         }
                         if (operation.Opcode == "and" && operation.Operands is [var firstMask, var secondMask])
                         {
