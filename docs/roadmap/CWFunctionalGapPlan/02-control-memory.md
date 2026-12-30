@@ -271,3 +271,19 @@ The source index analysis carries guaranteed and possible one-bits through bitwi
 ### C240 · FG-04 · M01 · dynamic product bits
 
 The source ProductMask and transaction MultiplyBits propagate Must/May bits through signed Int32 products. The transaction proof accepts up to eight possible multiplier row bits for a dynamic operand. Each possible row contributes to May and only guaranteed rows contribute to Must. Carry propagation remains conservative. A wider dynamic multiplier returns unknown bounds. Constant products retain the existing path. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C240 vectors](../../TEST_TODO.md#c240--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C242 · FG-04 · M01 · unary index bits
+
+Built-in integral complement swaps and inverts Must/May. Unchecked signed Int32 negation uses wrapping two's-complement addition. The transaction interpreter and source index proof retain conservative bit bounds. Checked negation remains subject to existing proof or refusal. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C242 vectors](../../TEST_TODO.md#c242--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C243 · FG-04 · M01 · negative power-of-two remainder
+
+For a proven nonnegative Int32 masked dividend, remainder by a negative power of two has the same low-bit bound as the positive divisor. The quotient is negative and must not use that nonnegative transfer. Final depth checks remain. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C243 vectors](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).
+
+### C244 · FG-04 · M01 · secondary induction trees
+
+Roslyn TrySecondaryInductionExtent and transaction TrySecondary accept up to four distinct sources per transform. Each expanded tree has a 256-call budget and depth below eight. Cycles, unsupported transforms and budget exhaustion retain conservative bounds or refusal. Signed Int32 intermediate and latch checks remain. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C244 vectors](../../TEST_TODO.md#c244--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C245 · FG-04 · M01 · unary secondary transforms
+
+Source dependent transforms and transaction SSA normalize `-x` to `0-x` and `~x` to `-1-x`. Each unary transform consumes an arithmetic stage. Signed Int32 intermediate bounds must remain representable. Existing secondary tree budgets and cycle rejection remain. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C245 vectors](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).

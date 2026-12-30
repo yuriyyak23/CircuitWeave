@@ -225,3 +225,19 @@ The existing composed footprint path resolves both operands of a signed Int32 mu
 The RAM address proof follows ordered SSA through unique-predecessor transfers and copies. A dependent transform can use up to four distinct sources and eight arithmetic stages. Each expanded phi tree shares a budget of 256 calls, and each Peel traversal permits 32 steps. Active paths reject cycles and excessive depth. Multiplication requires a nonzero constant operand. Signed Int32 intermediates and the final latch must remain representable. Unsupported or ambiguous transfers retain baseline ordering.
 
 For `i=0..5`, initialize `x=1, y=0` and update simultaneously from old values with `x'=2*i+1, y'=x+3`. Body values are x=[1,1,3,5,7,9], y=[0,4,4,6,8,10]. With depth 8, `y&7` visits [0,4,4,6,0,2]. Check against a second proved address in both directions. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C241 vectors](../../TEST_TODO.md#c241--fg-0711--m13a12a17--syntheticnotrun).
+
+### C242 · FG-04/07/11 · M01/A12/M13/A17 · unary addresses
+
+The composed RAM footprint handles signed Int32 negation and bitwise complement with wrapping scalar semantics. Source and transaction bounds must independently admit the value, and final addresses must fit the actual depth. For `a=(~(i & 7)) & 7` at depth 8 and `i=0..7`, visits are [7,6,5,4,3,2,1,0]. Compare with `b=i&7` in both directions. Unknown shapes and exhausted budgets retain baseline ordering. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C242 vectors](../../TEST_TODO.md#c242--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C244 · FG-04/07/11 · M01/A12/M13/A17 · aligned secondary induction proof
+
+Source and transaction proofs now share the four-source limit of the C241 RAM phi transform. Each tree is bounded by 256 calls and eight levels. The calendar retains ordered transfers, eight arithmetic stages and the 32-step Peel limit. Unique predecessors, no cycles and signed Int32 representability remain required.
+
+For `i=0..5`, initialize `x=1,y=2,z=3,a=0` and update simultaneously `x'=i+1,y'=i+2,z'=i+3,a'=x+y+z+i`. Body `a` visits [0,6,7,11,15,19]; `a&7` visits [0,6,7,3,7,3] at depth 8. Check both directed distances with a second address. A fifth distinct source and cyclic dependencies retain conservative refusal. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C244 vectors](../../TEST_TODO.md#c244--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C245 · FG-04/07/11 · M01/A12/M13/A17 · unary dependent phi
+
+The RAM phi transform normalizes unary negation and complement into subtraction from 0 or -1. This includes a unary root. Each unary step consumes one of eight stages. Affine predicate progression evaluates the offset minus operand at all five signed points in Int64 and rejects nonrepresentable results. The existing four-source, 256-call and 32-step Peel limits remain. A negation overflowing at MinValue cannot establish a nonwrapping affine proof.
+
+For `i=0..6`, initialize `y=7` and update `y'=7+(~i)`. The body visits are [7,6,5,4,3,2,1], with final latch 0. Check the addresses against a separately proved companion and both directed distances. Unsupported shapes retain baseline ordering. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C245 vectors](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).

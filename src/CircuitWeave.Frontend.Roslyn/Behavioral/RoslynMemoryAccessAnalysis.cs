@@ -243,17 +243,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return true;
     }
 
+    private sealed class SecondaryInductionBudget { internal int Remaining = 256; }
+
     private static bool TrySecondaryInductionExtent(Compilation compilation, BasicBlock[] blocks,
         ILocalReferenceOperation address, CancellationToken token, out (int Lower, int End) bounds,
         out long signedStride, out int firstAddress, out int tailFirstAddress, out int tailSecondAddress, out int tailThirdAddress,
-        out int tailLastAddress, out int exceptionalPrefix, HashSet<ILocalSymbol> chain, int depth)
+        out int tailLastAddress, out int exceptionalPrefix, HashSet<ILocalSymbol> chain, int depth,
+        SecondaryInductionBudget? budget = null)
     {
         bounds = default;
         signedStride = 0;
         firstAddress = tailFirstAddress = tailSecondAddress = tailThirdAddress = tailLastAddress = 0;
         exceptionalPrefix = 0;
         ILocalSymbol secondary = address.Local;
-        if (depth >= 8 || !chain.Add(secondary) || secondary.Type.SpecialType != SpecialType.System_Int32 ||
+        budget ??= new SecondaryInductionBudget();
+        if (--budget.Remaining < 0 || depth >= 8 || !chain.Add(secondary) || secondary.Type.SpecialType != SpecialType.System_Int32 ||
             secondary.RefKind != RefKind.None)
             return false;
 
@@ -373,11 +377,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     int slot = sources.FindIndex(source => SymbolEqualityComparer.Default.Equals(source, reference.Local));
                     if (slot < 0)
                     {
-                        if (sources.Count == 2) return false;
+                        if (sources.Count == 4) return false;
                         slot = sources.Count;
                         sources.Add(reference.Local);
                     }
                     steps.Add(new(BinaryOperatorKind.None, Dependency: slot));
+                    return true;
+                }
+                if (expression is IUnaryOperation { IsChecked: false, IsLifted: false, OperatorMethod: null,
+                    OperatorKind: UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation } unary)
+                {
+                    if (--remaining < 0) return false;
+                    steps.Add(new(BinaryOperatorKind.None, Constant: unary.OperatorKind == UnaryOperatorKind.Minus ? 0 : -1));
+                    if (!Read(unary.Operand)) return false;
+                    steps.Add(new(BinaryOperatorKind.Subtract));
                     return true;
                 }
                 if (--remaining < 0 || expression is not IBinaryOperation
@@ -451,12 +464,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
         long trips = ((long)primaryBounds.End - 1 - primaryBounds.Lower) / primaryStride + 1;
         if (transform is { } mapping)
         {
-            Span<long> firstInputs = stackalloc long[2];
-            Span<long> secondInputs = stackalloc long[2];
-            Span<long> thirdInputs = stackalloc long[2];
-            Span<long> penultimateInputs = stackalloc long[2];
-            Span<long> lastInputs = stackalloc long[2];
-            Span<long> slopes = stackalloc long[2];
+            Span<long> firstInputs = stackalloc long[4];
+            Span<long> secondInputs = stackalloc long[4];
+            Span<long> thirdInputs = stackalloc long[4];
+            Span<long> penultimateInputs = stackalloc long[4];
+            Span<long> lastInputs = stackalloc long[4];
+            Span<long> slopes = stackalloc long[4];
             int sourceExceptionalPrefix = 0;
             for (int slot = 0; slot < mapping.Sources.Count; slot++)
             {
@@ -477,7 +490,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         token, out _, out sourceStride, out int sourceFirstAddress,
                         out int sourceSecondAddress, out int sourceThirdAddress, out _,
                         out int sourceLastAddress, out sourcePrefix,
-                        new HashSet<ILocalSymbol>(chain, SymbolEqualityComparer.Default), depth + 1) || sourcePrefix > 2)
+                        new HashSet<ILocalSymbol>(chain, SymbolEqualityComparer.Default), depth + 1, budget) || sourcePrefix > 2)
                         return false;
                     sourceFirst = sourceFirstAddress;
                     sourceSecond = sourceSecondAddress;

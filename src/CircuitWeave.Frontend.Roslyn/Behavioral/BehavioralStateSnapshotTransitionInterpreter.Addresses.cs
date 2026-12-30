@@ -387,6 +387,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
             if (latches.Any(latch => !phases.TryGetValue(latch, out var phase) ||
                 phase.TrueTarget != loop.Header || phase.FalseTarget is not null)) return false;
+            int remainingSecondary = 256;
             foreach (BehavioralBlockArgument candidate in arguments.Values.Where(arg => arg.BlockId == loop.Header))
             {
                 token.ThrowIfCancellationRequested();
@@ -415,7 +416,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 affineSecondSeed = null;
                 affineThirdSeed = null;
                 affineTailFirst = null;
-                if (depth >= 8 || active.Contains(candidate.Id)) return false;
+                if (--remainingSecondary < 0 || depth >= 8 || active.Contains(candidate.Id)) return false;
                 if (cache.TryGetValue((candidate.Id, depth), out var cached))
                 {
                     (initialValue, delta, affineSecondSeed, affineThirdSeed, affineTailFirst) = cached;
@@ -520,7 +521,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             int slot = sources.FindIndex(entry => entry.Id == source.Id);
                             if (slot < 0)
                             {
-                                if (sources.Count == 2) return false;
+                                if (sources.Count == 4) return false;
                                 slot = sources.Count;
                                 sources.Add(source);
                             }
@@ -533,6 +534,15 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         BehavioralInstruction instruction = definition.Instruction;
                         if ((instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus) &&
                             instruction.Operands is [var copied]) return Read(copied, order);
+                        if (instruction.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement &&
+                            instruction.Operands is [var operand])
+                        {
+                            if (--remainingStages < 0) return false;
+                            steps.Add(new(Constant: instruction.Opcode == BehavioralOpcode.Negate ? 0 : -1));
+                            if (!Read(operand, order)) return false;
+                            steps.Add(new(BehavioralOpcode.Subtract));
+                            return true;
+                        }
                         if (--remainingStages < 0 || instruction.Opcode is not
                             (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
                             instruction.Operands is not [var a, var b]) return false;
@@ -551,12 +561,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 bool AcceptTransform(List<BehavioralBlockArgument> sources, List<RecurrenceStep> steps)
                 {
                     int trips = loop.MaximumIterations;
-                    Span<long> firstInputs = stackalloc long[2];
-                    Span<long> secondInputs = stackalloc long[2];
-                    Span<long> thirdInputs = stackalloc long[2];
-                    Span<long> penultimateInputs = stackalloc long[2];
-                    Span<long> lastInputs = stackalloc long[2];
-                    Span<long> slopes = stackalloc long[2];
+                    Span<long> firstInputs = stackalloc long[4];
+                    Span<long> secondInputs = stackalloc long[4];
+                    Span<long> thirdInputs = stackalloc long[4];
+                    Span<long> penultimateInputs = stackalloc long[4];
+                    Span<long> lastInputs = stackalloc long[4];
+                    Span<long> slopes = stackalloc long[4];
                     bool hasExceptionalSource = false;
                     bool hasTwoExceptionalSource = false;
                     for (int slot = 0; slot < sources.Count; slot++)

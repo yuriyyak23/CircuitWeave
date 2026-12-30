@@ -208,9 +208,16 @@ internal sealed partial class RamInductionAddress
                 if (definition.Order >= before || definition.TypeIdentity != "s32" ||
                     definition.ScalarOperands.IsDefault) return false;
                 var operands = definition.ScalarOperands;
-                if (definition.Opcode is "Copy" or "UnaryPlus" && operands.Length == 1)
+                if (definition.Opcode is "Copy" or "UnaryPlus" or "Negate" or "OnesComplement" && operands.Length == 1)
                 {
                     if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out start, out second, out third, out tail, out end)) return false;
+                    if (definition.Opcode is "Negate" or "OnesComplement")
+                    {
+                        // Keep Int64 until the shared nonwrapping envelope check.
+                        long offset = definition.Opcode == "Negate" ? 0 : -1;
+                        (start, second, third, tail, end) =
+                            (offset - start, offset - second, offset - third, offset - tail, offset - end);
+                    }
                 }
                 else
                 {
@@ -273,15 +280,12 @@ internal sealed partial class RamInductionAddress
         if (!Peel(ref origin, ref root, ref limit)) return false;
         if (!definitions.TryGetValue((origin, root), out var operation))
             return root != phi && TryDependent([root], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
-        if (operation.ScalarOperands is not [var left, var right] ||
-            operation.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
-
         long stride;
-        if ((operation.Opcode is "Add" or "Subtract") && IsSelf(left) &&
-            TryReadConstant(origin, right, operation.Order, out long rightConstant))
+        if ((operation.Opcode is "Add" or "Subtract") && operation.ScalarOperands is [var left, var amount] &&
+            IsSelf(left) && TryReadConstant(origin, amount, operation.Order, out long rightConstant))
             stride = operation.Opcode == "Add" ? rightConstant : -rightConstant;
-        else if (operation.Opcode == "Add" && IsSelf(right) &&
-                 TryReadConstant(origin, left, operation.Order, out long leftConstant))
+        else if (operation.Opcode == "Add" && operation.ScalarOperands is [var offset, var right] &&
+                 IsSelf(right) && TryReadConstant(origin, offset, operation.Order, out long leftConstant))
             stride = leftConstant;
         else if (TryResolveDependentTransform(root, out var sources, out var stages))
             return TryDependent(sources, stages, out first, out second, out third, out tail, out step);
@@ -379,6 +383,14 @@ internal sealed partial class RamInductionAddress
                         dependencies.Add(resolved);
                     }
                     ordered.Add(new(Dependency: slot));
+                    return true;
+                }
+                if (node.Opcode is "Negate" or "OnesComplement" && node.ScalarOperands is [var operand])
+                {
+                    if (--remainingStages < 0) return false;
+                    ordered.Add(new(Constant: node.Opcode == "Negate" ? 0 : -1));
+                    if (!Read(at, operand, node.Order)) return false;
+                    ordered.Add(new("Subtract"));
                     return true;
                 }
                 if (--remainingStages < 0 || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||

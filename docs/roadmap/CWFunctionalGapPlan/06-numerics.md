@@ -24,3 +24,7 @@
 ### C237 · FG-10/02 · T11 · signed constant powers of two
 
 Signed Int32/Int64 division and remainder by positive constant powers of two use sign bias to preserve truncation toward zero. Initialized by-value local updates and owned helper paths retain identity conversions. Checked and unchecked contexts agree for these divisors. General division and MinValue/-1 remain outside this extension. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C237 vectors](../../TEST_TODO.md#c237--fg-020410--t11m01--syntheticnotrun).
+
+### C243 · FG-10/02/04 · T11/M01 · negative powers of two
+
+Signed Int32/Int64 division and remainder by a negative constant `-2^k` for `k>=1` use the positive-magnitude bias proof. The quotient changes sign and the remainder retains the dividend sign. The minimum signed divisor is included. Zero and -1 require existing separate handling. BIR, transaction and bounded HWIR paths share the admission rule. Nonnegative masked Int32 indices receive the low-bit bound for remainder only. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C243 vectors](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).

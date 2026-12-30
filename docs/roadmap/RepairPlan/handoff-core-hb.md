@@ -2284,3 +2284,25 @@ Source review and `git diff --check` (exit 0, tracked changes) cover the local t
 Редактор Codex Core. Core HEAD `554982b57a80610b81a678cdd92e13d28d5b587f` с локальными изменениями документации. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns `RamInductionAddress.cs` and its dependent phi proof. Unique-predecessor transfers and ordered copies are checked by Peel with 32 steps. The transform supports four sources and eight stages, with 256 calls per expanded phi tree. Cycles, unsupported arithmetic and signed overflow retain conservative ordering. No external schema, writer or target pin changes. FG-06 replay remains blocked on approved target and certificate pins.
 
 Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C241 QA](../../TEST_TODO.md#c241--fg-0711--m13a12a17--syntheticnotrun).
+
+## C242 · FG-04/07/11 · M01/A12/M13/A17
+
+Редактор Codex Core. Core HEAD `548001531b3daa05a8d3af6598be100de55e64a1` с локальными изменениями. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns Roslyn index bit bounds, transaction address interpretation and RAM footprint. Complement exchanges inverted May/Must; unchecked Int32 negation wraps. Final depth and proof budgets remain enforced. No external schema or target pin changes. FG-06 replay remains blocked on approved pins.
+
+## C243 · FG-10/02/04 · T11/M01
+
+Редактор Codex Core. Core HEAD `548001531b3daa05a8d3af6598be100de55e64a1` с локальными изменениями. `SourceReviewed`, QA `Synthetic/NotRun`. Signed Int32/Int64 negative constant powers of two, including MinValue, use magnitude bias and quotient sign reversal. BIR, transaction and bounded HWIR paths require built-in matching types; compound updates require identity conversions. Masked nonnegative index transfer applies to remainder only. Zero, -1 and general division retain existing rules. No external schema or writer activation changes.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C242 QA](../../TEST_TODO.md#c242--fg-040711--m01a12m13a17--syntheticnotrun) and [C243 QA](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).
+
+## C244 · FG-04/07/11 · M01/A12/M13/A17
+
+Редактор Codex Core. Core HEAD `548001531b3daa05a8d3af6598be100de55e64a1` с локальными C242–C244. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns RoslynMemoryAccessAnalysis and transaction address interpretation. Both secondary induction proofs now permit four sources and 256 calls per tree, matching the C241 calendar profile. Depth below eight, cycle rejection, signed bounds and existing calendar limits remain. No schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. `git diff --check a798963 -- src/CircuitWeave.Orchestration/RamInductionAddress.cs src/CircuitWeave.Frontend.Roslyn/Behavioral` returned exit 0. Build, restore, tests, runtime and qualification remain `NotRun`. [C244 QA](../../TEST_TODO.md#c244--fg-040711--m01a12m13a17--syntheticnotrun).
+
+## C245 · FG-04/07/11 · M01/A12/M13/A17
+
+Редактор Codex Core. Core HEAD `548001531b3daa05a8d3af6598be100de55e64a1` с локальными C242–C245. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns Roslyn dependent transforms, transaction address interpretation and RAM phi progression. Unary negation and complement normalize to subtraction from 0 and -1, consuming one stage. Affine predicates check all five signed points without wrapping. Four sources, eight stages, 256 calls and 32-step Peel remain bounded. MinValue negation overflow retains conservative refusal. No external schema or writer activation changes. FG-06 replay requires approved target and certificate pins.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C245 QA](../../TEST_TODO.md#c245--fg-040711--m01a12m13a17--syntheticnotrun).

@@ -2663,3 +2663,34 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - For `i=0..5`, initialize `x=1, y=0`, update simultaneously `x'=2*i+1, y'=x+3`. Expect x=[1,1,3,5,7,9], y=[0,4,4,6,8,10], and `y&7`=[0,4,4,6,0,2] at depth 8. Compare a second proved address for same-phase overlap and both directed distances.
 - Check sibling dependencies, copied transfers, descending induction, short horizons, repeated sources and unique predecessor identity. Reject cycles, more than four sources or eight stages, exhausted 256-call or 32-step budgets and overflowing intermediates.
 - Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C242 · FG-04/07/11 · M01/A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `548001531b3daa05a8d3af6598be100de55e64a1`. SourceReviewed. Request independent source, transaction SSA and calendar checks.
+
+- At depth 8, `i=0..7`, `a=(~(i&7))&7` visits [7,6,5,4,3,2,1,0]. Compare against `b=i&7` in both directions.
+- Check unchecked negation of MinValue, complement Must/May ordering, nested operations and final depth. Checked overflow and unsupported shapes retain refusal.
+
+### C243 · FG-10/02/04 · T11/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `548001531b3daa05a8d3af6598be100de55e64a1`. SourceReviewed. Request independent BIR/HWIR and transaction checks.
+
+- Verify `-7 / -4 == 1` and `-7 % -4 == -3`, positive and zero dividends, Int32/Int64 minimum divisors, checked/unchecked and by-value local updates in owned helpers.
+- Verify `(i & 31) % -4` has bound 3. A negative quotient must not use the nonnegative index proof. Check zero, -1, MinValue/-1 and unsupported operators separately.
+- `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C244 · FG-04/07/11 · M01/A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `548001531b3daa05a8d3af6598be100de55e64a1` plus local C242–C244. SourceReviewed. Request independent source, transaction and calendar checks.
+
+- For `i=0..5`, initialize `x=1,y=2,z=3,a=0`. Update simultaneously `x'=i+1,y'=i+2,z'=i+3,a'=x+y+z+i`. Expect a=[0,6,7,11,15,19] and a&7=[0,6,7,3,7,3] at depth 8.
+- Check three and four distinct sources, repeated sources, fifth-source refusal, cyclic dependencies, unique transfers and 256-call budget. Check same-phase overlap and both directed distances independently.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` and the scoped diff against a798963 returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C245 · FG-04/07/11 · M01/A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `548001531b3daa05a8d3af6598be100de55e64a1` plus local C242–C245. SourceReviewed. Request independent source, transaction and calendar checks.
+
+- For `i=0..6`, `y=7`, `y'=7+(~i)`, expect body [7,6,5,4,3,2,1] and final latch 0. Compare with a separately proved address in both directions.
+- Check unary root, nested complement and negation, signed predicate boundaries, MinValue negation overflow and stage exhaustion. Preserve the four-source, 256-call and 32-step Peel limits.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.

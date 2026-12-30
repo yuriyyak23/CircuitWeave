@@ -35,3 +35,7 @@ Cpu.Step хранит объектное состояние, вызывает м
 The scalar Roslyn, owned helper and transaction paths (FG-02) and bounded hardware paths (FG-10) lower signed Int32/Int64 division and remainder by a positive constant power of two greater than one. The sign mask supplies a bias of divisor minus one for negative dividends, preserving truncation toward zero. Remainder is reconstructed from the quotient. Initialized by-value local compound updates use the same lowering. A nonnegative Int32 mask permits the simpler shift or low-bit remainder.
 
 For `-7 / 4` the quotient is -1 and the remainder is -3. Minimum signed values divided by 4 remain representable. Checked and unchecked contexts agree for these positive divisors. Zero, negative divisors, nonconstant divisors and user-defined operators retain existing admission rules. General division and MinValue/-1 require separate proof. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C237 vectors](../../TEST_TODO.md#c237--fg-020410--t11m01--syntheticnotrun).
+
+### C243 · FG-02/10 · T11 · negative constant powers
+
+Owned helpers and initialized by-value local updates accept signed negative powers of two with magnitude at least two. The quotient uses truncation toward zero and sign reversal. Remainder follows the dividend sign. Identity conversions are required for compound updates. General division and MinValue/-1 retain existing rules. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C243 vectors](../../TEST_TODO.md#c243--fg-100204--t11m01--syntheticnotrun).
