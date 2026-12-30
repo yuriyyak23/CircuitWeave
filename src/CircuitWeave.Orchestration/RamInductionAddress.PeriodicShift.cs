@@ -51,7 +51,7 @@ internal sealed partial class RamInductionAddress
             uint observed = requiredBits;
             RamPhaseOperation? terminal = null;
             PhiSource? phi = null;
-            bool logical = false, join = false, sawCast = false;
+            bool logical = false, join = false;
             bool sampleGuard = predicate && nesting == 0;
             for (int remaining = 32; !sampleGuard && remaining > 0; remaining--)
             {
@@ -59,13 +59,22 @@ internal sealed partial class RamInductionAddress
                 if (--remainingNodes < 0) return false;
                 if (!definitions.TryGetValue((phase, value), out var definition))
                 {
-                    if (phase == header && (suffix.Count != 0 || sawCast)) break;
+                    if (phase == header) break;
                     if (joins.TryGetValue((phase, value), out phi)) break;
                     if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                     continue;
                 }
                 if (definition.Order >= before || definition.TypeIdentity is not ("s32" or "u32") || definition.ScalarOperands.IsDefault)
                     return false;
+                if (TryNarrowWord(phase, definition, observed, out var low))
+                {
+                    suffix.Add((low.Operation, low.Width, false));
+                    observed = low.Demand;
+                    phase = low.Phase;
+                    before = low.Order;
+                    value = low.Input;
+                    continue;
+                }
                 if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
                 {
                     if (WordType(phase, copied, definition.Order) != definition.TypeIdentity) return false;
@@ -101,7 +110,6 @@ internal sealed partial class RamInductionAddress
                 {
                     string? originalType = WordType(phase, original, definition.Order);
                     if (originalType is not ("s32" or "u32") || originalType == definition.TypeIdentity) return false;
-                    sawCast = true;
                     value = original;
                     before = definition.Order;
                     continue;
@@ -134,7 +142,7 @@ internal sealed partial class RamInductionAddress
             int exactPeriod;
             if (sampleGuard)
             {
-                if (!TryGetPeriodicCondition(use, Resolve, ref remainingNodes, out var guardAt, out exactPeriod))
+                if (!TryGetPeriodicCondition(use, ResolvePredicateInput, ref remainingNodes, out var guardAt, out exactPeriod))
                     return false;
                 valueAt = trip => guardAt(trip) ? 1 : 0;
             }
@@ -147,7 +155,7 @@ internal sealed partial class RamInductionAddress
             {
                 // A masked suffix can end directly at the induction argument.
                 var induction = use with { Phase = phase, Order = before, IndexValue = value };
-                if (phase != header || suffix.Count == 0 && !sawCast ||
+                if (phase != header ||
                     !Resolve(induction, observed, out var inductionAt, out exactPeriod)) return false;
                 valueAt = inductionAt;
             }
@@ -157,10 +165,10 @@ internal sealed partial class RamInductionAddress
                 var testUse = use with { Phase = phase, Order = terminal.Order, IndexValue = condition };
                 var trueUse = testUse with { IndexValue = whenTrue };
                 var falseUse = testUse with { IndexValue = whenFalse };
-                if (!TryGetPeriodicCondition(testUse, Resolve, ref remainingNodes, out var testAt, out int testPeriod) ||
+                if (!TryGetPeriodicCondition(testUse, ResolvePredicateInput, ref remainingNodes, out var testAt, out int testPeriod) ||
                     !Resolve(trueUse, observed, out var trueAt, out int truePeriod) ||
                     !Resolve(falseUse, observed, out var falseAt, out int falsePeriod)) return false;
-                exactPeriod = Math.Max(testPeriod, Math.Max(truePeriod, falsePeriod));
+                exactPeriod = CombinePeriods(testPeriod, CombinePeriods(truePeriod, falsePeriod));
                 valueAt = trip => testAt(trip) ? trueAt(trip) : falseAt(trip);
             }
             else if (terminal.ScalarOperands is not [var first, var second])
@@ -171,7 +179,7 @@ internal sealed partial class RamInductionAddress
                 var rightUse = leftUse with { IndexValue = second };
                 if (!Resolve(leftUse, observed, out var leftAt, out int leftPeriod) ||
                     !Resolve(rightUse, observed, out var rightAt, out int rightPeriod)) return false;
-                exactPeriod = Math.Max(leftPeriod, rightPeriod);
+                exactPeriod = CombinePeriods(leftPeriod, rightPeriod);
                 valueAt = trip => ApplyAddressOperation(terminal.Opcode, leftAt(trip), rightAt(trip));
             }
             else
@@ -196,6 +204,8 @@ internal sealed partial class RamInductionAddress
                 }
                 table[trip] = trip < PrefixLength ? cell : cell & unchecked((int)requiredBits);
             }
+            if (samples == PrefixLength + period)
+                period = ObservablePeriod(table, period, uint.MaxValue);
             values = table;
             return true;
 
@@ -207,11 +217,11 @@ internal sealed partial class RamInductionAddress
                     return Resolve(input, observed, out at, out phiPeriod);
                 at = null;
                 phiPeriod = 0;
-                if (!TryGetPeriodicCondition(input, Resolve, ref remainingNodes, out var testAt, out int testPeriod) ||
+                if (!TryGetPeriodicCondition(input, ResolvePredicateInput, ref remainingNodes, out var testAt, out int testPeriod) ||
                     !ResolvePhi(split.Yes, out var yes, out int yesPeriod) ||
                     !ResolvePhi(split.No, out var no, out int noPeriod)) return false;
                 at = trip => testAt(trip) ? yes(trip) : no(trip);
-                phiPeriod = Math.Max(testPeriod, Math.Max(yesPeriod, noPeriod));
+                phiPeriod = CombinePeriods(testPeriod, CombinePeriods(yesPeriod, noPeriod));
                 return true;
             }
 
@@ -252,13 +262,23 @@ internal sealed partial class RamInductionAddress
                         demanded |= 1u << 31;
                 }
                 if (!Resolve(inputAccess, demanded, out var inputAt, out int inputPeriod)) return false;
-                shiftPeriod = Math.Max(inputPeriod, countPeriod);
+                shiftPeriod = CombinePeriods(inputPeriod, countPeriod);
                 at = trip =>
                 {
                     int operand = inputAt(trip), amount = countAt(trip) & 31;
                     return leftShift ? operand << amount : logical ? operand >>> amount : operand >> amount;
                 };
                 return true;
+            }
+
+            bool ResolvePredicateInput(RamBankAccess operandAccess, uint operandBits,
+                [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Func<int, int>? at, out int operandPeriod)
+            {
+                if (operandAccess.Phase == header && operandBits == 1 &&
+                    TryBooleanSeed(operandAccess.IndexValue, out _))
+                    return TryPeriodicRecurrence(operandAccess, operandBits,
+                        ref remainingNodes, ref remainingSamples, out at, out operandPeriod);
+                return Resolve(operandAccess, operandBits, out at, out operandPeriod);
             }
 
             bool Resolve(RamBankAccess operandAccess, uint operandBits,
@@ -283,10 +303,14 @@ internal sealed partial class RamInductionAddress
                 if (wordType != "s32" || !TryResolveProgression(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order, 256,
                     out long first, out long second, out long third, out long tail, out long last))
                 {
+                    if (operandAccess.Phase == header &&
+                        !definitions.ContainsKey((header, operandAccess.IndexValue)))
+                        return TryPeriodicRecurrence(operandAccess, operandBits,
+                            ref remainingNodes, ref remainingSamples, out at, out operandPeriod);
                     if (!TrySample(operandAccess, operandBits, nesting + 1, out var nested, out operandPeriod))
                         return false;
-                    int tailMask = operandPeriod - 1;
-                    at = trip => trip < nested.Length ? nested[trip] : nested[PrefixLength + ((trip - PrefixLength) & tailMask)];
+                    int nestedPeriod = operandPeriod;
+                    at = trip => trip < nested.Length ? nested[trip] : nested[SampleIndex(trip, nestedPeriod)];
                     return true;
                 }
                 long step = trips > 4 ? (last - tail) / (trips - 4L) : 0;

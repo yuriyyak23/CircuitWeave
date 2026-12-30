@@ -49,7 +49,7 @@ internal sealed partial class RamInductionAddress
             !TryGetFootprintTree(right, 64, ref budget.Operands, out var y)) return false;
         condition = new(t => compare(x.CellAt(t), y.CellAt(t)),
             (t, end) => x.BlockEnd(t, y.BlockEnd(t, end)),
-            Math.Max(x.MaximumWindowPeriod, y.MaximumWindowPeriod));
+            CombinePeriods(x.MaximumWindowPeriod, y.MaximumWindowPeriod));
         return true;
     }
 
@@ -60,8 +60,7 @@ internal sealed partial class RamInductionAddress
         // depth. Only its Boolean result has to fit in the two-entry domain.
         if (!TryGetPeriodicExpression(use, 2, out var visits, out int period, predicate: true) ||
             visits is null || period < 1) return false;
-        condition = new(trip => visits[trip < visits.Length ? trip :
-            PrefixLength + ((trip - PrefixLength) & (period - 1))] != 0,
+        condition = new(trip => visits[trip < visits.Length ? trip : SampleIndex(trip, period)] != 0,
             static (_, end) => end, period);
         return true;
     }
@@ -119,7 +118,7 @@ internal sealed partial class RamInductionAddress
                         "BitwiseOr" => a.At(t) | b.At(t),
                         _ => a.At(t) ^ b.At(t)
                     }),
-                    (t, end) => a.WindowEnd(t, b.WindowEnd(t, end)), Math.Max(a.Period, b.Period));
+                    (t, end) => a.WindowEnd(t, b.WindowEnd(t, end)), CombinePeriods(a.Period, b.Period));
                 return true;
             }
             if (definition.Opcode is not ("Equal" or "NotEqual" or "LessThan" or "LessThanOrEqual" or "GreaterThan" or "GreaterThanOrEqual") ||
@@ -130,7 +129,10 @@ internal sealed partial class RamInductionAddress
             // Unsigned words cannot use the signed progression and window
             // shortcuts below. Resolve their periodic values as word bits.
             if (leftType == "u32" || rightType == "u32")
-                return leftType == "u32" && rightType == "u32" && TrySampledCondition(use, out condition);
+                return leftType == "u32" && rightType == "u32" &&
+                    (TryUnsignedWindows(leftInput, rightInput, definition.Opcode, negate, out condition) ||
+                     TryCompositeComparison(use, leftInput, rightInput,
+                         (x, y) => CompareUnsigned(definition.Opcode, x, y) ^ negate, budget, out condition));
             if (leftType != "s32" || rightType != "s32")
             {
                 int probe = 32;
@@ -141,7 +143,7 @@ internal sealed partial class RamInductionAddress
                 bool invertEquality = negate ^ (definition.Opcode == "NotEqual");
                 condition = new(t => invertEquality ^ (firstPredicate.At(t) == secondPredicate.At(t)),
                     (t, end) => firstPredicate.WindowEnd(t, secondPredicate.WindowEnd(t, end)),
-                    Math.Max(firstPredicate.Period, secondPredicate.Period));
+                    CombinePeriods(firstPredicate.Period, secondPredicate.Period));
                 return true;
             }
             if (!TryResolveProgression(phase, left, definition.Order, 256,
@@ -159,7 +161,7 @@ internal sealed partial class RamInductionAddress
                 {
                     condition = new(t => Compare(x.CellAt(t), y.CellAt(t)),
                         (t, end) => x.BlockEnd(t, y.BlockEnd(t, end)),
-                        Math.Max(1, Math.Max(x.Period, y.Period)));
+                        CombinePeriods(x.Period, y.Period));
                     return true;
                 }
                 // A signed periodic operand may exceed the bank depth, and
@@ -168,29 +170,13 @@ internal sealed partial class RamInductionAddress
                     !boundedRight && TryMixedComparison(other, input, false, Compare, out condition))
                     return true;
                 if (!boundedLeft && !boundedRight)
-                {
-                    // Keep surrounding affine windows when both operands are
-                    // periodic. Prefer the recursive Boolean path for equality.
-                    int probe = 32;
-                    if (definition.Opcode is not ("Equal" or "NotEqual") ||
-                        !IsPeriodicBoolean(input, ref probe))
-                        return TryCompositeComparison(use, input, other, Compare, budget, out condition);
-                    // Equality also accepts Boolean operands. Both sides must
-                    // independently resolve as bool in this same SSA budget.
-                    if (!TryGetAffineCondition(input, budget, out var firstPredicate) ||
-                        !TryGetAffineCondition(other, budget, out var secondPredicate)) return false;
-                    bool invertEquality = negate ^ (definition.Opcode == "NotEqual");
-                    condition = new(t => invertEquality ^ (firstPredicate.At(t) == secondPredicate.At(t)),
-                        (t, end) => firstPredicate.WindowEnd(t, secondPredicate.WindowEnd(t, end)),
-                        Math.Max(firstPredicate.Period, secondPredicate.Period));
-                    return true;
-                }
+                    return TryCompositeComparison(use, input, other, Compare, budget, out condition);
                 var narrow = boundedLeft ? x : y;
                 var wide = boundedLeft ? other : input;
                 var bounded = boundedLeft ? input : other;
                 // Unsegmented nonliteral leaves are certified in [0,63].
                 // Literal leaves are allowed to exceed that range in arithmetic.
-                if (TryReadConstant(bounded.Phase, bounded.IndexValue, bounded.Order, out long literal) &&
+                if (TryReadWordConstant(bounded.Phase, bounded.IndexValue, bounded.Order, out int literal) &&
                     (literal < 0 || literal >= 64)) return TryCompositeComparison(use, input, other, Compare, budget, out condition);
                 if (!TryResolveProgression(wide.Phase, wide.IndexValue, wide.Order, 256,
                     out long f, out long s, out long thirdValue, out long tail, out long last))
@@ -215,7 +201,7 @@ internal sealed partial class RamInductionAddress
                     return (int)Math.Min(end, t + 1L + (gap - 1) / Math.Abs(step));
                 }
                 condition = new(t => boundedLeft ? Compare(narrow.CellAt(t), At(t)) : Compare(At(t), narrow.CellAt(t)),
-                    WindowEnd, Math.Max(1, narrow.Period));
+                    WindowEnd, CombinePeriods(1, narrow.Period));
                 return true;
             }
 
@@ -280,6 +266,74 @@ internal sealed partial class RamInductionAddress
         return false;
     }
 
+    // Reinterpreting a signed progression as UInt32 introduces a jump at
+    // zero. Within each sign window its order is affine again. The two
+    // signs and the sign of their signed difference determine all six
+    // comparisons, including an isolated equality at an integer crossing.
+    private bool TryUnsignedWindows(RamBankAccess left, RamBankAccess right, string opcode, bool invert,
+        out AffineCondition condition)
+    {
+        condition = default;
+        int trips = loop.MaximumIterations;
+        bool leftAffine = TryOperand(left, out var a);
+        bool rightAffine = TryOperand(right, out var b);
+        if (!leftAffine && !rightAffine) return false;
+        if (leftAffine && rightAffine)
+        {
+            var windows = new ComparisonWindows(trips);
+            windows.Cut(a.Tail, a.Step);
+            windows.Cut(b.Tail, b.Step);
+            windows.Cut(a.Tail - b.Tail, a.Step - b.Step);
+            condition = windows.Bind(t => CompareUnsigned(opcode, a.At(t), b.At(t)) ^ invert, 1);
+            return true;
+        }
+        var moving = leftAffine ? a : b;
+        if (!TryGetPeriodicSamples(leftAffine ? right : left, false, out var samples, out int period)) return false;
+        condition = MixedWindows(samples, period, moving.At, moving.Tail, moving.Step, !leftAffine,
+            (x, y) => CompareUnsigned(opcode, x, y) ^ invert);
+        return true;
+
+        bool TryOperand(RamBankAccess use, out (Func<int, long> At, long Tail, long Step) result)
+        {
+            result = default;
+            int phase = use.Phase, limit = use.Order;
+            string value = use.IndexValue;
+            if (TryReadWordConstant(phase, value, limit, out int literal))
+            {
+                result = (_ => literal, literal, 0);
+                return true;
+            }
+            for (int remaining = 32; remaining > 0; remaining--)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!definitions.TryGetValue((phase, value), out var node))
+                {
+                    if (!TryFollowTransfer(ref phase, ref value, ref limit)) return false;
+                    continue;
+                }
+                if (node.Order >= limit || node.TypeIdentity != "u32" || node.ScalarOperands.IsDefault ||
+                    node.ScalarOperands is not [var input]) return false;
+                if (node.Opcode is "Copy" or "UnaryPlus")
+                {
+                    value = input;
+                    limit = node.Order;
+                    continue;
+                }
+                if (node.Opcode != "Convert" || node.ScalarConversion != "Reinterpret" ||
+                    WordType(phase, input, node.Order) != "s32" ||
+                    !TryResolveProgression(phase, input, node.Order, 256, out long first, out long second,
+                        out long third, out long tail, out long last)) return false;
+                long span = trips - PrefixLength - 1L;
+                if (span > 0 && (last - tail) % span != 0) return false;
+                long step = span > 0 ? (last - tail) / span : 0;
+                result = (t => t switch { 0 => first, 1 => second, 2 => third,
+                    _ => tail + (t - (long)PrefixLength) * step }, tail, step);
+                return true;
+            }
+            return false;
+        }
+    }
+
     private bool TryMixedComparison(RamBankAccess periodic, RamBankAccess affine, bool periodicLeft,
         Func<long, long, bool> compare, out AffineCondition condition)
     {
@@ -291,30 +345,61 @@ internal sealed partial class RamInductionAddress
         long intervals = loop.MaximumIterations - (long)PrefixLength - 1;
         if (intervals > 0 && (last - tail) % intervals != 0) return false;
         long step = intervals > 0 ? (last - tail) / intervals : 0;
-        long minimum = cells.Min(), maximum = cells.Max();
         long Value(int t) => t switch
         {
             0 => first, 1 => second, 2 => third, _ => tail + (t - (long)PrefixLength) * step
         };
-        bool At(int t)
-        {
-            long sample = cells[t < cells.Length ? t : PrefixLength + ((t - PrefixLength) & (period - 1))];
-            return periodicLeft ? compare(sample, Value(t)) : compare(Value(t), sample);
-        }
-        int WindowEnd(int t, int end)
-        {
-            // Outside the envelope every residue compares identically.
-            // Inside it a changing threshold can distinguish adjacent trips.
-            if (t < PrefixLength) return Math.Min(t + 1, end);
-            if (step == 0) return end;
-            long position = Value(t);
-            if (position >= minimum && position <= maximum) return Math.Min(t + 1, end);
-            if (position < minimum && step < 0 || position > maximum && step > 0) return end;
-            long gap = position < minimum ? minimum - position : position - maximum;
-            return (int)Math.Min(end, t + 1L + (gap - 1) / Math.Abs(step));
-        }
-        condition = new(At, WindowEnd, period);
+        condition = MixedWindows(cells, period, Value, tail, step, periodicLeft, compare);
         return true;
+    }
+
+    private AffineCondition MixedWindows(int[] samples, int period, Func<int, long> moving,
+        long tail, long step, bool periodicLeft, Func<long, long, bool> compare)
+    {
+        // Within each window every residue compares identically on each
+        // repetition. The sign cut also covers reinterpretation as UInt32.
+        var windows = new ComparisonWindows(loop.MaximumIterations);
+        windows.Cut(tail, step);
+        for (int i = PrefixLength; i < samples.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            windows.Cut(tail - samples[i], step);
+        }
+        return windows.Bind(t =>
+        {
+            int sample = samples[t < samples.Length ? t : SampleIndex(t, period)];
+            long value = moving(t);
+            return periodicLeft ? compare(sample, value) : compare(value, sample);
+        }, period);
+    }
+
+    private sealed class ComparisonWindows(int trips)
+    {
+        private readonly HashSet<int> boundaries = [];
+
+        internal void Cut(long initial, long step)
+        {
+            if (step == 0) return;
+            // Keep both neighbours of the real root. Truncation toward
+            // zero may add an extra split before a negative crossing.
+            long crossing = PrefixLength + (-initial / step);
+            if (crossing > PrefixLength && crossing < trips) boundaries.Add((int)crossing);
+            if (crossing >= PrefixLength && crossing + 1 < trips) boundaries.Add((int)(crossing + 1));
+        }
+
+        internal AffineCondition Bind(Func<int, bool> evaluate, int period)
+        {
+            int[] stops = boundaries.Append(trips).Order().ToArray();
+            return new(evaluate, End, period);
+
+            int End(int t, int horizon)
+            {
+                if (t < PrefixLength) return Math.Min(t + 1, horizon);
+                int next = Array.BinarySearch(stops, t);
+                next = next < 0 ? ~next : next + 1;
+                return next < stops.Length ? Math.Min(stops[next], horizon) : horizon;
+            }
+        }
     }
 
     private bool TryPhiCondition(PhiSource source, RamBankAccess use, bool negate,
@@ -346,7 +431,7 @@ internal sealed partial class RamInductionAddress
         AffineCondition onFalse, bool negate) => new(
             t => negate ^ (predicate.At(t) ? onTrue.At(t) : onFalse.At(t)),
             (t, end) => predicate.WindowEnd(t, onTrue.WindowEnd(t, onFalse.WindowEnd(t, end))),
-            Math.Max(predicate.Period, Math.Max(onTrue.Period, onFalse.Period)));
+            CombinePeriods(predicate.Period, CombinePeriods(onTrue.Period, onFalse.Period)));
 
     private bool IsPeriodicBoolean(RamBankAccess use, ref int remainingNodes)
     {
@@ -357,6 +442,7 @@ internal sealed partial class RamInductionAddress
             token.ThrowIfCancellationRequested();
             if (definitions.TryGetValue((phase, value), out var definition))
                 return definition.Order < before && definition.TypeIdentity == "bool";
+            if (phase == header) return TryBooleanSeed(value, out _);
             // This only selects the equality resolver. It validates both arms below.
             if (joins.TryGetValue((phase, value), out var source))
             {
@@ -388,7 +474,7 @@ internal sealed partial class RamInductionAddress
             !TryPeriodicPhiCondition(split.Yes, use, false, resolve, ref remainingNodes, out var yes, out int yesPeriod, depth + 1) ||
             !TryPeriodicPhiCondition(split.No, use, false, resolve, ref remainingNodes, out var no, out int noPeriod, depth + 1)) return false;
         conditionAt = trip => negate ^ (test(trip) ? yes(trip) : no(trip));
-        period = Math.Max(testPeriod, Math.Max(yesPeriod, noPeriod));
+        period = CombinePeriods(testPeriod, CombinePeriods(yesPeriod, noPeriod));
         return true;
     }
 
@@ -407,6 +493,14 @@ internal sealed partial class RamInductionAddress
             if (--remainingNodes < 0) return false;
             if (!definitions.TryGetValue((phase, value), out var definition))
             {
+                if (phase == header && TryBooleanSeed(value, out _))
+                {
+                    var argument = use with { Phase = phase, Order = before, IndexValue = value };
+                    if (!resolve(argument, 1, out var flag, out period)) return false;
+                    bool inverted = negate;
+                    conditionAt = trip => inverted ^ (flag(trip) != 0);
+                    return true;
+                }
                 if (joins.TryGetValue((phase, value), out var source))
                     return TryPeriodicPhiCondition(source, use, negate, resolve, ref remainingNodes, out conditionAt, out period, depth + 1);
                 if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
@@ -438,7 +532,7 @@ internal sealed partial class RamInductionAddress
                     return false;
                 bool selectInvert = negate;
                 conditionAt = trip => selectInvert ^ (testAt(trip) ? yesAt(trip) : noAt(trip));
-                period = Math.Max(testPeriod, Math.Max(yesPeriod, noPeriod));
+                period = CombinePeriods(testPeriod, CombinePeriods(yesPeriod, noPeriod));
                 return true;
             }
             if (definition.Opcode is "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" &&
@@ -456,7 +550,7 @@ internal sealed partial class RamInductionAddress
                     "BitwiseOr" => firstAt(trip) | secondAt(trip),
                     _ => firstAt(trip) ^ secondAt(trip)
                 });
-                period = Math.Max(firstPeriod, secondPeriod);
+                period = CombinePeriods(firstPeriod, secondPeriod);
                 return true;
             }
             if (definition.Opcode is not ("Equal" or "NotEqual" or "LessThan" or "LessThanOrEqual" or
@@ -470,7 +564,7 @@ internal sealed partial class RamInductionAddress
                     !TryGetPeriodicCondition(rightUse, resolve, ref remainingNodes, out var boolRight, out int boolRightPeriod, depth + 1)) return false;
                 bool invertEquality = negate ^ (definition.Opcode == "NotEqual");
                 conditionAt = trip => invertEquality ^ (boolLeft(trip) == boolRight(trip));
-                period = Math.Max(boolLeftPeriod, boolRightPeriod);
+                period = CombinePeriods(boolLeftPeriod, boolRightPeriod);
                 return true;
             }
             string? leftType = WordType(phase, left, definition.Order), rightType = WordType(phase, right, definition.Order);
@@ -482,7 +576,7 @@ internal sealed partial class RamInductionAddress
             conditionAt = trip => (leftType == "u32"
                 ? CompareUnsigned(opcode, leftAt(trip), rightAt(trip))
                 : CompareSigned(opcode, leftAt(trip), rightAt(trip))) ^ invert;
-            period = Math.Max(leftPeriod, rightPeriod);
+            period = CombinePeriods(leftPeriod, rightPeriod);
             return true;
         }
         return false;

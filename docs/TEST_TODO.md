@@ -3272,3 +3272,95 @@ C276/C277 source review at Core HEAD `357c26c4b09a63a1360a57a5e8f618927a842015` 
 ### C374 · FG-04 · M04 · Synthetic/NotRun
 
 Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C374. Проверить `(p ? 0 : 7) & (!p ? 0 : 7)` с ожидаемой границей 0, а также OR/XOR, двойную инверсию и разные selectors. Проверить ref escape, side effects, несовпадающие типы, исчерпание бюджета 2048 и единственный независимый проход с бюджетом 2048. При недоказанной границе сохранить отказ. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C375 · FG-04/07/11 · C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить UInt32 periodic shifts, signed/unsigned reinterpret pairs, composed suffixes, wrong word widths и exhausted traversal/progression limits. Проверить final bank bound. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C376 · FG-04/07/11 · C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить сравнения u32 около 0x7fffffff/0x80000000 и wrap, equality polarity, mixed s32/u32 отказ и bounded sample behavior. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C377 · FG-04/07/11 · C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить constants включая 0xffffffff, reinterpret chain, Copy/UnaryPlus, composed operations, wrong-type edges, operation budget и final bank bound. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C378 · FG-04/07/11 · C11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить crossings для обоих operands и их difference, slopes обоих знаков, equality на соседних visits, constants и loop prefix. Проверить unknown progression/final-depth fallback. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C379 · FG-04/07/11 · C11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить оба направления affine/periodic, periodic period 1024 и превышение, crossings с каждым tail sample, zero split, first three visits, same-phase и carried windows. Проверить fallback для неизвестных профилей и отсутствие claim runtime/qualification. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C380 · FG-04/07/11 · C11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C381. Проверить s8/u8/s16/u16, matching and mismatched extension, observed low bits, high-bit sign demand, ordered phase transfer, type disagreement and 16-link limit. Проверить fallback and final bank bounds. A17 writeback/runtime/qualification remain unconfirmed. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C381 · FG-04/07/11 · C11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, C378–C381 локальные. Проверить signed и unsigned mixed comparison в обоих направлениях, split по zero и каждому periodic tail sample, directed distance, carried и same-phase окна. При unknown periodic profile проверить bounded fallback или отказ. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+Для C379/C381 взять один банк глубины 8 и 12 итераций от i = 0 до 11. Для A = unchecked((uint)(i - 4)) <= (uint)(i & 3) ? ((i & 3) | 4) : (i & 3) и Q = (i + 1) & 3 ожидаемые адреса A равны [0,1,2,3,4,5,6,7,0,1,2,3]. На одной итерации совпадений с Q нет. Минимальное положительное расстояние A → Q равно 3, Q → A равно 1. Повторить с перестановкой операндов и обратным сравнением, затем с независимым вторым банком. Для signed-сравнения без обоих приведений первая четвёрка A должна измениться на [4,5,6,7]. Ожидания выведены вручную. Synthetic/NotRun.
+
+
+### C382 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C386. Для обмена (x, y) = (y, x) при начальных (0, 1) проверить чередование и минимальное расстояние 1 между записью x и чтением y. Для периода 3 сравнить горизонты 1027 и 1028, во втором случае исключить экстраполяцию. Check coupled periodic recurrence closure with up to eight header arguments, shared old-state updates, 128 expression nodes, depth below 32, caller sample budget, period limit, and complete short finite horizon. Проверить final bank bound и conservative fallback. SourceReviewed, CandidateOnly для A12/A17, NotRun для runtime/qualification. Build, restore и tests — NotRun.
+
+
+### C383 · FG-04 · M01/M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C386. Check paired conditional shifts for same and inverted selectors, 32/64-bit widths, masked count residues, overflow refusal, shared budget 2048 and one independent fallback budget 2048. Для таблицы длины 8 проверить (flag ? 7 : 1) << (flag ? 0 : 2). Ожидаются 7 и 4. Для разных селекторов при отсутствии независимой границы ожидается BehavioralExpressionRefusalException. SourceReviewed, NotRun для runtime/qualification. Build, restore и tests — NotRun.
+
+
+### C384 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C386. Check same-snapshot Select and PhiSplit predicates, pure typed branches, full 32-bit cycle comparison, narrow truncation/extension, and conservative fallback. Проверить final bank bound и conservative fallback. SourceReviewed, CandidateOnly для A12/A17, NotRun для runtime/qualification. Build, restore и tests — NotRun.
+
+
+### C385 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C386. Check Boolean header phi with direct seed 0/1, toggling and coupled word state. Verify same-snapshot control use and reject invalid seed or bool-as-address. Проверить final bank bound и conservative fallback. SourceReviewed, CandidateOnly для A12/A17, NotRun для runtime/qualification. Build, restore и tests — NotRun.
+
+
+### C386 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 в HEAD, локальные изменения C378–C386. Check literal and closed preheader word expression seeds, evaluation once before latch, type/order constraints, 128-node budget, missing definition refusal, and direct-only Boolean seed. Проверить final bank bound и conservative fallback. SourceReviewed, CandidateOnly для A12/A17, NotRun для runtime/qualification. Build, restore и tests — NotRun.
+
+
+### C387 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Для периодов 3, 5, 6 и 1024 проверить первые три посещения и переход через конец хвоста. При периоде 1025 сравнить горизонты 1027 и 1028. Для второго без другого доказательства сохранить порядок. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C388 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Сопоставить последовательности 3 и 4 в `Select`, сравнении и сдвиге с 12 посещениями хвоста. Для 6 и 9 ожидать 18. При НОК свыше 1024 исключить повтор по маркеру 1025. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C389 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. В одном банке сопоставить активные и подавленные обращения к одной ячейке. Проверить перенос последней записи через границу окна и отличить совпадение в той же итерации от положительных RAW, WAR и WAW. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C390 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. При p = 257 и q = 263 проверить длины 67591 и 67592. Для p = 240 и q = 336 проверить НОД 48 и НОК 1680, разные классы остатков и минимальное строго положительное расстояние на длинах 1680, 1727 и 1728. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C391 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Для p = 257 и q = 263 сопоставить длины окон 783, 784, 65537 и 67590 с прямым перечислением. Проверить первую пару сразу за границей, отсутствие совпадений, неактивную последнюю запись и перенос через следующее окно. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C392 · FG-04/07/11 · C11/M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Для состояния периода 6 и адреса периода 3 проверить сокращение до 3. Изменить только последний наблюдаемый бит шестого посещения и исключить преждевременное сокращение. Первые три посещения не должны влиять на делитель. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.

@@ -2942,3 +2942,111 @@ Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, ru
 Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C374. OwnedConstantLookup correlates paired AND, OR and XOR conditional operands for the same stable Boolean selector, including inversion. Pure arms and exact types are required. The shared proof budget is 2048. On exhaustion, one independent-operand pass gets a separate budget of 2048. Unproved bounds retain refusal. SourceReviewed, Synthetic/NotRun.
 
 Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C375 · FG-04/07/11 · C11/M13
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 are in HEAD, C378–C381 are local. Periodic address proofs retain UInt32 identity across supported shifts and composed operations. The path checks operand types, bounded SSA traversal, progression/sample limits and final bank depth. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C376 · FG-04/07/11 · C11/M13
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 are in HEAD, C378–C381 are local. Periodic comparisons distinguish s32 and u32 and use signed or unsigned comparison semantics. Mixed word types retain refusal. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C377 · FG-04/07/11 · C11/M13
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 are in HEAD, C378–C381 are local. WordType and TryReadWordConstant preserve exact 32-bit signed/unsigned identity through composed operations and reinterpretation. Footprint derivation validates the resulting tree and final depth. TryReadWordConstant is capped at 32 steps, WordType at 64 steps, and TryResolveProgression at 256 SSA resolution nodes. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C378 · FG-04/07/11 · C11/M13/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 are in HEAD, C378–C381 are local. TryUnsignedWindows handles affine progressions reinterpreted as UInt32 by splitting at each operand zero crossing and the signed-difference crossing. TryOperand traversal is bounded to 32 steps. TryReadWordConstant has a separate 32-step bound, WordType has a 64-step bound, and TryResolveProgression is capped at 256 SSA resolution nodes. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C379 · FG-04/07/11 · C11/M13/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 are in HEAD, C378–C381 are local. TryUnsignedWindows supports affine-versus-periodic comparisons in either operand order and affine-versus-affine comparisons. It splits at zero and at crossings against periodic tail samples, preserves the first three visits, and uses periods up to MaximumRingPeriod (1024). Unknown profiles fall back to bounded composite comparison or conservative refusal. Same-phase and carried scheduling remain candidate evidence only. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. A17 writeback остаётся full-BIR candidate only, подтверждённого runtime/qualification нет. Межпроектный контракт не изменён.
+
+
+### C380 · FG-04/07/11 · C11/M13/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, локальные изменения C378–C381 в RamInductionAddress. C375–C377 входят в HEAD. TryNarrowWord traces ordered Copy/phase transfers to a typed 8/16-bit Truncate followed by matching SignExtend or ZeroExtend to 32 bits. It preserves low-bit demand and adds the narrow sign bit when observed high bits can depend on it. Traversal is bounded to 16 links and rejects order/type disagreement. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. A17 writeback остаётся full-BIR candidate only. Межпроектный контракт не изменён.
+
+
+### C381 · FG-04/07/11 · C11/M13/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C381 локальны. ComparisonWindows and MixedWindows serve signed and unsigned mixed comparisons. The proof splits where the affine operand crosses zero or a periodic tail sample, then evaluates each residue within the resulting windows. Both operand orders are supported. Directed distance calculation keeps its existing semantics. Unknown comparisons retain bounded composite fallback or conservative refusal. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun.
+
+C375–C381 проверил по исходникам редактор Codex Core. В HardwareCompiler.Writeback при fullBirSchedule вызовы RamWritebackSchedule.Create и Verify используют один BIR. RefinePhaseMemoryOrder сверяет пересечения в фазе, AddCarriedBankOrders передаёт минимальные положительные расстояния по каждому банку. RAW связывает capture с чтением, WAR связывает чтение с capture, WAW связывает commit с capture. Базовые ограничения портов и фиксации сохраняются. Сверены git diff --check HEAD и git diff --check d393585 -- src/CircuitWeave.Orchestration, код возврата 0. Конфигурация сборки не выбиралась. Статус SourceReviewed, календарь CandidateOnly. Сценарий с расстояниями 3 и 1 передан в TEST_TODO под C381.
+
+
+### C382 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C386 локальны. Check coupled periodic recurrence closure with up to eight header arguments, shared old-state updates, 128 expression nodes, depth below 32, caller sample budget, period limit, and complete short finite horizon. SourceReviewed, Synthetic/NotRun, CandidateOnly для A12/A17.
+
+
+### C383 · FG-04 · M01/M04
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C386 локальны. Check paired conditional shifts for same and inverted selectors, 32/64-bit widths, masked count residues, overflow refusal, shared budget 2048 and one independent fallback budget 2048. SourceReviewed, Synthetic/NotRun.
+
+
+### C384 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C386 локальны. Check same-snapshot Select and PhiSplit predicates, pure typed branches, full 32-bit cycle comparison, narrow truncation/extension, and conservative fallback. SourceReviewed, Synthetic/NotRun, CandidateOnly для A12/A17.
+
+
+### C385 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C386 локальны. Check Boolean header phi with direct seed 0/1, toggling and coupled word state. Verify same-snapshot control use and reject invalid seed or bool-as-address. SourceReviewed, Synthetic/NotRun, CandidateOnly для A12/A17.
+
+
+### C386 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d, C375–C377 входят в HEAD, C378–C386 локальны. Check literal and closed preheader word expression seeds, evaluation once before latch, type/order constraints, 128-node budget, missing definition refusal, and direct-only Boolean seed. SourceReviewed, Synthetic/NotRun, CandidateOnly для A12/A17.
+
+Штатные пути Core в C382–C386
+
+- Roslyn C383. `BehavioralScalarExpressionLowerer.LowerConstantLookup` вызывает `OwnedConstantLookup.TryBind`. Индекс сохраняет однократное вычисление. Если диапазон не доказан, остаётся `BehavioralExpressionRefusalException`.
+- Orchestration C382 и C384–C386. `RamWritebackSchedule` получает исходные операции и передачи фаз BIR. `RamInductionAddress.TryGetPeriodicSamples` использует `TryPeriodicRecurrence` для адресов и предикатов. `RefinePhaseMemoryOrder` и `AddCarriedBankOrders` используют проверенные посещения банка глубиной 1–64. После трёх посещений допускается повтор всех значимых битов состояния с периодом 2^k ≤ 1024 либо полный конечный горизонт до 1027 посещений. Неизвестный адрес сохраняет исходные ограничения.
+- FG-06 остаётся за Core Scheduling и владельцем target. Нужны согласованные pins BIR, target, constraints и architecture для replay сертификата. Нового обмена с HB или Studio нет.
+
+`git diff --check HEAD` завершился успешно. Новый файл проверен отдельно командой `git diff --no-index --check -- /dev/null src/CircuitWeave.Orchestration/RamInductionAddress.PeriodicRecurrence.cs`. Для untracked файла штатный exit 1 без сообщений является ожидаемым. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C387 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Цикл из нескольких связанных `phi` может иметь любой период от 1 до 1024. Первые три посещения обрабатываются отдельно. Длинный хвост требует совпадения всех значимых битов состояния с началом хвоста. До 1027 посещений достаточно полной последовательности. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C388 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. `SampleIndex` использует остаток от деления после префикса. `CombinePeriods` вычисляет НОК для ветвей `Select`, сдвига, сравнения и Boolean-выражений. Значение 1025 отмечает превышение лимита таблицы и не используется как период повторения. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C389 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. `Footprint` проверяет границы итоговой ячейки и учитывает активность обращения. `TryVisitDistance` пересекает окна адресов и предикатов. Для одного обращения сверх лимита допустим полный просмотр окна до 1024 посещений. Без доказательства сохраняется консервативный порядок. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C390 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. Для периодов p и q с НОК больше 1024 `WindowDistance` группирует активные ячейки по остаткам от деления на НОД. При длине окна больше p + 2q для совпадения достаточно полного общего цикла. Для положительного расстояния требуется ещё НОД посещений, иначе используется анализ неполного окна. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C391 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. При большом НОК и неполном общем цикле `PartialWindowDistance` объединяет только достижимые повороты последовательности потребителя. Каждый сгруппированный блок из p посещений оставляет q посещений на поиск следующего потребителя. Прямой просмотр первых q и последних p + q посещений сохраняет зависимости между окнами. Окно длиной до p + 2q просматривается целиком. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C392 · FG-04/07/11 · C11/M13/A12/A17
+
+Редактор Codex Core. HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d и локальные C378–C392. `ObservablePeriod` сокращает период до наименьшего делителя, для которого совпадают наблюдаемые биты на всём доказанном цикле. После преобразований проверяются все слова готовой таблицы. Совпадения нескольких первых адресов недостаточно. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+Путь Core C387–C392 проходит от `RamInductionAddress.TryGetPeriodicSamples` через `Footprint` и `TryVisitDistance` к `RamWritebackSchedule.RefinePhaseMemoryOrder` и `AddCarriedBankOrders`. Проверены `git rev-parse HEAD`, `git status --short`, `git diff --stat HEAD` и `git diff --check HEAD` (код 0). Для нового файла `git diff --no-index --check -- /dev/null src/CircuitWeave.Orchestration/RamInductionAddress.PeriodicRecurrence.cs` вернул 1 без сообщений о пробелах. Сборка, restore, тесты, runtime и qualification — NotRun. Обмен, pins и схемы не менялись.

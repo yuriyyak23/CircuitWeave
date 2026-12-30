@@ -627,3 +627,93 @@ TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Onl
 ### C374 · FG-04 · M04 · paired bitwise conditionals
 
 OwnedConstantLookup correlates paired AND, OR and XOR conditional operands for the same stable Boolean selector, including inversion. Pure arms and exact types are required. The shared proof budget is 2048. On exhaustion, one independent-operand pass gets a separate budget of 2048. Unproved bounds retain refusal. SourceReviewed, Synthetic/NotRun.
+
+
+### C375 · FG-04/07/11 · C11/M13
+
+Periodic address proofs retain UInt32 identity across supported shifts and composed operations. The path checks operand types, bounded SSA traversal, progression/sample limits and final bank depth. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C376 · FG-04/07/11 · C11/M13
+
+Periodic comparisons distinguish s32 and u32 and use signed or unsigned comparison semantics. Mixed word types retain refusal. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C377 · FG-04/07/11 · C11/M13
+
+WordType and TryReadWordConstant preserve exact 32-bit signed/unsigned identity through composed operations and reinterpretation. Footprint derivation validates the resulting tree and final depth. TryReadWordConstant is capped at 32 steps, WordType at 64 steps, and TryResolveProgression at 256 SSA resolution nodes. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C378 · FG-04/07/11 · C11/M13/A17
+
+TryUnsignedWindows handles affine progressions reinterpreted as UInt32 by splitting at each operand zero crossing and the signed-difference crossing. TryOperand traversal is bounded to 32 steps. TryReadWordConstant has a separate 32-step bound, WordType has a 64-step bound, and TryResolveProgression is capped at 256 SSA resolution nodes. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C379 · FG-04/07/11 · C11/M13/A17
+
+TryUnsignedWindows supports affine-versus-periodic comparisons in either operand order and affine-versus-affine comparisons. It splits at zero and at crossings against periodic tail samples, preserves the first three visits, and uses periods up to MaximumRingPeriod (1024). Unknown profiles fall back to bounded composite comparison or conservative refusal. Same-phase and carried scheduling remain candidate evidence only. SourceReviewed, Synthetic/NotRun.
+
+
+### C380 · FG-04/07/11 · C11/M13/A17
+
+TryNarrowWord traces ordered Copy/phase transfers to a typed 8/16-bit Truncate followed by matching SignExtend or ZeroExtend to 32 bits. It preserves low-bit demand and adds the narrow sign bit when observed high bits can depend on it. Traversal is bounded to 16 links and rejects order/type disagreement. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C381 · FG-04/07/11 · C11/M13/A17
+
+ComparisonWindows and MixedWindows serve signed and unsigned mixed comparisons. The proof splits where the affine operand crosses zero or a periodic tail sample, then evaluates each residue within the resulting windows. Both operand orders are supported. Directed distance calculation keeps its existing semantics. Unknown comparisons retain bounded composite fallback or conservative refusal. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C382 · FG-04/07/11 · C11/M13/A12/A17
+
+Periodic recurrence analysis closes over at most eight coupled header arguments and uses same-old-state latch updates. After three prefix visits it accepts a power-of-two period up to 1024 only if all relevant state bits repeat. A complete finite trace of at most 1027 visits also suffices. Compilation is bounded to 128 recurrence expression nodes, depth below 32, and caller sample budget. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C383 · FG-04 · M01/M04
+
+OwnedConstantLookup correlates paired shift expressions under the same stable Boolean selector, aligns inverted branches, and proves both branch ranges with TryShiftRange. Widths are 32/64 bits with at most 32/64 count residues per range. Left-shift wrap and out-of-type-range results are rejected. Overall proof budget 2048, with one independent fallback pass of 2048 after correlated exhaustion. SourceReviewed, Synthetic/NotRun.
+
+
+### C384 · FG-04/07/11 · C11/M13/A12/A17
+
+Periodic recurrence compilation follows Select and PhiSplit only when predicates and branches resolve from the same recurrence snapshot. It requires pure typed branches and checks the full 32-bit recurrence state for cycle detection when predicates participate. Narrow truncation and matching extension remain supported. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C385 · FG-04/07/11 · C11/M13/A12/A17
+
+Boolean header phi requires a direct Boolean constant seed 0 or 1. Its latch update resolves through a same-snapshot predicate. Boolean state can drive guards, Select, equality and updates but cannot be an address word. Predicate recurrences compare full 32-bit word state with Boolean state. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C386 · FG-04/07/11 · C11/M13/A12/A17
+
+Signed or unsigned word recurrence seeds may be literals or closed preheader expressions compiled with the same type, order and 128-node budget. The seed is evaluated once before latch iteration. Missing preheader definitions or invalid types refuse. Boolean seeds remain direct constants. Full-BIR candidate only. SourceReviewed, Synthetic/NotRun.
+
+
+### C387 · FG-04/07/11 · C11/M13/A12/A17
+
+Цикл из нескольких связанных `phi` может иметь любой период от 1 до 1024. Первые три посещения обрабатываются отдельно. Длинный хвост требует совпадения всех значимых битов состояния с началом хвоста. До 1027 посещений достаточно полной последовательности. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C388 · FG-04/07/11 · C11/M13/A12/A17
+
+`SampleIndex` использует остаток от деления после префикса. `CombinePeriods` вычисляет НОК для ветвей `Select`, сдвига, сравнения и Boolean-выражений. Значение 1025 отмечает превышение лимита таблицы и не используется как период повторения. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C389 · FG-04/07/11 · C11/M13/A12/A17
+
+`Footprint` проверяет границы итоговой ячейки и учитывает активность обращения. `TryVisitDistance` пересекает окна адресов и предикатов. Для одного обращения сверх лимита допустим полный просмотр окна до 1024 посещений. Без доказательства сохраняется консервативный порядок. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C390 · FG-04/07/11 · C11/M13/A12/A17
+
+Для периодов p и q с НОК больше 1024 `WindowDistance` группирует активные ячейки по остаткам от деления на НОД. При длине окна больше p + 2q для совпадения достаточно полного общего цикла. Для положительного расстояния требуется ещё НОД посещений, иначе используется анализ неполного окна. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C391 · FG-04/07/11 · C11/M13/A12/A17
+
+При большом НОК и неполном общем цикле `PartialWindowDistance` объединяет только достижимые повороты последовательности потребителя. Каждый сгруппированный блок из p посещений оставляет q посещений на поиск следующего потребителя. Прямой просмотр первых q и последних p + q посещений сохраняет зависимости между окнами. Окно длиной до p + 2q просматривается целиком. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
+
+
+### C392 · FG-04/07/11 · C11/M13/A12/A17
+
+`ObservablePeriod` сокращает период до наименьшего делителя, для которого совпадают наблюдаемые биты на всём доказанном цикле. После преобразований проверяются все слова готовой таблицы. Совпадения нескольких первых адресов недостаточно. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.

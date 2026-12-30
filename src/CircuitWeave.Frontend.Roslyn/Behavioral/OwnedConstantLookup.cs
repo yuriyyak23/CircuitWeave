@@ -225,14 +225,18 @@ internal static class OwnedConstantLookup
         }
         if (correlate && operation is IBinaryOperation { OperatorMethod: null, IsLifted: false,
                 OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
-                    BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } correlated &&
+                    BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or
+                    BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift } correlated &&
+            (correlated.OperatorKind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift) || BehavioralScalarExpressionLowerer.SupportsShiftExpression(correlated)) &&
             TryConditional(correlated.LeftOperand, out var leftChoice) &&
             TryConditional(correlated.RightOperand, out var rightChoice) &&
             TrySelector(leftChoice.Condition, out ISymbol? leftSelector, out bool invertLeft) &&
             TrySelector(rightChoice.Condition, out ISymbol? rightSelector, out bool invertRight) &&
             SymbolEqualityComparer.Default.Equals(leftSelector, rightSelector) &&
-            SymbolEqualityComparer.Default.Equals(leftChoice.Type, correlated.Type) &&
-            SymbolEqualityComparer.Default.Equals(rightChoice.Type, correlated.Type) &&
+            SymbolEqualityComparer.Default.Equals(leftChoice.Type, correlated.LeftOperand.Type) &&
+            SymbolEqualityComparer.Default.Equals(rightChoice.Type, correlated.RightOperand.Type) &&
+            SymbolEqualityComparer.Default.Equals(correlated.LeftOperand.Type, correlated.Type) &&
             StableSelector(leftChoice.Condition, leftSelector!, ref budget, token) &&
             PureIndexValue(leftChoice.WhenTrue!, ref budget, token) && PureIndexValue(leftChoice.WhenFalse!, ref budget, token) &&
             PureIndexValue(rightChoice.WhenTrue!, ref budget, token) && PureIndexValue(rightChoice.WhenFalse!, ref budget, token) &&
@@ -244,7 +248,13 @@ internal static class OwnedConstantLookup
             if (invertLeft != invertRight) (rt, rf) = (rf, rt);
             (BigInteger Min, BigInteger Max) yes, no;
             bool proved;
-            if (correlated.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr)
+            if (correlated.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift)
+            {
+                proved = TryShiftRange(correlated.OperatorKind, lt, rt, type, ref budget, token, out yes);
+                proved &= TryShiftRange(correlated.OperatorKind, lf, rf, type, ref budget, token, out no);
+            }
+            else if (correlated.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr)
             {
                 proved = TryBitwiseRange(correlated.OperatorKind, lt, rt, type.Width, ref budget, token, out yes);
                 proved &= TryBitwiseRange(correlated.OperatorKind, lf, rf, type.Width, ref budget, token, out no);
@@ -338,47 +348,8 @@ internal static class OwnedConstantLookup
             TryIndexRange(dynamicShift.LeftOperand, tables, ref budget, token, out var shiftValue, depth + 1, correlate) &&
             TryIndexRange(dynamicShift.RightOperand, tables, ref budget, token, out var countRange, depth + 1, correlate))
         {
-            // C# masks the count even for negative values. A contiguous count
-            // interval covers at most Width distinct residues.
-            int width = type.Width;
-            int first = (int)(countRange.Min & (width - 1));
-            int residues = (int)BigInteger.Min(width, countRange.Max - countRange.Min + 1);
-            BigInteger modulus = BigInteger.One << width;
-            BigInteger minimum = limit, maximum = typeMin;
-            for (int i = 0; i < residues; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                if (--budget < 0) return false;
-                int count = (first + i) & (width - 1);
-                BigInteger low, high;
-                if (dynamicShift.OperatorKind == BinaryOperatorKind.LeftShift)
-                {
-                    // Reject wrap and sign changes in the interval proof.
-                    if (shiftValue.Min < 0 || shiftValue.Max > (limit - 1) >> count) return false;
-                    low = shiftValue.Min << count;
-                    high = shiftValue.Max << count;
-                }
-                else if (dynamicShift.OperatorKind == BinaryOperatorKind.RightShift || count == 0)
-                {
-                    low = shiftValue.Min >> count;
-                    high = shiftValue.Max >> count;
-                }
-                else if (shiftValue.Min < 0 && shiftValue.Max >= 0)
-                {
-                    low = 0;
-                    high = (modulus - 1) >> count;
-                }
-                else
-                {
-                    low = (shiftValue.Min < 0 ? shiftValue.Min + modulus : shiftValue.Min) >> count;
-                    high = (shiftValue.Max < 0 ? shiftValue.Max + modulus : shiftValue.Max) >> count;
-                }
-                if (low < typeMin || high >= limit) return false;
-                minimum = BigInteger.Min(minimum, low);
-                maximum = BigInteger.Max(maximum, high);
-            }
-            range = (minimum, maximum);
-            return residues > 0;
+            return TryShiftRange(dynamicShift.OperatorKind, shiftValue, countRange, type,
+                ref budget, token, out range);
         }
         if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or
                 BinaryOperatorKind.RightShift or
@@ -431,6 +402,60 @@ internal static class OwnedConstantLookup
                 _ => false
             };
         }
+    }
+
+    private static bool TryShiftRange(BinaryOperatorKind kind,
+        (BigInteger Min, BigInteger Max) value, (BigInteger Min, BigInteger Max) countRange,
+        BehavioralScalarType type, ref int budget, CancellationToken token,
+        out (BigInteger Min, BigInteger Max) range)
+    {
+        range = default;
+        if (kind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift) || type.Width is not (32 or 64) ||
+            value.Min > value.Max || countRange.Min > countRange.Max) return false;
+        // C# masks the count even for negative values. A contiguous count
+        // interval covers at most Width distinct residues.
+        int width = type.Width;
+        BigInteger limit = BigInteger.One << (width - (type.IsSigned ? 1 : 0));
+        BigInteger typeMin = type.IsSigned ? -limit : BigInteger.Zero;
+        int first = (int)(countRange.Min & (width - 1));
+        int residues = (int)BigInteger.Min(width, countRange.Max - countRange.Min + 1);
+        BigInteger modulus = BigInteger.One << width;
+        BigInteger minimum = limit, maximum = typeMin;
+        for (int i = 0; i < residues; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (--budget < 0) return false;
+            int count = (first + i) & (width - 1);
+            BigInteger low, high;
+            if (kind == BinaryOperatorKind.LeftShift)
+            {
+                // Reject wrap and sign changes in the interval proof.
+                if (value.Min < 0 || value.Max > (limit - 1) >> count) return false;
+                low = value.Min << count;
+                high = value.Max << count;
+            }
+            else if (kind == BinaryOperatorKind.RightShift || count == 0)
+            {
+                low = value.Min >> count;
+                high = value.Max >> count;
+            }
+            else if (value.Min < 0 && value.Max >= 0)
+            {
+                low = 0;
+                high = (modulus - 1) >> count;
+            }
+            else
+            {
+                low = (value.Min < 0 ? value.Min + modulus : value.Min) >> count;
+                high = (value.Max < 0 ? value.Max + modulus : value.Max) >> count;
+            }
+            if (low < typeMin || high >= limit) return false;
+            minimum = BigInteger.Min(minimum, low);
+            maximum = BigInteger.Max(maximum, high);
+        }
+        range = (minimum, maximum);
+        return residues > 0;
     }
 
     private static bool TryConditional(IOperation operation, out IConditionalOperation choice)

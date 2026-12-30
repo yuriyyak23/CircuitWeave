@@ -19,7 +19,7 @@
 
 ## Текущая граница доказательств
 
-Срез исходников Core d3935856841d82533adf6beaddd9219705b54df3 плюс локальные SourceReviewed изменения C351–C374. Поддержка зависит от профиля и входного маршрута. Для каждой операции сверяй ограничения в матрице и фазе.
+В Core HEAD 976de9a305a5470f63477c85eb29d8393b5fbe7d входят C375–C377. Локальные изменения C378–C392 находятся в рабочем дереве. Поддержка зависит от профиля и входного маршрута. Для каждой операции сверяй ограничения в матрице и фазе.
 
 - [Скалярный lowering](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) и [анализ индексов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs) дают точки расширения общей семантики. Проверяй согласованность прямого пути, вызовов и индексов памяти.
 - [Идентичность](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/CoreObjectIdentity.cs) и [проекция эффектов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateTransitionEventProjector.cs) задают границы работы с состоянием. Сохраняй различие между ссылкой, местом хранения и копией значения.
