@@ -3197,3 +3197,39 @@ C433 в `ResolveSelector` восстанавливает логический п
 ## C493–C495 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
 
 Редактор Codex Core. HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальные изменения в `RamInductionAddress.cs`. C493 перечисляет редкие активные обращения в окне и хранит упорядоченные offsets по ячейкам. C494 находит строго соседние обращения на положительном расстоянии, включая расстояния свыше 64. C495 сохраняет последнее активное обращение производителя к каждой ячейке на границах окон и использует отдельный бюджет 4 × 65536. При незавершённом перечислении остаётся прежний консервативный путь. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`; исходники просмотрены.
+
+## C496 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C496 ограничивает быстрый residue-путь `WindowDistance` случаем `p == q`. При разных периодах остаточная позиция не равна реальной дистанции итераций, поэтому сохраняется консервативный replay-путь. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C497 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C497 обрабатывает один изменяющийся лист за один полный период вместо бездоказательного отказа. Каждая ячейка и активность проверяются перед публикацией маски, а второй адрес проверяется на совпадение. При пустом результате или выходе за глубину сохраняется консервативный отказ. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C498 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C498 для неравных периодов с общим циклом до 65536 выполняет точный скан одного цикла и периодического хвоста перед консервативным residue-путём. Проверяются границы ячеек, ActiveAt, sameIteration и carried latest. При отсутствии полного цикла или выходе за глубину сохраняется консервативный отказ. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C499 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C499 передаёт carried latest в ExactWindowDistance, переводит входные timestamps в относительные координаты окна и возвращает обновлённые последние активные записи. Для sameIteration latest не изменяется. Граница окна и выход за диапазон ячейки дают консервативный отказ. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C500 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C500 объединяет период адреса и guard перед построением WindowEvents. При AddressPeriodAt == 0 используется полный конечный диапазон окна, без ложного периодического расширения. События остаются ограничены span и проверкой глубины ячейки. При превышении бюджета сохраняется консервативный отказ. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C501 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C501 перед публикацией маски одного изменяющегося листа проверяет и списывает полный период из общего бюджета. При нехватке бюджета, выходе за depth или пустом результате сохраняется консервативный отказ. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C502 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`; локальная правка в `RamInductionAddress.cs`. C502 отключает оптимизированный skip для carried-проходов, сохраняя latest при посещении всех итераций. Skip остаётся для sameIteration, где latest не требуется. При отказе сохраняется консервативный полный проход. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C503 · FG-04 M01 / FG-11 M13 / FG-06 M11 · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `f08741cd8e75d6bef3610373d339ab9fb5b42ee0`; локальная правка в `RamInductionAddress.cs`. C503 добавляет `TryReplaySkippedEvents` для carried-режима. Перед переходом через skipAt/resumeAt полностью строится таблица событий пропущенного окна, строгая последовательность consumer-after-producer сохраняется, latest переносится по каждой ячейке, nearest обновляется минимумом. При неполной таблице или исчерпании бюджета сохраняется полный консервативный проход. SameIteration использует прежний быстрый skip. Входы Synthetic, full-BIR CandidateOnly, target pins FG-06 отсутствуют. Межпроектный контракт не менялся. Сборка, restore, тесты, runtime и qualification — NotRun. Исходник просмотрен; выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`.
+
+## C505 · FG-05 / FG-06 · Scheduling → HWIR · SourceReviewed
+
+Редактор Codex Core. Базовый HEAD `f08741cd8e75d6bef3610373d339ab9fb5b42ee0`; локальная проверка `AdmittedStepHwirMaterializer.cs`. Материализатор после проверки четырёх effects, трёх reads, NextMemory длиной 65 536, SHA-256 и target pins всегда возвращает typed refusal. Валидированный admitted Step schedule не имеет HWIR consumer. Это сохраняет отказ за границей профиля и не создаёт неподтверждённый экспорт. Входы Synthetic, full-BIR CandidateOnly. Сборка, restore, тесты, runtime и qualification — NotRun. Межпроектный контракт не менялся. Выполнены `git rev-parse HEAD`, `git status --short`, `git diff --check HEAD`; исходник просмотрен.

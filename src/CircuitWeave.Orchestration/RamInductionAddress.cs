@@ -679,10 +679,11 @@ internal sealed partial class RamInductionAddress
             {
                 if (parent is not int from || definitions.ContainsKey((phase, id)) ||
                     !joinInputs.TryGetValue((phase, from, id), out var edge) ||
+                    edge.ProducerOrder is not int producerOrder ||
                     !definitions.TryGetValue((from, edge.IncomingValueId), out var source) ||
-                    source.Order != edge.ProducerOrder) return null;
+                    source.Order != producerOrder) return null;
                 string value = edge.IncomingValueId;
-                if (edge.ProducerOrder is not int before) return null;
+                int before = producerOrder;
                 for (int remaining = 16; remaining-- > 0;)
                 {
                     if (source.ScalarOperands.IsDefault) return null;
@@ -985,6 +986,24 @@ internal sealed partial class RamInductionAddress
             second = Compile(targetProof, other, true);
             if (second is null || Predicate(targetProof.Activity, other) is not { } active) return false;
             partnerEnabled = active;
+        }
+        if (terms.Count == 1)
+        {
+            int period = terms[0].Period;
+            if (period <= 0 || period > MaximumReplayPeriod) return false;
+            if (budget < period) return false;
+            budget -= period;
+            ulong single = 0;
+            for (int i = 0; i < Math.Min(length, period); i++)
+            {
+                OperandSample sample = new(i < period ? terms[0].Read(i) : 0, 0, 0, 0, 0, 0, 0, 0);
+                int cell = first(sample);
+                if (cell < 0 || cell >= depth || enabled(sample) == 0) return false;
+                if (second is not null && (partnerEnabled(sample) == 0 || second(sample) != cell)) continue;
+                single |= 1UL << cell;
+            }
+            cells = single;
+            return single != 0;
         }
         int mask = 0, p = 0, q = 0, cost = int.MaxValue;
         // Check both orientations: only the second group needs a table.
@@ -1396,10 +1415,24 @@ internal sealed partial class RamInductionAddress
                 {
                     int divisor = CommonDivisor(p, q);
                     long cycle = (long)p / divisor * q;
+                    if (p != q && cycle <= MaximumReplayPeriod && length >= cycle)
+                    {
+                        int exact = ExactWindowDistance(from, to, trip, length, (int)cycle,
+                            sameIteration, latest);
+                        if (exact == (sameIteration ? 0 : 1))
+                        {
+                            distance = exact;
+                            return true;
+                        }
+                        nearest = Math.Min(nearest, exact);
+                    }
                     bool complete = length >= cycle + (sameIteration ? 0 : divisor);
                     bool reverse = !complete && q > p;
                     int edges = p + q + (complete ? 0 : reverse ? p : q);
-                    if (cycle > MaximumRingPeriod && length > edges)
+                    // WindowDistance stores residue positions directly. For
+                    // unequal periods those positions do not equal iteration
+                    // distances, so retain the conservative replay path.
+                    if (p == q && cycle > MaximumRingPeriod && length > edges)
                     {
                         if (Math.Max(p, q) > MaximumRingPeriod && (replayBudget -= p + q) < 0)
                             return false;
@@ -1462,7 +1495,14 @@ internal sealed partial class RamInductionAddress
                     if ((replayBudget -= scan) < 0) return false;
                 }
             }
-            if (trip == skipAt) trip = resumeAt;
+            // A carried proof can skip only after the complete event table
+            // has transferred latest and nearest across the skipped window.
+            if (trip == skipAt)
+            {
+                if (sameIteration) trip = resumeAt;
+                else if (TryReplaySkippedEvents(from, to, trip, resumeAt - trip,
+                    latest, ref nearest, ref eventBudget)) trip = resumeAt;
+            }
             int producerCell = from.CellAt(trip);
             int consumerCell = to.CellAt(trip);
             if (sameIteration)
@@ -1491,11 +1531,45 @@ internal sealed partial class RamInductionAddress
         return true;
     }
 
+    private bool TryReplaySkippedEvents(AddressFootprint from, AddressFootprint to,
+        int start, int length, Span<int> carried, ref int nearest, ref int budget)
+    {
+        if (length <= 0) return true;
+        if (WindowEvents(from, start, length, ref budget) is not { } producers ||
+            WindowEvents(to, start, length, ref budget) is not { } consumers) return false;
+        Span<int> next = stackalloc int[64];
+        carried.CopyTo(next);
+        int candidate = nearest;
+        for (int cell = 0; cell < 64; cell++)
+        {
+            List<int>? writes = producers[cell], reads = consumers[cell];
+            int wi = 0, ri = 0;
+            while ((writes is not null && wi < writes.Count) ||
+                (reads is not null && ri < reads.Count))
+            {
+                bool consume = reads is not null && ri < reads.Count &&
+                    (writes is null || wi >= writes.Count || reads[ri] <= writes[wi]);
+                int offset = consume ? reads![ri++] : writes[wi++];
+                if (consume)
+                {
+                    if (next[cell] >= 0)
+                        candidate = Math.Min(candidate, start + offset - next[cell]);
+                }
+                else next[cell] = start + offset;
+            }
+        }
+        next.CopyTo(carried);
+        nearest = candidate;
+        return true;
+    }
+
     // A short joint period needs only one cycle. Otherwise enumerate actual
     // active visits, never extrapolating address bits from the guard period.
     private List<int>?[]? WindowEvents(AddressFootprint word, int start, int span, ref int budget)
     {
-        int period = word.Activity?.Period ?? 1;
+        int addressPeriod = word.AddressPeriodAt(start);
+        int guardPeriod = word.Activity?.Period ?? 1;
+        int period = addressPeriod == 0 ? span : CombinePeriods(addressPeriod, guardPeriod);
         if (span <= 0 || budget <= 0) return null;
         if (period is < 1 or > MaximumReplayPeriod || period >= span) period = span;
         if (period > budget) return null;
@@ -1733,6 +1807,35 @@ internal sealed partial class RamInductionAddress
                 cells &= cells - 1;
             }
         }
+        return nearest;
+    }
+
+    private int ExactWindowDistance(AddressFootprint from, AddressFootprint to, int start,
+        int length, int cycle, bool sameIteration, Span<int> carried)
+    {
+        int horizon = Math.Min(length, cycle + Math.Max(from.PeriodAt(start), to.PeriodAt(start)));
+        Span<int> latest = stackalloc int[64];
+        for (int cell = 0; cell < latest.Length; cell++)
+            latest[cell] = carried[cell] >= 0 ? carried[cell] - start : -1;
+        int nearest = int.MaxValue;
+        for (int i = 0; i < horizon; i++)
+        {
+            if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+            int producer = from.CellAt(start + i);
+            int consumer = to.CellAt(start + i);
+            if ((uint)producer >= 64 || (uint)consumer >= 64) return int.MaxValue;
+            if (sameIteration)
+            {
+                if (producer == consumer && from.ActiveAt(start + i) && to.ActiveAt(start + i)) return 0;
+                continue;
+            }
+            if (to.ActiveAt(start + i) && latest[consumer] >= 0)
+                nearest = Math.Min(nearest, i - latest[consumer]);
+            if (from.ActiveAt(start + i)) latest[producer] = i;
+        }
+        if (!sameIteration)
+            for (int cell = 0; cell < latest.Length; cell++)
+                carried[cell] = latest[cell] >= 0 ? start + latest[cell] : carried[cell];
         return nearest;
     }
 

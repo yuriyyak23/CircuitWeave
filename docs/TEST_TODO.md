@@ -3680,3 +3680,57 @@ C493. Проверить редкие активации при длинном �
 C494. Проверить carried-расстояния 1, 64, 65 и больше, обе ориентации короткой стороны и совпадающие offsets. Одновременные обращения не должны давать нулевую carried-дистанцию.
 
 C495. Проверить последнее активное обращение перед границей окна, первое после неё и окна без активности. При исчерпании отдельного бюджета сохранить консервативный путь без частичного обновления latest/nearest.
+
+## C496 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить WindowDistance при `p == q`, `p != q`, полном и неполном цикле. Для разных периодов быстрый residue-путь не допускается. Сверить минимальную положительную дистанцию, sameIteration и консервативный replay.
+
+## C497 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить один изменяющийся лист при периодах 1, 2, 64 и 1024, неполном окне и повторяющихся ячейках. Сверить активность, совпадение второго адреса и пустую маску. При выходе за глубину или нехватке полного периода сохранить отказ.
+
+## C498 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить p != q при общем цикле 1, 2, 65536 и за пределом 65536, полный и неполный хвост, sameIteration и carried. Сверить минимальную положительную дистанцию, latest и консервативный residue-путь. Проверить границы ячеек и отказ при выходе за depth.
+
+## C499 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить carried latest до первого окна, между окнами и после последнего активного события. Проверить строгую положительную дистанцию, обновление только для carried режима, sameIteration без изменения latest, пустые окна и границы ячеек.
+
+## C500 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить AddressPeriodAt == 0, guard period 1 и составной период через НОК. Сверить полный конечный span, границы последнего события, пустую активность, бюджет WindowEvents и отказ при выходе за depth.
+
+## C501 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить один изменяющийся лист с периодом 1, 2, 64 и 1024 при достаточном и недостаточном бюджете. Сверить, что полный период списывается до маски, а пустая маска или выход за depth не публикуются.
+
+## C502 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `ade24d33805cee0325ae763f7e2fba3ca7756389`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить длинное carried-окно со skipAt/resumeAt, ближайшие расстояния до и после пропуска, пустые окна и границы блока. Убедиться, что latest обновляется на каждой посещённой итерации и sameIteration сохраняет прежний быстрый путь.
+
+## C503 · FG-04/11/06 · M01/M13/M11 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `f08741cd8e75d6bef3610373d339ab9fb5b42ee0`. Локальная правка в `RamInductionAddress.cs`. Full-BIR — CandidateOnly, target pins FG-06 отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить carried-окно со skipAt/resumeAt, активными и пустыми событиями, расстояниями на границе окна и несколькими ячейками. Сверить перенос latest, минимум nearest и строгую положительную дистанцию. При отказе табличного переноса должен выполняться полный консервативный проход без частичного состояния.
+
+## C505 · FG-05/06 · Scheduling → HWIR · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `f08741cd8e75d6bef3610373d339ab9fb5b42ee0`. Локальная проверка `AdmittedStepHwirMaterializer.cs`. Full-BIR — CandidateOnly, target pins отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
+
+Проверить валидированный admitted Step с четырьмя effects, тремя reads, NextMemory 65 536 байт и корректными pins. Ожидается typed refusal после всех проверок. Зафиксировать отсутствие HWIR consumer и сохранить отказ при malformed boundary или пустых коллекциях.
