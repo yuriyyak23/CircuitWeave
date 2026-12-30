@@ -1213,7 +1213,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation division
                             when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) ||
-                                 RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out _):
+                                 RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _):
                         case IBinaryOperation checkedShift
                             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift):
                         case IBinaryOperation binary

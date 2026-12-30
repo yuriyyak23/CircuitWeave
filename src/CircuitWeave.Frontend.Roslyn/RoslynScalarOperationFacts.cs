@@ -1666,7 +1666,11 @@ internal static class RoslynScalarOperationFacts
 
     internal static bool TryNonnegativePowerOfTwoDivisor(IBinaryOperation operation, out int shift) =>
         TryUnsignedPowerOfTwoDivisor(operation, out shift) ||
-        (TrySignedPowerOfTwoDivisor(operation, out shift) && HasNonnegativeInt32Mask(operation.LeftOperand));
+        // The divisor sign does not change a remainder. A negative quotient
+        // must never use the nonnegative index transfer.
+        ((operation.OperatorKind == BinaryOperatorKind.Remainder
+            ? TrySignedPowerOfTwoOrNegativeDivisor(operation, out shift)
+            : TrySignedPowerOfTwoDivisor(operation, out shift)) && HasNonnegativeInt32Mask(operation.LeftOperand));
 
     private static bool IsScalar(ITypeSymbol? type) =>
         BehavioralScalarTypeRules.IsSupportedArithmeticSourceType(type);

@@ -440,7 +440,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Minus, OperatorMethod: null,
                     IsLifted: false, IsChecked: false, Type.SpecialType: SpecialType.System_Int32 } negate
                     when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
-                    NormalizeIntegralMask(AddAbstractMasks(~Mask(negate.Operand), ~MustMask(negate.Operand), 1, 1, 32).May,
+                    NormalizeIntegralMask(AddAbstractMasks(~MustMask(negate.Operand), ~Mask(negate.Operand), 1, 1, 32).May,
                         negate.Type),
                 IBinaryOperation checkedIdentity
                     when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity,
@@ -1294,7 +1294,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
                         return ~Mask(unary.Operand);
                     if (unary is { OperatorKind: UnaryOperatorKind.Minus, IsChecked: false })
-                        return AddAbstractMasks(~Mask(unary.Operand), ~MustMask(unary.Operand, depth + 1), 1, 1, 32).Must;
+                        return AddAbstractMasks(~MustMask(unary.Operand, depth + 1), ~Mask(unary.Operand), 1, 1, 32).Must;
                 }
                 if (value is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false } binary ||
                     binary.OperatorKind is not (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
