@@ -161,3 +161,11 @@ SelectorRoot normalizes typed Argument ordinals, Copy, LogicalNot and Boolean eq
 ### C373 · FG-04/06/07/11 · A08/M01/M13
 
 TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Only simultaneously enabled write/read cells constrain same-phase overlap. Full ranges remain for storage. Canonical dependency graph and WAR/WAW remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+### C428–C431 · FG-06 · M11/M13 · зависимости чтения и записи
+
+В C428 `TryMinimumPositiveDistance` возвращает признак успеха и расстояние. Успех без расстояния означает, что обращений к общей ячейке в заданном порядке нет. Положительное расстояние задаёт ближайшую зависимость RAW, WAR или WAW. При нехватке данных `AddCarriedBankOrders` сверяет исходные рёбра чтения, захвата, передачи ожидающей записи следующему чтению и commit. Неполный порядок приводит к `InvalidDataException`. C429 использует противоположные биты общего слова SSA только в пределах одной фазы.
+
+В C430 множества остатков по модулю 64 ограничивают возможные ячейки. Для расчёта величины сдвига остатки приводятся по модулю 32. При сдвиге вправо в младшие разряды могут попасть старшие биты, поэтому остатки исходного значения напрямую не переносятся. Число портов, такт commit и порядок обязательных чтений сохраняются. Статус SourceReviewed, входы Synthetic, проверки NotRun. Для full-BIR действует CandidateOnly до получения целевых pins.
+
+В C431 `RamScheduleProjection` и `TransactionFsmMaterializer` используют один вызов `NeedsForwarding`. Зависимость чтения от данных предшествующей записи можно снять, если ни одна совместно активная пара строк не обращается к общей ячейке. Запись по-прежнему фиксируется на такте атомарного завершения блока.

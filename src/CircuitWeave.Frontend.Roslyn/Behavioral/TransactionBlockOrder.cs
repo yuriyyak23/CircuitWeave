@@ -11,30 +11,41 @@ internal readonly record struct TransactionGuard(TransactionSelector Test, bool 
 // of rows is feasible unless a shared predicate has opposite values.
 internal sealed record TransactionAddressPartition(string Block, ImmutableArray<TransactionSelector> Tests, ImmutableArray<ulong> Rows)
 {
+    private bool Valid => !Tests.IsDefaultOrEmpty && Tests.Length <= 3 &&
+        !Rows.IsDefault && Rows.Length == 1 << Tests.Length;
+
     // Restrict only a pair of simultaneously enabled effects. The full
     // table is retained for bank bounds, read steering and final writeback.
-    internal ulong EnabledCells(TransactionGuard? write, TransactionGuard? read)
+    private int EnabledRows(TransactionGuard? write, TransactionGuard? read)
     {
-        if (Tests.IsDefaultOrEmpty || Tests.Length > 3 || Rows.IsDefault ||
-            Rows.Length != 1 << Tests.Length) return ulong.MaxValue;
         int writeBit = write.HasValue ? Tests.IndexOf(write.Value.Test) : -1;
         int readBit = read.HasValue ? Tests.IndexOf(read.Value.Test) : -1;
-        if (writeBit < 0 && readBit < 0) return ulong.MaxValue;
-        ulong cells = 0;
+        if (writeBit < 0 && readBit < 0) return -1;
+        int enabled = 0;
         for (int i = 0; i < Rows.Length; i++)
         {
             if (writeBit >= 0 && ((i & (1 << writeBit)) != 0) != write.GetValueOrDefault().Required) continue;
             if (readBit >= 0 && ((i & (1 << readBit)) != 0) != read.GetValueOrDefault().Required) continue;
-            cells |= Rows[i];
+            enabled |= 1 << i;
         }
+        return enabled;
+    }
+
+    internal ulong EnabledCells(TransactionGuard? write, TransactionGuard? read)
+    {
+        if (!Valid) return ulong.MaxValue;
+        int enabled = EnabledRows(write, read);
+        if (enabled == -1) return ulong.MaxValue;
+        ulong cells = 0;
+        for (int i = 0; i < Rows.Length; i++)
+            if ((enabled & (1 << i)) != 0) cells |= Rows[i];
         return cells;
     }
 
-    internal bool Disjoint(TransactionAddressPartition other)
+    internal bool Disjoint(TransactionAddressPartition other, TransactionGuard? write = null, TransactionGuard? read = null)
     {
-        if (Block != other.Block || Tests.IsDefaultOrEmpty || other.Tests.IsDefaultOrEmpty ||
-            Tests.Length > 3 || other.Tests.Length > 3 || Rows.IsDefault || other.Rows.IsDefault ||
-            Rows.Length != 1 << Tests.Length || other.Rows.Length != 1 << other.Tests.Length) return false;
+        if (Block != other.Block || !Valid || !other.Valid) return false;
+        int left = EnabledRows(write, read), right = other.EnabledRows(write, read);
         int common = 0;
         Span<int> positions = stackalloc int[3];
         for (int bit = 0; bit < Tests.Length; bit++)
@@ -45,11 +56,13 @@ internal sealed record TransactionAddressPartition(string Block, ImmutableArray<
         if (common == 0) return false;
         for (int j = 0; j < other.Rows.Length; j++)
         {
+            if ((right & (1 << j)) == 0) continue;
             int aligned = 0;
             for (int bit = 0; bit < Tests.Length; bit++)
                 if (positions[bit] >= 0 && (j & (1 << positions[bit])) != 0) aligned |= 1 << bit;
             for (int i = 0; i < Rows.Length; i++)
-                if ((i & common) == aligned && (Rows[i] & other.Rows[j]) != 0) return false;
+                if ((left & (1 << i)) != 0 && (i & common) == aligned &&
+                    (Rows[i] & other.Rows[j]) != 0) return false;
         }
         return true;
     }
@@ -147,6 +160,12 @@ internal sealed record TransactionBlockOrder(
                 return range.Cells & (range.CellsByCondition?.EnabledCells(w, r) ?? ulong.MaxValue);
             }
             if ((ActiveCells(write.IndexValueId) & ActiveCells(read.IndexValueId)) == 0) return false;
+            // Separate unions lose correlations. A shared selector can swap
+            // the two active addresses even when both unions cover both cells.
+            if ((w.HasValue || r.HasValue) && AddressRanges is { } known &&
+                known.TryGetValue(write.IndexValueId, out var from) && from.CellsByCondition is { } a &&
+                known.TryGetValue(read.IndexValueId, out var to) && to.CellsByCondition is { } b &&
+                a.Block == write.BlockId && b.Block == read.BlockId && a.Disjoint(b, w, r)) return false;
         }
         return Guards?.Disjoint(write.GuardValueId, writeOrder, read.GuardValueId, readOrder,
                 write.IndexValueId, read.IndexValueId) != true;

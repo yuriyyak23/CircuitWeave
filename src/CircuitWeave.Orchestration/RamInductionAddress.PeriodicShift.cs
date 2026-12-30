@@ -142,6 +142,8 @@ internal sealed partial class RamInductionAddress
                 suffix.Add((definition.Opcode, literal, definition.Opcode == "Subtract" && aConstant));
                 if (definition.Opcode == "BitwiseAnd") observed &= unchecked((uint)literal);
                 if (definition.Opcode == "BitwiseOr") observed &= ~unchecked((uint)literal);
+                if (definition.Opcode == "Multiply")
+                    observed = literal == 0 ? 0 : observed >> BitOperations.TrailingZeroCount(unchecked((uint)literal));
 
                 value = aConstant ? b : a;
                 before = definition.Order;
@@ -185,8 +187,9 @@ internal sealed partial class RamInductionAddress
             {
                 var leftUse = use with { Phase = phase, Order = terminal.Order, IndexValue = first };
                 var rightUse = leftUse with { IndexValue = second };
-                if (!Resolve(leftUse, observed, out var leftAt, out int leftPeriod) ||
-                    !Resolve(rightUse, observed, out var rightAt, out int rightPeriod)) return false;
+                var demands = OperandDemands(terminal.Opcode, leftUse, rightUse, observed);
+                if (!Resolve(leftUse, demands.Left, out var leftAt, out int leftPeriod) ||
+                    !Resolve(rightUse, demands.Right, out var rightAt, out int rightPeriod)) return false;
                 exactPeriod = CombinePeriods(leftPeriod, rightPeriod);
                 valueAt = trip => ApplyAddressOperation(terminal.Opcode, leftAt(trip), rightAt(trip));
             }

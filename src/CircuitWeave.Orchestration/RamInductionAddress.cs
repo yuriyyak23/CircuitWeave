@@ -737,7 +737,7 @@ internal sealed partial class RamInductionAddress
         var a = Footprint(left, depth);
         var b = Footprint(right, depth);
         if ((a.Cells & b.Cells) == 0) return false;
-        if (!a.Known || !b.Known) return true;
+        if (!a.Known || !b.Known) return !OppositeAddressBits(left, right, depth);
         return !TryVisitDistance(a, b, loop.MaximumIterations, sameIteration: true, out var distance) ||
             distance.HasValue;
     }
@@ -745,17 +745,27 @@ internal sealed partial class RamInductionAddress
     // At fixed positive II, the smallest feasible distance supplies the
     // strongest separation constraint for this pair of operations.
     internal int? MinimumPositiveDistance(RamBankAccess producer, RamBankAccess consumer, int depth)
+        => TryMinimumPositiveDistance(producer, consumer, depth, out var distance) ? distance : null;
+
+    // Success with no distance proves that no ordered pair intersects.
+    // Failure requires the physical bank's conservative ordering.
+    internal bool TryMinimumPositiveDistance(RamBankAccess producer, RamBankAccess consumer, int depth,
+        out int? distance)
     {
+        token.ThrowIfCancellationRequested();
+        distance = null;
         int trips = loop.MaximumIterations;
-        if (trips <= 1 || depth is < 1 or > 64 ||
+        if (trips <= 1) return true;
+        if (depth is < 1 or > 64 ||
             !bodyPhases.Contains(producer.Phase) || !bodyPhases.Contains(consumer.Phase))
-            return null;
+            return false;
 
         var from = Footprint(producer, depth);
         var to = Footprint(consumer, depth);
         ulong common = from.Cells & to.Cells;
-        if (!from.Known || !to.Known || common == 0) return null;
-        return TryVisitDistance(from, to, trips, sameIteration: false, out var distance) ? distance : null;
+        if (common == 0) return true;
+        return from.Known && to.Known &&
+            TryVisitDistance(from, to, trips, sameIteration: false, out distance);
     }
 
     private AddressFootprint Footprint(RamBankAccess access, int depth)
@@ -765,7 +775,7 @@ internal sealed partial class RamInductionAddress
         // Bound total work even when a shared SSA subtree occurs in both arms.
         var budget = (Selects: 7, Operations: 12, AllowComparison: true);
         if (!TryGetFootprintTree(access, depth, ref budget, out proof))
-            proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
+            proof = new(PossibleCells(access, depth), 0, 0, 0, 0, 0, false);
 
         if (proof.Known)
         {
@@ -809,7 +819,7 @@ internal sealed partial class RamInductionAddress
                 if (windowPeriod > MaximumRingPeriod) replayBudget -= count;
                 if (replayBudget < 0 || count > MaximumReplayPeriod)
                 {
-                    proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
+                    proof = new(PossibleCells(access, depth), 0, 0, 0, 0, 0, false);
                     footprints.Add(key, proof);
                     return proof;
                 }
@@ -930,6 +940,19 @@ internal sealed partial class RamInductionAddress
         if (TryGetUnsegmentedFootprint(access, depth, out proof)) return true;
         if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || loop.MaximumIterations < 1)
             return false;
+        // A parent may discard every varying bit of a nonperiodic word.
+        // Use a representative only inside that expression. The final bank
+        // index still requires all 32 bits and the usual range check.
+        if (observed != uint.MaxValue && WordType(access.Phase, access.IndexValue, access.Order) is not null)
+        {
+            var bits = KnownBits(access.Phase, access.IndexValue, access.Order);
+            if ((observed & ~(bits.Zero | bits.One)) == 0)
+            {
+                int sample = unchecked((int)bits.One);
+                proof = new(0, sample, sample, sample, sample, 0, true);
+                return true;
+            }
+        }
         // An intermediate induction value need not fit the bank. Only its
         // demanded low bits must repeat. Keep raw values for exact prefix replay.
         if (observed != uint.MaxValue &&
@@ -1039,16 +1062,10 @@ internal sealed partial class RamInductionAddress
             // bits. Bitwise operations preserve sparse demands.
             uint demand = observed == 0 ? 0 : uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(observed);
             uint leftBits = observed, rightBits = observed;
-            if (opcode is "Add" or "Subtract" or "Multiply")
+            if (opcode is "Add" or "Subtract")
                 leftBits = rightBits = demand;
-            if (opcode is "BitwiseAnd" or "BitwiseOr")
-            {
-                bool isAnd = opcode == "BitwiseAnd";
-                if (TryReadWordConstant(phase, right.IndexValue, right.Order, out int mask))
-                    leftBits &= isAnd ? unchecked((uint)mask) : ~unchecked((uint)mask);
-                if (TryReadWordConstant(phase, left.IndexValue, left.Order, out int other))
-                    rightBits &= isAnd ? unchecked((uint)other) : ~unchecked((uint)other);
-            }
+            if (opcode is "Multiply" or "BitwiseAnd" or "BitwiseOr")
+                (leftBits, rightBits) = OperandDemands(opcode, left, right, observed);
             if (opcode is "ShiftLeft" or "ShiftRight" or "LogicalShiftRight")
             {
                 rightBits = 31;
@@ -1060,7 +1077,7 @@ internal sealed partial class RamInductionAddress
                     if (opcode == "ShiftRight" &&
                         (observed & ~(uint.MaxValue >> amount)) != 0) leftBits |= 1u << 31;
                 }
-                else leftBits = opcode == "ShiftLeft" ? demand : uint.MaxValue;
+                else leftBits = ShiftDemand(opcode, right, observed);
             }
             if (!TryGetFootprintTree(left, 64, ref budget, out var a, leftBits) ||
                 !TryGetFootprintTree(right, 64, ref budget, out var b, rightBits)) return false;

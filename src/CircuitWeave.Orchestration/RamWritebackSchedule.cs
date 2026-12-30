@@ -1023,6 +1023,9 @@ internal static class RamWritebackSchedule
         foreach (ScheduleAssignment assignment in assignments)
             if (!starts.TryAdd(assignment.OperationId, assignment.StartCycle))
                 throw new InvalidDataException("Ambiguous issue cycle in the bank calendar.");
+        // Snapshot the physical order before adding any derived distance edges.
+        // A speculative address proof cannot supply its own fallback.
+        HashSet<ScheduleDependence> physicalOrder = edges.ToHashSet();
         foreach (RamBankLayout bank in banks)
         {
             token.ThrowIfCancellationRequested();
@@ -1039,12 +1042,33 @@ internal static class RamWritebackSchedule
                     throw new InvalidDataException("Bank carried order requires the BIR access and its physical issue in the same cycle.");
             }
             Dictionary<(string Producer, string Consumer), int> nearest = new();
+            bool checkedFallback = false;
             foreach (RamBankAccess from in accesses)
             foreach (RamBankAccess to in accesses)
             {
                 token.ThrowIfCancellationRequested();
-                if ((!from.IsWrite && !to.IsWrite) ||
-                    addresses.MinimumPositiveDistance(from, to, bank.Elements) is not int distance) continue;
+                if (!from.IsWrite && !to.IsWrite) continue;
+                if (!addresses.TryMinimumPositiveDistance(from, to, bank.Elements, out int? proven))
+                {
+                    if (checkedFallback) continue;
+                    // Pending capture forwards to the following read (RAW).
+                    // Reads precede capture (WAR) and the old commit must
+                    // precede the next capture (WAW), even for an opaque index.
+                    if (!physicalOrder.Contains(new(capture, commit, 1, 0, ScheduleDependenceKind.Value)) ||
+                        !physicalOrder.Contains(new(commit, capture, 1, 1, ScheduleDependenceKind.Control)))
+                        throw new InvalidDataException("Unproved RAM distance requires complete bank capture and commit order.");
+                    foreach (var read in accesses)
+                    {
+                        if (read.IsWrite) continue;
+                        string image = readImages[(read.Phase, read.Order)];
+                        if (!physicalOrder.Contains(new(image, capture, 0, 0, ScheduleDependenceKind.Control)) ||
+                            !physicalOrder.Contains(new(capture, image, 1, 1, ScheduleDependenceKind.Value)))
+                            throw new InvalidDataException("Unproved RAM distance requires ordered reads and pending-image forwarding.");
+                    }
+                    checkedFallback = true;
+                    continue;
+                }
+                if (proven is not int distance) continue;
 
                 // In the required placement every read shares its image issue
                 // cycle, and all writes share the latch cycle with capture.
