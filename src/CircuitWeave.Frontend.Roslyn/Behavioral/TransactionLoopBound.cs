@@ -282,6 +282,20 @@ internal static class TransactionLoopBound
                             ? bitwiseLeft : bitwiseRight;
                         BehavioralInstruction bitwiseSource = bitwiseLeft.Opcode == BehavioralOpcode.Constant
                             ? bitwiseRight : bitwiseLeft;
+                        if (bitwiseLeft.Opcode != BehavioralOpcode.Constant && bitwiseRight.Opcode != BehavioralOpcode.Constant)
+                        {
+                            var (leftOrdinal, leftMinimum, leftMaximum) = Range(bitwiseLeft, depth + 1);
+                            var (rightOrdinal, rightMinimum, rightMaximum) = Range(bitwiseRight, depth + 1);
+                            if (leftOrdinal != rightOrdinal || leftMinimum < 0 || rightMinimum < 0) throw Invalid();
+                            uint leftBits = leftMaximum == 0 ? 0u :
+                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftMaximum);
+                            uint rightBits = rightMaximum == 0 ? 0u :
+                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightMaximum);
+                            int bitwiseUpper = checked((int)(leftBits | rightBits));
+                            int bitwiseLower = instruction.Opcode == BehavioralOpcode.BitwiseOr
+                                ? Math.Max(leftMinimum, rightMinimum) : 0;
+                            return (leftOrdinal, bitwiseLower, bitwiseUpper);
+                        }
                         if (bitwiseLiteral is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } bitwiseBits } ||
                             bitwiseBits < 0 || bitwiseBits > int.MaxValue) throw Invalid();
                         var (bitwiseOrdinal, bitwiseMinimum, bitwiseMaximum) = Range(bitwiseSource, depth + 1);

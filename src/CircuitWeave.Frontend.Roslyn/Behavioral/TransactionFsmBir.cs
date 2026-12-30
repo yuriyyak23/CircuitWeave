@@ -165,6 +165,21 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             {
                 IOperation bitwiseLeft = Ungroup(bitwise.LeftOperand), bitwiseRight = Ungroup(bitwise.RightOperand);
                 bool bitwiseConstantLeft = bitwiseLeft.ConstantValue is { HasValue: true, Value: int };
+                bool bitwiseConstantRight = bitwiseRight.ConstantValue is { HasValue: true, Value: int };
+                if (!bitwiseConstantLeft && !bitwiseConstantRight)
+                {
+                    if (Range(bitwiseLeft, depth + 1) is not { Minimum: >= 0 } leftRange ||
+                        Range(bitwiseRight, depth + 1) is not { Minimum: >= 0 } rightRange) return null;
+                    uint leftBits = leftRange.Maximum == 0 ? 0u :
+                        uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftRange.Maximum);
+                    uint rightBits = rightRange.Maximum == 0 ? 0u :
+                        uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightRange.Maximum);
+                    long upper = leftBits | rightBits;
+                    if (upper > int.MaxValue) return null;
+                    int lower = bitwise.OperatorKind == BinaryOperatorKind.Or
+                        ? Math.Max(leftRange.Minimum, rightRange.Minimum) : 0;
+                    return (lower, (int)upper);
+                }
                 IOperation bitwiseLiteral = bitwiseConstantLeft ? bitwiseLeft : bitwiseRight;
                 IOperation bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
                 if (bitwiseLiteral.ConstantValue is not { HasValue: true, Value: int bitwiseBits } || bitwiseBits < 0 ||

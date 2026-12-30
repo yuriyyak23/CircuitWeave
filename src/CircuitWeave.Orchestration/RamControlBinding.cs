@@ -355,6 +355,21 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             string bitwiseLeft = Select(firstBitwise, $"cw_pc_{boundPhase}");
                             string bitwiseRight = Select(secondBitwise, $"cw_pc_{boundPhase}");
                             bool bitwiseConstantLeft = Literal(bitwiseLeft, out int bits);
+                            bool bitwiseConstantRight = Literal(bitwiseRight, out _);
+                            if (!bitwiseConstantLeft && !bitwiseConstantRight)
+                            {
+                                if (Range(bitwiseLeft, depth + 1) is not { Minimum: >= 0 } leftRange ||
+                                    Range(bitwiseRight, depth + 1) is not { Minimum: >= 0 } rightRange) return null;
+                                uint leftBits = leftRange.Maximum == 0 ? 0u :
+                                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftRange.Maximum);
+                                uint rightBits = rightRange.Maximum == 0 ? 0u :
+                                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightRange.Maximum);
+                                long upperBound = leftBits | rightBits;
+                                if (upperBound > int.MaxValue) return null;
+                                int lowerBound = operation.Opcode == "or"
+                                    ? Math.Max(leftRange.Minimum, rightRange.Minimum) : 0;
+                                return (lowerBound, (int)upperBound);
+                            }
                             if (!bitwiseConstantLeft && !Literal(bitwiseRight, out bits)) return null;
                             string bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
                             if (bits < 0 || Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange)
