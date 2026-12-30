@@ -1,5 +1,29 @@
 # Фаза 04 · циклический scheduling и размещение массивов
 
+### C220 · FG-04/06/07/11 · shifted masked rings
+
+The ring resolver walks literal signed Int32 left shifts through ordered SSA. Each shift count is masked with 31. Once cumulative shift reaches 32, no original bit survives; fixed bits from the suffix remain. Bank bounds and finite horizon still apply. Unknown counts retain baseline ordering.
+
+For `i=0..7`, `(i&3)<<1` and `((i&3)<<1)|1` occupy even and odd cells respectively. Each repeats at distance 4 for at least 5 trips. `(i<<1)&6` has the same layout as `(i&3)<<1`. Counts 33 and -31 act as 1, and 32 acts as 0. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C220 QA](../../TEST_TODO.md#c220--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C219 · FG-04/06/11 · address cell proofs
+
+Bounded nonwrapping constant addition and XOR preserve Must/May address bits. `TransactionBlockOrder` consumes the resulting possible cells and same-phase overlap. Disjoint cells permit removal of the corresponding same-phase order only when proved. Unknown cells retain baseline. Complete bank scheduling, write visibility and retirement still require separate evidence. `((i&3)+4)` gives {4,5,6,7}, and `((i&1)|4)^5` gives {0,1}. `((i&3)+1)` has a conservative mask without an exact distance claim. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C219 QA](../../TEST_TODO.md#c219--fg-040611--m11m13--syntheticnotrun).
+
+
+### C218 · FG-04/07/11 · M13/A17 · normalized ring layouts
+
+`RamInductionAddress.TryGetRing` walks ordered signed SSA through copies and transfers. It normalizes supported constant AND/OR/XOR in either operand order into `((source & mask) ^ flip) + offset`. Nonnegative lane additions are allowed outside the bitwise expression when the layout fits the bank. The source progression must be proved and the layout must fit depth ≤64. Raw low-six-bit residues preserve carries into sparse masks. The periodic calendar checks at most 3 plus 2 periods, hence at most 131 samples. Moving affine tails use their proved finite horizon.
+
+For `i=0..7`, `(i&3)+4` and `(i&3)|4` coincide in each phase and repeat at distance 4. `(i&3)^1` to `i&3` has minimum positive distance 1. `(i&3)|1` has self distance 1. Disjoint low and high lanes can be separated when the proof establishes disjointness. Unknown layouts retain baseline order. `RamWritebackSchedule` uses the overlap and distance results for phase and carried ordering. Source range analysis and BIR mask operations retain source evaluation order. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [Сценарии C218](../../TEST_TODO.md#c218--fg-040711--m13a17--syntheticnotrun).
+
+### C216 · FG-03/04/07/11 · M13/A17 · three exceptional visits
+
+Source and executable SSA proofs carry up to three exceptional address visits, followed by an affine tail from trip 3. `TransactionAddressRange` keeps `SecondSeed`, `ThirdSeed` and `TailFirst` separately. The source and BIR paths check ordered signed intermediate values and the final latch. The RAM calendar compares finite prefixes and affine or masked periodic tails through `VisitDistance`. For periodic tails, same-phase checks need at most 3 plus one period of samples and positive-distance checks at most 3 plus two periods, with each period ≤64. Moving affine tails use the proved finite horizon. Sparse masks preserve raw low-six-bit residues for carries.
+
+For `i=0..5`, `k0=3`, `j0=1`, `z0=2`, read the old values before `z=j`, `j=2*k+i`, and `k=i`. Then `z=[2,1,6,1,4,7]` and `z&3=[2,1,2,1,0,3]` has self distance 2. One or two trips have no positive self distance. Three and four trips give 2. More than three exceptional visits, unsupported expressions or signed stage and final latch overflow preserve refusal or conservative ordering. Check unary and composite paths, including inputs with two exceptional visits. Visibility, forwarding and retirement remain QA requirements. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [Сценарии C216](../../TEST_TODO.md#c216--fg-03040711--m13a17--syntheticnotrun).
+
 ### C215 · FG-03/04/07/11 · M13/A17 · masked secondary induction
 
 The common progression resolver now accepts a proven secondary signed Int32 phi under a literal mask, including two exceptional visits before a periodic tail. Ordered SSA resolution checks the first, second, third and last samples and signed intermediate bounds. Ring footprints retain the raw low-six-bit residue so carries into sparse mask bits remain visible. Same-phase overlap and directed positive distance use the finite horizon for ring pairs and mixed ring/affine accesses. `RamWritebackSchedule` consumes these proofs for phase and carried order. For `i=0..7`, `k0=3`, `k_next=i`, `j0=1`, `j_next=2*k+i` using old values, `r=j&3` gives `[1,2,1,0,3,2,1,0]`. Its self distance is 2. Two trips have no positive self distance and three give 2. C212's sparse-mask fallback describes its earlier scope. Unknown sources, unbound transfers, invalid masks and signed overflow retain conservative ordering. Status `SourceReviewed`, QA `Synthetic/NotRun`. [Сценарии C215](../../TEST_TODO.md#c215--fg-03040711--m13a17--syntheticnotrun).

@@ -179,6 +179,15 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 {
                     if (Range(bitwiseLeft, depth + 1) is not { } leftRange ||
                         Range(bitwiseRight, depth + 1) is not { } rightRange) return null;
+                    if (bitwise.OperatorKind == BinaryOperatorKind.ExclusiveOr &&
+                        leftRange.Maximum < 0 && rightRange.Maximum < 0)
+                    {
+                        // Complementing both operands preserves XOR. The signed
+                        // minima give maxima for the complemented nonnegative intervals.
+                        uint xorMask = PossibleBits(null, ~leftRange.Minimum) |
+                            PossibleBits(null, ~rightRange.Minimum);
+                        return (0, (int)xorMask, xorMask);
+                    }
                     bool intersection = bitwise.OperatorKind == BinaryOperatorKind.And;
                     bool leftNonnegative = leftRange.Minimum >= 0, rightNonnegative = rightRange.Minimum >= 0;
                     if (intersection ? !leftNonnegative && !rightNonnegative : !leftNonnegative || !rightNonnegative)

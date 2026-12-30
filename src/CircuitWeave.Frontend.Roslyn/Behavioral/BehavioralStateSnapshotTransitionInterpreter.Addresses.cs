@@ -121,9 +121,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                      instruction.Opcode == BehavioralOpcode.Add && operands.Count == 2 &&
                      TryGetNonnegativeAdd(operands[0], operands[1], out string source, out uint lane))
             {
-                // A constant lane preserves the source's bounded nonnegative domain only
-                // when the sum cannot wrap the signed Int32 range. The May mask covers
-                // every bit through that upper bound; Must stays empty.
+                // Retain fixed address bits across a nonwrapping lane offset.
                 nonnegativeAdds.Add(id, (source, lane));
                 if (!dependents.TryGetValue(source, out List<string>? users)) dependents.Add(source, users = []);
                 users.Add(id);
@@ -136,7 +134,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                      instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend } ||
                      instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
                 Equation(id, instruction.Opcode, [operands[0]]);
-            else if (instruction.Opcode == BehavioralOpcode.ShiftRight && !instruction.Type.IsSigned &&
+            else if (instruction.Opcode == BehavioralOpcode.ShiftLeft && operands.Count == 2 &&
+                     constants.TryGetValue(operands[1], out ulong leftCount))
+                Equation(id, instruction.Opcode, [operands[0]], (int)(leftCount & 31));
+            else if (instruction.Opcode == BehavioralOpcode.ShiftRight && operands.Count == 2 &&
                      constants.TryGetValue(operands[1], out ulong count))
                 Equation(id, instruction.Opcode, [operands[0]], (int)(count & 31));
             else if (instruction.Opcode == BehavioralOpcode.Select)
@@ -160,10 +161,15 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 if ((sourceBits.May & 0x80000000u) == 0 &&
                     sourceBits.May <= (uint)int.MaxValue - add.Lane)
                 {
+                    // Carry into each bit is monotone in the lower input bits.
+                    // At both extremes, sum ^ input ^ lane gives that carry vector.
+                    // A fixed input bit and a fixed carry determine the result bit.
+                    uint lower = sourceBits.Must + add.Lane;
                     uint upper = sourceBits.May + add.Lane;
-                    uint may = 0;
-                    for (uint remaining = upper; remaining != 0; remaining >>= 1) may = (may << 1) | 1;
-                    bounded = (0, may);
+                    uint inputUnknown = sourceBits.Must ^ sourceBits.May;
+                    uint carryUnknown = (lower ^ sourceBits.Must) ^ (upper ^ sourceBits.May);
+                    uint unknown = inputUnknown | carryUnknown;
+                    bounded = (lower & ~unknown, upper | unknown);
                 }
                 if (masks.TryGetValue(id, out var previous) && previous == bounded) continue;
                 masks[id] = bounded;
@@ -189,12 +195,23 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     BehavioralOpcode.BitwiseAnd => (prior.Must & bits.Must, prior.May & bits.May),
                     BehavioralOpcode.BitwiseOr => (prior.Must | bits.Must, prior.May | bits.May),
-                    BehavioralOpcode.BitwiseXor => (0u, prior.May | bits.May),
+                    BehavioralOpcode.BitwiseXor => (
+                        (prior.Must & ~bits.May) | (bits.Must & ~prior.May),
+                        (prior.May & ~bits.Must) | (bits.May & ~prior.Must)),
                     _ => (prior.Must & bits.Must, prior.May | bits.May)
                 };
             }
             if (result is not { } value) continue;
-            value = (value.Must >> shift, value.May >> shift);
+            if (op == BehavioralOpcode.ShiftLeft)
+                value = (value.Must << shift, value.May << shift);
+            else if (op == BehavioralOpcode.ShiftRight && types[id].IsSigned)
+            {
+                // Replicate the sign bit separately in each approximation:
+                // a possible sign contributes May bits, a guaranteed sign contributes Must bits.
+                value = (unchecked((uint)((int)value.Must >> shift)), unchecked((uint)((int)value.May >> shift)));
+            }
+            else if (shift != 0)
+                value = (value.Must >> shift, value.May >> shift);
             if (masks.TryGetValue(id, out var old) && value == old) continue;
             masks[id] = value;
             if (dependents.TryGetValue(id, out List<string>? users))
@@ -266,13 +283,14 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
 
         bool TryProgression(RamLoopBound loop, string block, string id,
-            out string phiId, out long start, out long step, out long? secondSeed, out long? tailFirst,
+            out string phiId, out long start, out long step, out long? secondSeed, out long? thirdSeed, out long? tailFirst,
             int beforeOrder = int.MaxValue)
         {
             phiId = loop.InductionPhi;
             start = loop.Induction?.Start ?? 0;
             step = loop.Induction?.Stride ?? 1;
             secondSeed = null;
+            thirdSeed = null;
             tailFirst = null;
             if (MatchesCounter(loop, block, id, phiId, beforeOrder)) return true;
             if (root is null || !root.NestedLoops.IsDefault || arguments is null) return false;
@@ -287,7 +305,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 token.ThrowIfCancellationRequested();
                 if (!MatchesCounter(loop, block, id, candidate.Id, beforeOrder)) continue;
                 // Cache only within this chain so an earlier proof cannot bypass the depth limit.
-                if (!TrySecondary(candidate, out long originStart, out long originStep, out long? originSecondSeed,
+                if (!TrySecondary(candidate, out long originStart, out long originStep, out long? originSecondSeed, out long? originThirdSeed,
                         out long? originTailFirst,
                         new(StringComparer.Ordinal), new(), 0)) return false;
                 // Both progressions use this loop's iteration domain.
@@ -295,23 +313,25 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 start = originStart;
                 step = originStep;
                 secondSeed = originSecondSeed;
+                thirdSeed = originThirdSeed;
                 tailFirst = originTailFirst;
                 return true;
             }
             return false;
 
             bool TrySecondary(BehavioralBlockArgument candidate, out long initialValue, out long delta,
-                out long? affineSecondSeed, out long? affineTailFirst,
+                out long? affineSecondSeed, out long? affineThirdSeed, out long? affineTailFirst,
                 HashSet<string> active,
-                Dictionary<(string Id, int Depth), (long Start, long Step, long? SecondSeed, long? TailFirst)> cache, int depth)
+                Dictionary<(string Id, int Depth), (long Start, long Step, long? SecondSeed, long? ThirdSeed, long? TailFirst)> cache, int depth)
             {
                 initialValue = delta = 0;
                 affineSecondSeed = null;
+                affineThirdSeed = null;
                 affineTailFirst = null;
                 if (depth >= 8 || active.Contains(candidate.Id)) return false;
                 if (cache.TryGetValue((candidate.Id, depth), out var cached))
                 {
-                    (initialValue, delta, affineSecondSeed, affineTailFirst) = cached;
+                    (initialValue, delta, affineSecondSeed, affineThirdSeed, affineTailFirst) = cached;
                     return true;
                 }
                 if (!active.Add(candidate.Id)) return false;
@@ -326,6 +346,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
                 long? commonDelta = null;
                 long? commonSecondSeed = null;
+                long? commonThirdSeed = null;
                 long? commonTailFirst = null;
                 List<RecurrenceStep>? commonTransform = null;
                 string[]? commonSources = null;
@@ -445,42 +466,51 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     int trips = loop.MaximumIterations;
                     Span<long> firstInputs = stackalloc long[2];
                     Span<long> secondInputs = stackalloc long[2];
+                    Span<long> thirdInputs = stackalloc long[2];
                     Span<long> penultimateInputs = stackalloc long[2];
                     Span<long> lastInputs = stackalloc long[2];
                     Span<long> slopes = stackalloc long[2];
                     bool hasExceptionalSource = false;
+                    bool hasTwoExceptionalSource = false;
                     for (int slot = 0; slot < sources.Count; slot++)
                     {
                         var dependency = sources[slot];
                         long sourceFirst = loop.Induction?.Start ?? 0;
                         long sourceStep = loop.Induction?.Stride ?? 1;
-                        long? sourceSecondSeed = null, sourceTail = null;
+                        long? sourceSecondSeed = null, sourceThirdSeed = null, sourceTail = null;
                         if (dependency.Id != loop.InductionPhi &&
-                            !TrySecondary(dependency, out sourceFirst, out sourceStep, out sourceSecondSeed,
+                            !TrySecondary(dependency, out sourceFirst, out sourceStep, out sourceSecondSeed, out sourceThirdSeed,
                                 out sourceTail, active, cache, depth + 1)) return false;
-                        if (sourceSecondSeed.HasValue) return false;
-                        hasExceptionalSource |= sourceTail.HasValue;
-                        long sourceSecond = trips > 1 ? sourceTail ?? sourceFirst + sourceStep : sourceFirst;
-                        long sourceLast = trips > 1 ? sourceSecond + (trips - 2L) * sourceStep : sourceFirst;
+                        if (sourceThirdSeed.HasValue) return false;
+                        hasExceptionalSource |= sourceSecondSeed.HasValue || sourceTail.HasValue;
+                        hasTwoExceptionalSource |= sourceSecondSeed.HasValue;
+                        long sourceSecond = trips > 1 ? sourceSecondSeed ?? sourceTail ?? sourceFirst + sourceStep : sourceFirst;
+                        long sourceThird = trips > 2 ? sourceSecondSeed.HasValue ? sourceTail ?? sourceSecond + sourceStep
+                            : sourceSecond + sourceStep : sourceSecond;
+                        long sourceLast = trips > 2 ? sourceThird + (trips - 3L) * sourceStep : sourceSecond;
                         firstInputs[slot] = sourceFirst;
                         secondInputs[slot] = sourceSecond;
-                        penultimateInputs[slot] = trips > 2 ? sourceLast - sourceStep : sourceFirst;
+                        thirdInputs[slot] = sourceThird;
+                        penultimateInputs[slot] = trips > 3 ? sourceLast - sourceStep : trips == 3 ? sourceSecond : sourceFirst;
                         lastInputs[slot] = sourceLast;
                         slopes[slot] = sourceStep;
                     }
                     if (!TryEvaluateRecurrence(steps, firstInputs, false, out long firstUpdate) ||
                         !TryEvaluateRecurrence(steps, secondInputs, false, out long secondUpdate) ||
+                        !TryEvaluateRecurrence(steps, thirdInputs, false, out long thirdUpdate) ||
                         !TryEvaluateRecurrence(steps, penultimateInputs, false, out _) ||
                         !TryEvaluateRecurrence(steps, lastInputs, false, out _) ||
                         !TryEvaluateRecurrence(steps, slopes, true, out long step)) return false;
                     long seed = unchecked((int)(uint)initialBits);
                     bool splitSource = trips > 1 && hasExceptionalSource;
                     long? computedSecondSeed = splitSource ? firstUpdate : null;
-                    long? tailStart = splitSource ? secondUpdate :
+                    long? computedThirdSeed = splitSource && hasTwoExceptionalSource && trips > 2 ? secondUpdate : null;
+                    long? tailStart = splitSource ? hasTwoExceptionalSource ? thirdUpdate : secondUpdate :
                         trips > 1 && seed != firstUpdate - step ? firstUpdate : null;
                     if (commonDelta is long prior &&
-                        (prior != step || commonSecondSeed != computedSecondSeed || commonTailFirst != tailStart)) return false;
+                        (prior != step || commonSecondSeed != computedSecondSeed || commonThirdSeed != computedThirdSeed || commonTailFirst != tailStart)) return false;
                     commonSecondSeed = computedSecondSeed;
+                    commonThirdSeed = computedThirdSeed;
                     commonTailFirst = tailStart;
                     commonDelta = step;
                     return true;
@@ -490,6 +520,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 delta = provenDelta;
                 initialValue = unchecked((int)(uint)initialBits);
                 affineSecondSeed = commonSecondSeed;
+                affineThirdSeed = commonThirdSeed;
                 affineTailFirst = commonTailFirst;
                 // For a self recurrence the final latch value is not otherwise sampled.
                 // Transformed recurrences checked their exact last update in AcceptTransform.
@@ -499,26 +530,27 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (finalValue < int.MinValue || finalValue > int.MaxValue) return false;
                 }
                 active.Remove(candidate.Id);
-                cache[(candidate.Id, depth)] = (initialValue, delta, affineSecondSeed, affineTailFirst);
+                cache[(candidate.Id, depth)] = (initialValue, delta, affineSecondSeed, affineThirdSeed, affineTailFirst);
                 return true;
             }
         }
         bool TryComposite(RamLoopBound loop, string block, string address, int useOrder,
-            out long first, out long last, out long? secondSeed, out long? tailFirst)
+            out long first, out long last, out long? secondSeed, out long? thirdSeed, out long? tailFirst)
         {
             first = last = 0;
             secondSeed = null;
+            thirdSeed = null;
             tailFirst = null;
             if (root is null || !root.NestedLoops.IsDefault || loop.MaximumIterations <= 0) return false;
-            Dictionary<(string Id, int Before), (bool Varies, long Seed, long First, long Second, long Last, int Prefix)?> memo = new();
+            Dictionary<(string Id, int Before), (bool Varies, long Seed, long First, long Second, long Third, long Last, int Prefix)?> memo = new();
             int budget = 256;
-            (bool Varies, long Seed, long First, long Second, long Last, int Prefix)? Visit(string id, int before, int depth)
+            (bool Varies, long Seed, long First, long Second, long Third, long Last, int Prefix)? Visit(string id, int before, int depth)
             {
                 token.ThrowIfCancellationRequested();
                 if (depth >= 32 || --budget < 0) return null;
                 var key = (id, before);
                 if (memo.TryGetValue(key, out var cached)) return cached;
-                (bool Varies, long Seed, long First, long Second, long Last, int Prefix)? result = null;
+                (bool Varies, long Seed, long First, long Second, long Third, long Last, int Prefix)? result = null;
                 if (definitions.TryGetValue(id, out var definition) && definition.Block == block)
                 {
                     BehavioralInstruction instruction = definition.Instruction;
@@ -528,7 +560,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         instruction.ConstantBits is { } bits && bits >= 0 && bits <= uint.MaxValue)
                     {
                         long value = unchecked((int)(uint)bits);
-                        result = (false, value, value, value, value, 0);
+                        result = (false, value, value, value, value, value, 0);
                     }
                     else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
                              instruction.Operands is [var source])
@@ -557,6 +589,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             BehavioralOpcode.Subtract => a.Last - b.Last,
                             _ => a.Last * b.Last
                         };
+                        long w = instruction.Opcode switch
+                        {
+                            BehavioralOpcode.Add => a.Third + b.Third,
+                            BehavioralOpcode.Subtract => a.Third - b.Third,
+                            _ => a.Third * b.Third
+                        };
                         long seed = instruction.Opcode switch
                         {
                             BehavioralOpcode.Add => a.Seed + b.Seed,
@@ -568,22 +606,28 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         bool inRange = seed >= int.MinValue && seed <= int.MaxValue &&
                             (loop.MaximumIterations <= 1 || (x >= int.MinValue && x <= int.MaxValue)) &&
                             (loop.MaximumIterations <= 2 || (z >= int.MinValue && z <= int.MaxValue)) &&
+                            (loop.MaximumIterations <= 3 || (w >= int.MinValue && w <= int.MaxValue)) &&
                             y >= int.MinValue && y <= int.MaxValue;
-                        if (inRange) result = (varies, seed, x, z, y, prefix);
+                        if (inRange) result = (varies, seed, x, z, w, y, prefix);
                     }
                 }
                 else if (TryProgression(loop, block, id, out _, out long start, out long step,
-                    out long? explicitSecond, out long? explicitTail, before))
+                    out long? explicitSecond, out long? explicitThird, out long? explicitTail, before))
                 {
                     long trip1 = explicitSecond ?? explicitTail ?? start + step;
-                    long trip2 = explicitSecond is not null ? explicitTail ?? trip1 + step
-                        : explicitTail is not null ? explicitTail.Value + step : start + 2 * step;
-                    int prefix = explicitSecond is not null ? 2 : explicitTail is not null ? 1 : 0;
+                    long trip2 = explicitThird ?? (explicitSecond is not null ? explicitTail ?? trip1 + step
+                        : explicitTail is not null ? explicitTail.Value + step : start + 2 * step);
+                    long trip3 = explicitThird.HasValue && explicitTail.HasValue ? explicitTail.Value : trip2 + step;
+                    int prefix = explicitThird is not null ? 3 : explicitSecond is not null ? 2 : explicitTail is not null ? 1 : 0;
+                    if (prefix == 3 && loop.MaximumIterations > 3 && explicitTail is null) return null;
                     if (prefix == 2 && loop.MaximumIterations > 2 && explicitTail is null) return null;
                     long end = loop.MaximumIterations switch
                     {
                         1 => start,
                         2 => trip1,
+                        3 => trip2,
+                        _ when prefix == 3 && explicitTail is not null => explicitTail.Value + (long)(loop.MaximumIterations - 4) * step,
+                        _ when prefix == 3 => trip2,
                         _ when prefix == 2 && explicitTail is not null => explicitTail.Value + (long)(loop.MaximumIterations - 3) * step,
                         _ when prefix == 2 => trip1,
                         _ when prefix == 1 => explicitTail!.Value + (long)(loop.MaximumIterations - 2) * step,
@@ -592,7 +636,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     bool inRange = start >= int.MinValue && start <= int.MaxValue && end >= int.MinValue && end <= int.MaxValue &&
                         (loop.MaximumIterations <= 1 || (trip1 >= int.MinValue && trip1 <= int.MaxValue)) &&
                         (loop.MaximumIterations <= 2 || (trip2 >= int.MinValue && trip2 <= int.MaxValue));
-                    if (inRange) result = (true, start, trip1, trip2, end, prefix);
+                    inRange &= loop.MaximumIterations <= 3 || (trip3 >= int.MinValue && trip3 <= int.MaxValue);
+                    if (inRange) result = (true, start, trip1, trip2, trip3, end, prefix);
                 }
                 memo[key] = result;
                 return result;
@@ -605,6 +650,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             {
                 secondSeed = proof.First;
                 if (loop.MaximumIterations > 2) tailFirst = proof.Second;
+            }
+            else if (loop.MaximumIterations > 1 && proof.Prefix == 3)
+            {
+                secondSeed = proof.First;
+                if (loop.MaximumIterations > 2) thirdSeed = proof.Second;
+                if (loop.MaximumIterations > 3) tailFirst = proof.Third;
             }
             return true;
         }
@@ -625,6 +676,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             string? induction = null;
             long first = 0, stride = 0;
             long? secondSeed = null;
+            long? thirdSeed = null;
             long? tailFirst = null;
             int trips = 0;
             if (address.May >= target.ElementCount)
@@ -634,11 +686,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 long compositeLast = 0;
                 foreach (RamLoopBound candidate in root.AllLoops())
                     if (TryComposite(candidate, effect.BlockId, effect.IndexValueId, effect.Order,
-                        out long compositeFirst, out compositeLast, out long? compositeSecond, out long? compositeTail))
+                        out long compositeFirst, out compositeLast, out long? compositeSecond, out long? compositeThird, out long? compositeTail))
                     {
                         compositeLoop = candidate;
                         first = compositeFirst;
                         secondSeed = compositeSecond;
+                        thirdSeed = compositeThird;
                         tailFirst = compositeTail;
                         break;
                     }
@@ -658,24 +711,29 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     RamLoopBound? loop = null;
                     foreach (RamLoopBound candidate in root.AllLoops())
                         if (TryProgression(candidate, effect.BlockId, counter, out string phi, out long origin,
-                            out long delta, out long? originSecond, out long? originTail))
+                            out long delta, out long? originSecond, out long? originThird, out long? originTail))
                         {
                             loop = candidate;
                             induction = phi;
                             first = origin;
                             stride = delta;
                             secondSeed = originSecond;
+                            thirdSeed = originThird;
                             tailFirst = originTail;
                             break;
                         }
                     if (loop is null)
                         throw new InvalidDataException("Transaction index is not proven within its logical bank.");
                     trips = loop.MaximumIterations;
-                    if (trips == 1) { secondSeed = null; tailFirst = null; }
+                    if (trips == 1) { secondSeed = null; thirdSeed = null; tailFirst = null; }
                     else if (trips <= 2 && secondSeed.HasValue) tailFirst = null;
-                    if (trips > 2 && secondSeed.HasValue && tailFirst is null)
+                    if (trips <= 2) thirdSeed = null;
+                    if (trips <= 3 && thirdSeed.HasValue) tailFirst = null;
+                    if (trips > (thirdSeed.HasValue ? 3 : 2) && secondSeed.HasValue && tailFirst is null)
                         throw new InvalidDataException("Transaction induction proof is missing its affine tail.");
-                    long legacyLast = secondSeed is long second
+                    long legacyLast = thirdSeed is long third
+                        ? trips == 3 ? third : tailFirst!.Value + (long)(trips - 4) * stride
+                        : secondSeed is long second
                         ? trips <= 2 ? (trips == 1 ? first : second) : tailFirst!.Value + (long)(trips - 3) * stride
                         : tailFirst is long initialTail
                             ? trips == 1 ? first : initialTail + (long)(trips - 2) * stride
@@ -685,19 +743,23 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         var transform = steps[--count];
                         long firstProduct = first * transform.Scale;
                         long secondProduct = secondSeed is long secondValue ? secondValue * transform.Scale : 0;
+                        long thirdProduct = thirdSeed is long thirdValue ? thirdValue * transform.Scale : 0;
                         long tailProduct = tailFirst is long tail ? tail * transform.Scale : 0;
                         long lastProduct = legacyLast * transform.Scale;
                         if (firstProduct < int.MinValue || firstProduct > int.MaxValue ||
                             secondSeed.HasValue && (secondProduct < int.MinValue || secondProduct > int.MaxValue) ||
+                            thirdSeed.HasValue && (thirdProduct < int.MinValue || thirdProduct > int.MaxValue) ||
                             tailFirst.HasValue && (tailProduct < int.MinValue || tailProduct > int.MaxValue) ||
                             lastProduct < int.MinValue || lastProduct > int.MaxValue)
                             throw new InvalidDataException("Transaction induction address product overflows Int32.");
                         first = firstProduct + transform.Offset;
                         if (secondSeed is not null) secondSeed = secondProduct + transform.Offset;
+                        if (thirdSeed is not null) thirdSeed = thirdProduct + transform.Offset;
                         if (tailFirst is not null) tailFirst = tailProduct + transform.Offset;
                         legacyLast = lastProduct + transform.Offset;
                         if (first < int.MinValue || first > int.MaxValue || legacyLast < int.MinValue || legacyLast > int.MaxValue ||
                             secondSeed is < int.MinValue or > int.MaxValue ||
+                            thirdSeed is < int.MinValue or > int.MaxValue ||
                             tailFirst is < int.MinValue or > int.MaxValue)
                             throw new InvalidDataException("Transaction induction address intermediate overflows Int32.");
                     }
@@ -712,8 +774,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 if (trips > 1 && secondSeed is long secondAddress &&
                     (secondAddress < 0 || secondAddress >= target.ElementCount))
                     throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
-                int affineStart = secondSeed.HasValue ? 2 : tailFirst.HasValue ? 1 : 0;
-                if (trips > 2 && secondSeed.HasValue && tailFirst is null)
+                if (trips > 2 && thirdSeed is long thirdAddress && (thirdAddress < 0 || thirdAddress >= target.ElementCount))
+                    throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
+                int affineStart = thirdSeed.HasValue ? 3 : secondSeed.HasValue ? 2 : tailFirst.HasValue ? 1 : 0;
+                if (trips > (thirdSeed.HasValue ? 3 : 2) && secondSeed.HasValue && tailFirst is null)
                     throw new InvalidDataException("Transaction induction proof is missing its affine tail.");
                 long progressionStart = tailFirst ?? first;
                 if (trips > affineStart && (progressionStart < 0 || progressionStart >= target.ElementCount))
@@ -722,6 +786,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 stride = countInProgression <= 1 ? 0 : (last - progressionStart) / (countInProgression - 1);
                 cells = 1UL << (int)first;
                 if (trips > 1 && secondSeed is long secondCell) cells |= 1UL << (int)secondCell;
+                if (trips > 2 && thirdSeed is long thirdCell) cells |= 1UL << (int)thirdCell;
                 if (trips > affineStart) cells |= 1UL << (int)progressionStart;
                 if (stride != 0)
                     for (int trip = 1; trip < countInProgression; trip++)
@@ -737,6 +802,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             ranges[effect.IndexValueId] = new(cells, induction, first, stride, trips)
             {
                 SecondSeed = secondSeed,
+                ThirdSeed = thirdSeed,
                 TailFirst = tailFirst
             };
         }

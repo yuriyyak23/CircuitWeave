@@ -15,19 +15,35 @@ internal sealed class RamInductionAddress
     private readonly Dictionary<int, int> predecessors = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
-    private readonly record struct AddressFootprint(ulong Cells, ulong TailCells, int First, int Second, int Tail, int Step, bool Known,
-        int RingMask = -1, int RingPeriod = 0)
-    {
-        // The caller has checked membership in TailCells and a nonzero step.
-        internal int TailTrip(int cell) => 2 + (cell - Tail) / Step;
+    private const int PrefixLength = 3;
 
+    private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period)
+    {
+        internal int Map(int input) => (Move(input & Mask, Shift) ^ Flip) + Offset;
+
+        internal static int Move(int bits, int shift) => shift switch
+        {
+            >= 32 => 0,
+            < 0 => bits >>> -shift,
+            _ => bits << shift
+        };
+    }
+
+    private readonly record struct AddressFootprint(ulong Cells, int First, int Second, int Third,
+        int Tail, int Step, bool Known, RingLayout Ring = default)
+    {
         internal int CellAt(int trip)
         {
             if (trip == 0) return First;
             if (trip == 1) return Second;
-            int raw = Tail + Step * (trip - 2);
-            return RingPeriod > 0 ? raw & RingMask : raw;
+            if (trip == 2) return Third;
+            int raw = Tail + Step * (trip - PrefixLength);
+            return Ring.Period > 0 ? Ring.Map(raw) : raw;
         }
+
+        // A nonstationary unmasked progression inside the bank can visit
+        // at most 64 distinct cells. A constant tail repeats in one trip.
+        internal int Period => Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;
@@ -78,40 +94,38 @@ internal sealed class RamInductionAddress
             HasInductionInput(latch, loop.Increment);
     }
 
-    private bool TryGetProgression(RamBankAccess access, int depth, out int firstCell, out int secondCell, out int tailCell, out int cellStep)
+    private bool TryGetProgression(RamBankAccess access, int depth, out AddressFootprint proof)
     {
-        firstCell = secondCell = tailCell = cellStep = 0;
-        int phase = access.Phase;
+        proof = default;
         // The header can execute when the loop test fails, so the body trip
         // envelope cannot justify a memory access made by the header itself.
-        if (!hasInductionInputs || !predecessors.ContainsKey(phase)) return false;
+        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase)) return false;
         int trips = loop.MaximumIterations;
-        if (trips < 1) return false;
-        if (!TryResolveProgression(phase, access.IndexValue, access.Order, 256,
-                out long first, out long second, out long tail, out long last)) return false;
-        if (first < 0 || first >= depth || second < 0 || second >= depth || tail < 0 || tail >= depth || last < 0 || last >= depth) return false;
-        firstCell = (int)first;
-        secondCell = (int)second;
-        tailCell = (int)tail;
-        cellStep = trips <= 3 ? 0 : (int)((last - tail) / (trips - 3));
+        if (trips < 1 || !TryResolveProgression(access.Phase, access.IndexValue, access.Order, 256,
+                out long first, out long second, out long third, out long tail, out long last)) return false;
+        if (first < 0 || first >= depth || second < 0 || second >= depth || third < 0 || third >= depth ||
+            tail < 0 || tail >= depth || last < 0 || last >= depth) return false;
+        int step = trips <= 4 ? 0 : (int)((last - tail) / (trips - 4L));
+        proof = new(0, (int)first, (int)second, (int)third, (int)tail, step, true);
         return true;
     }
 
     private bool TryResolveProgression(int phase, string index, int order, int remaining,
-        out long firstValue, out long secondValue, out long tailValue, out long lastValue)
+        out long firstValue, out long secondValue, out long thirdValue, out long tailValue, out long lastValue)
     {
         int trips = loop.MaximumIterations;
-        var memo = new Dictionary<(int Phase, string Value, int Before), (long First, long Second, long Tail, long Last)>();
-        return TryResolve(phase, index, order, 0, out firstValue, out secondValue, out tailValue, out lastValue);
+        var memo = new Dictionary<(int Phase, string Value, int Before), (long First, long Second, long Third, long Tail, long Last)>();
+        return TryResolve(phase, index, order, 0, out firstValue, out secondValue, out thirdValue, out tailValue, out lastValue);
 
-        bool TryResolve(int at, string value, int before, int depthLevel, out long start, out long second, out long third, out long end)
+        bool TryResolve(int at, string value, int before, int depthLevel,
+            out long start, out long second, out long third, out long tail, out long end)
         {
             token.ThrowIfCancellationRequested();
-            start = second = third = end = 0;
+            start = second = third = tail = end = 0;
             var key = (at, value, before);
             if (memo.TryGetValue(key, out var cached))
             {
-                (start, second, third, end) = cached;
+                (start, second, third, tail, end) = cached;
                 return true;
             }
             // Bound stack depth and total work for malformed or very large SSA graphs.
@@ -125,11 +139,12 @@ internal sealed class RamInductionAddress
                     step = loop.Induction?.Stride ?? 1;
                     second = trips > 1 ? start + step : start;
                     third = trips > 2 ? start + 2 * step : second;
+                    tail = trips > 3 ? start + 3 * step : third;
                 }
-                else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), out start, out second, out third, out step)) return false;
-                end = trips > 2 ? third + (trips - 3L) * step : trips == 2 ? second : start;
+                else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), out start, out second, out third, out tail, out step)) return false;
+                end = trips > 3 ? tail + (trips - 4L) * step : third;
             }
-            else if (TryReadConstant(at, value, before, out long constant)) start = second = third = end = constant;
+            else if (TryReadConstant(at, value, before, out long constant)) start = second = third = tail = end = constant;
             else if (definitions.TryGetValue((at, value), out var definition))
             {
                 if (definition.Order >= before || definition.TypeIdentity != "s32" ||
@@ -137,7 +152,7 @@ internal sealed class RamInductionAddress
                 var operands = definition.ScalarOperands;
                 if (definition.Opcode is "Copy" or "UnaryPlus" && operands.Length == 1)
                 {
-                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out start, out second, out third, out end)) return false;
+                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out start, out second, out third, out tail, out end)) return false;
                 }
                 else
                 {
@@ -145,32 +160,34 @@ internal sealed class RamInductionAddress
                     if (definition.Opcode == "Multiply" &&
                         !TryReadConstant(at, operands[0], definition.Order, out _) &&
                         !TryReadConstant(at, operands[1], definition.Order, out _)) return false;
-                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out long a, out long a2, out long a3, out long b) ||
-                        !TryResolve(at, operands[1], definition.Order, depthLevel + 1, out long c, out long c2, out long c3, out long d)) return false;
-                    (start, second, third, end) = definition.Opcode switch
+                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out long a, out long a2, out long a3, out long a4, out long b) ||
+                        !TryResolve(at, operands[1], definition.Order, depthLevel + 1, out long c, out long c2, out long c3, out long c4, out long d)) return false;
+                    (start, second, third, tail, end) = definition.Opcode switch
                     {
-                        "Add" => (a + c, a2 + c2, a3 + c3, b + d),
-                        "Subtract" => (a - c, a2 - c2, a3 - c3, b - d),
-                        _ => (a * c, a2 * c2, a3 * c3, b * d)
+                        "Add" => (a + c, a2 + c2, a3 + c3, a4 + c4, b + d),
+                        "Subtract" => (a - c, a2 - c2, a3 - c3, a4 - c4, b - d),
+                        _ => (a * c, a2 * c2, a3 * c3, a4 * c4, b * d)
                     };
                 }
             }
             else
             {
                 if (!TryFollowTransfer(ref at, ref value, ref before) ||
-                    !TryResolve(at, value, before, depthLevel + 1, out start, out second, out third, out end)) return false;
+                    !TryResolve(at, value, before, depthLevel + 1, out start, out second, out third, out tail, out end)) return false;
             }
             // Every intermediate must remain signed Int32 over the full affine envelope.
-            if (start < int.MinValue || start > int.MaxValue || second < int.MinValue || second > int.MaxValue || third < int.MinValue || third > int.MaxValue || end < int.MinValue || end > int.MaxValue) return false;
-            memo[key] = (start, second, third, end);
+            if (start < int.MinValue || start > int.MaxValue || second < int.MinValue || second > int.MaxValue ||
+                third < int.MinValue || third > int.MaxValue || tail < int.MinValue || tail > int.MaxValue ||
+                end < int.MinValue || end > int.MaxValue) return false;
+            memo[key] = (start, second, third, tail, end);
             return true;
         }
     }
 
     private bool TryGetPhiProgression(string phi, HashSet<string> chain,
-        out long first, out long second, out long tail, out long step)
+        out long first, out long second, out long third, out long tail, out long step)
     {
-        first = second = tail = step = 0;
+        first = second = third = tail = step = 0;
         // Each branch carries its own active path for cycle and depth checks.
         if (phi == loop.InductionPhi || chain.Count >= 8 || !chain.Add(phi)) return false;
         RamPhaseTransfer[] inputs = headerInputs.Where(transfer => transfer.ArgumentId == phi).ToArray();
@@ -191,7 +208,7 @@ internal sealed class RamInductionAddress
         bool hasRecurrence = definitions.TryGetValue((latch, update.IncomingValueId), out var recurrence);
         if (hasRecurrence ? update.ProducerOrder != recurrence!.Order : update.ProducerOrder.HasValue) return false;
         if (TryResolveHeaderPhi(update.IncomingValueId, int.MaxValue, out string? copiedPhi))
-            return copiedPhi != phi && TryDependent([copiedPhi!], [new(Dependency: 0)], out first, out second, out tail, out step);
+            return copiedPhi != phi && TryDependent([copiedPhi!], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
         if (!hasRecurrence || recurrence!.TypeIdentity != "s32" || recurrence.ScalarOperands.IsDefault ||
             recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
 
@@ -205,7 +222,7 @@ internal sealed class RamInductionAddress
                  TryReadConstant(latch, left, recurrence.Order, out long leftConstant))
             stride = leftConstant;
         else if (TryResolveDependentTransform(update.IncomingValueId, out var sources, out var stages))
-            return TryDependent(sources, stages, out first, out second, out tail, out step);
+            return TryDependent(sources, stages, out first, out second, out third, out tail, out step);
         else return false;
 
         long last = start + (trips - 1L) * stride;
@@ -215,52 +232,57 @@ internal sealed class RamInductionAddress
             last > int.MaxValue || next < int.MinValue || next > int.MaxValue) return false;
         first = start;
         second = trips > 1 ? start + stride : start;
-        tail = trips > 2 ? start + 2 * stride : second;
+        third = trips > 2 ? start + 2 * stride : second;
+        tail = trips > 3 ? start + 3 * stride : third;
         step = stride;
         return true;
 
         bool TryDependent(IReadOnlyList<string> sources, IReadOnlyList<TransformStep> stages,
-            out long resultFirst, out long resultSecond, out long resultTail, out long resultStep)
+            out long resultFirst, out long resultSecond, out long resultThird, out long resultTail, out long resultStep)
         {
-            resultFirst = resultSecond = resultTail = resultStep = 0;
+            resultFirst = resultSecond = resultThird = resultTail = resultStep = 0;
             Span<long> firstInputs = stackalloc long[2];
             Span<long> secondInputs = stackalloc long[2];
+            Span<long> thirdInputs = stackalloc long[2];
             Span<long> penultimateInputs = stackalloc long[2];
             Span<long> lastInputs = stackalloc long[2];
             Span<long> slopes = stackalloc long[2];
             for (int slot = 0; slot < sources.Count; slot++)
             {
                 string sourcePhi = sources[slot];
-                long sourceFirst, sourceSecond, sourceTail, sourceStep;
+                long sourceFirst, sourceSecond, sourceThird, sourceTail, sourceStep;
                 if (sourcePhi == loop.InductionPhi)
                 {
                     if (!hasInductionInputs) return false;
                     sourceFirst = loop.Induction?.Start ?? 0;
                     sourceStep = loop.Induction?.Stride ?? 1;
                     sourceSecond = trips > 1 ? sourceFirst + sourceStep : sourceFirst;
-                    sourceTail = trips > 2 ? sourceSecond + sourceStep : sourceSecond;
+                    sourceThird = trips > 2 ? sourceSecond + sourceStep : sourceSecond;
+                    sourceTail = trips > 3 ? sourceThird + sourceStep : sourceThird;
                 }
                 else if (!TryGetPhiProgression(sourcePhi, new HashSet<string>(chain, StringComparer.Ordinal),
-                             out sourceFirst, out sourceSecond, out sourceTail, out sourceStep) ||
-                         (trips > 2 && sourceTail != sourceSecond + sourceStep)) return false;
-                // This equality extends the proved affine tail back to trip 1.
-                // Trip 0 is checked separately, since it can be exceptional.
-                long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep :
-                    trips == 2 ? sourceSecond : sourceFirst;
+                             out sourceFirst, out sourceSecond, out sourceThird, out sourceTail, out sourceStep) ||
+                         (trips > 3 && sourceTail != sourceThird + sourceStep)) return false;
+                // The input must be affine from trip 2: the latch shifts its
+                // two exceptional samples into visits 1 and 2 of this phi.
+                long sourceLast = trips > 3 ? sourceTail + (trips - 4L) * sourceStep : sourceThird;
                 firstInputs[slot] = sourceFirst;
                 secondInputs[slot] = sourceSecond;
-                penultimateInputs[slot] = trips > 2 ? sourceLast - sourceStep : sourceFirst;
+                thirdInputs[slot] = sourceThird;
+                penultimateInputs[slot] = trips > 3 ? sourceLast - sourceStep : sourceSecond;
                 lastInputs[slot] = sourceLast;
                 slopes[slot] = sourceStep;
             }
             if (!TryEvaluateTransform(stages, firstInputs, false, out long firstUpdate) ||
                 !TryEvaluateTransform(stages, secondInputs, false, out long secondUpdate) ||
+                !TryEvaluateTransform(stages, thirdInputs, false, out long thirdUpdate) ||
                 !TryEvaluateTransform(stages, penultimateInputs, false, out _) ||
                 !TryEvaluateTransform(stages, lastInputs, false, out _) ||
                 !TryEvaluateTransform(stages, slopes, true, out resultStep)) return false;
             resultFirst = start;
             resultSecond = trips > 1 ? firstUpdate : start;
-            resultTail = trips > 2 ? secondUpdate : resultSecond;
+            resultThird = trips > 2 ? secondUpdate : resultSecond;
+            resultTail = trips > 3 ? thirdUpdate : resultThird;
             return true;
         }
 
@@ -393,15 +415,7 @@ internal sealed class RamInductionAddress
         var b = Footprint(right, depth);
         if ((a.Cells & b.Cells) == 0) return false;
         if (!a.Known || !b.Known) return true;
-        int trips = loop.MaximumIterations;
-        if (a.RingPeriod > 0 || b.RingPeriod > 0)
-            return RingDistance(a, b, trips, sameIteration: true).HasValue;
-        if (a.First == b.First || (trips > 1 && a.Second == b.Second)) return true;
-        if (trips <= 2) return false;
-        int delta = a.Step - b.Step, difference = b.Tail - a.Tail;
-        if (delta == 0) return difference == 0;
-        int trip = difference / delta;
-        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations - 2;
+        return VisitDistance(a, b, loop.MaximumIterations, sameIteration: true).HasValue;
     }
 
     // At fixed positive II, the smallest feasible distance supplies the
@@ -417,31 +431,7 @@ internal sealed class RamInductionAddress
         var to = Footprint(consumer, depth);
         ulong common = from.Cells & to.Cells;
         if (!from.Known || !to.Known || common == 0) return null;
-        if (from.RingPeriod > 0 || to.RingPeriod > 0)
-            return RingDistance(from, to, trips, sameIteration: false);
-        int nearest = trips;
-        // The only prefix-to-prefix dependence is from trip 0 to trip 1.
-        // Every tail trip follows both prefix trips.
-        while (common != 0)
-        {
-            int cell = System.Numerics.BitOperations.TrailingZeroCount(common);
-            common &= common - 1;
-            ulong bit = 1UL << cell;
-            if (from.First == cell && to.Second == cell) return 1;
-            if ((to.TailCells & bit) == 0) continue;
-            int destinationTail = to.Step == 0 ? 2 : to.TailTrip(cell);
-            if (from.First == cell) nearest = Math.Min(nearest, destinationTail);
-            if (from.Second == cell) nearest = Math.Min(nearest, destinationTail - 1);
-            if ((from.TailCells & bit) != 0)
-            {
-                int tailOrigin = from.Step == 0 ? 2 : from.TailTrip(cell);
-                if (to.Step == 0 && tailOrigin < trips - 1 || from.Step == 0 && destinationTail > 2)
-                    return 1;
-                if (destinationTail > tailOrigin) nearest = Math.Min(nearest, destinationTail - tailOrigin);
-            }
-            if (nearest == 1) return 1;
-        }
-        return nearest < trips ? nearest : null;
+        return VisitDistance(from, to, trips, sameIteration: false);
     }
 
     private AddressFootprint Footprint(RamBankAccess access, int depth)
@@ -451,41 +441,34 @@ internal sealed class RamInductionAddress
         if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant) &&
             constant >= 0 && constant < depth)
         {
-            ulong cell = 1UL << (int)constant;
-            proof = new(cell, loop.MaximumIterations > 2 ? cell : 0, (int)constant, (int)constant, (int)constant, 0, true);
+            int cell = (int)constant;
+            proof = new(0, cell, cell, cell, cell, 0, true);
         }
-        else if (TryGetRing(access, depth, out var ring))
-            proof = ring;
-        else if (TryGetProgression(access, depth, out int first, out int second, out int tail, out int step))
+        else if (!TryGetRing(access, depth, out proof) && !TryGetProgression(access, depth, out proof))
+            proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
+
+        if (proof.Known)
         {
-            ulong tailCells = 0;
-            if (loop.MaximumIterations > 2)
-            {
-                if (step == 0) tailCells = 1UL << tail;
-                else for (int cell = 0; cell < depth; cell++)
-                {
-                    int delta = cell - tail;
-                    if (delta % step == 0 && delta / step >= 0 && delta / step < loop.MaximumIterations - 2)
-                        tailCells |= 1UL << cell;
-                }
-            }
-            proof = new(tailCells | (1UL << first) | (loop.MaximumIterations > 1 ? 1UL << second : 0), tailCells, first, second, tail, step, true);
+            ulong cells = 0;
+            int samples = proof.Period == 0 ? loop.MaximumIterations :
+                Math.Min(loop.MaximumIterations, PrefixLength + proof.Period);
+            for (int visit = 0; visit < samples; visit++)
+                cells |= 1UL << proof.CellAt(visit);
+            proof = proof with { Cells = cells };
         }
-        else proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
         footprints.Add(key, proof);
         return proof;
     }
 
-    private static int? RingDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
+    private static int? VisitDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
     {
-        // After two exceptional trips, both periodic tails repeat within
-        // their larger power-of-two period. A third cycle can only repeat a
-        // pair seen earlier. A nonstationary unmasked tail visits at most
-        // one cell per bank slot, so its entire horizon is already bounded.
-        bool hasMovingAffineTail = (from.RingPeriod == 0 && from.Step != 0) ||
-            (to.RingPeriod == 0 && to.Step != 0);
-        int period = Math.Max(from.RingPeriod, to.RingPeriod);
-        int horizon = hasMovingAffineTail ? trips : Math.Min(trips, 2 + (sameIteration ? period : 2 * period));
+        // After the prefix, both periodic tails repeat within their larger
+        // power-of-two period. A positive dependence may cross one period
+        // boundary, so include a second cycle. A moving affine tail visits
+        // at most 64 distinct in-bank cells before its proved horizon ends.
+        int period = Math.Max(from.Period, to.Period);
+        int horizon = from.Period == 0 || to.Period == 0
+            ? trips : Math.Min(trips, PrefixLength + (sameIteration ? period : 2 * period));
         Span<int> latest = stackalloc int[64];
         latest.Fill(-1);
         int nearest = trips;
@@ -517,61 +500,99 @@ internal sealed class RamInductionAddress
         int phase = access.Phase;
         int beforeAddress = access.Order;
         string addressValue = access.IndexValue;
-        RamPhaseOperation operation;
+        // Walk from the consumer backwards. The already resolved suffix is
+        // (Move(value & mask, shift) ^ flip) + offset. OR fixes selected input bits,
+        // while XOR toggles only the bits still visible through that suffix.
+        int mask = -1, shift = 0, flip = 0, offset = 0;
+        bool hasMask = false;
         int remaining = 32;
-        while (true)
+        while (remaining-- > 0)
         {
             token.ThrowIfCancellationRequested();
-            if (--remaining < 0) return false;
             if (!definitions.TryGetValue((phase, addressValue), out var definition))
             {
+                if (phase == header) break;
                 if (!TryFollowTransfer(ref phase, ref addressValue, ref beforeAddress)) return false;
                 continue;
             }
             if (definition.Order >= beforeAddress || definition.TypeIdentity != "s32" || definition.ScalarOperands.IsDefault)
                 return false;
-            if (definition.Opcode == "BitwiseAnd")
+            if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
             {
-                operation = definition;
-                break;
+                beforeAddress = definition.Order;
+                addressValue = copied;
+                continue;
             }
-            if (definition.Opcode is not ("Copy" or "UnaryPlus") ||
-                definition.ScalarOperands is not [var copied]) return false;
+            if (definition.Opcode is "ShiftLeft" or "ShiftRight" && definition.ScalarOperands is [var input, var count])
+            {
+                if (!TryReadConstant(phase, count, definition.Order, out long countBits)) return false;
+                int amount = (int)countBits & 31;
+                if (definition.Opcode == "ShiftLeft")
+                {
+                    // Count masking applies to each operation separately.
+                    mask >>>= amount;
+                    shift = Math.Min(32, shift + amount);
+                }
+                else if (amount != 0 && mask != 0)
+                {
+                    // An arithmetic right shift can replicate the sign bit.
+                    // Project only bits selected from the six known input bits.
+                    if (amount > 5 || mask < 0 || mask > (63 >> amount)) return false;
+                    mask <<= amount;
+                    shift -= amount;
+                }
+                beforeAddress = definition.Order;
+                addressValue = input;
+                continue;
+            }
+            bool lane = definition.Opcode == "Add" && mask == -1 && flip == 0 && !hasMask;
+            if (!lane && definition.Opcode is not ("BitwiseAnd" or "BitwiseOr" or "BitwiseXor")) break;
+            if (definition.ScalarOperands is not [var a, var b]) return false;
+            bool aConstant = TryReadConstant(phase, a, definition.Order, out long av);
+            bool bConstant = TryReadConstant(phase, b, definition.Order, out long bv);
+            if (aConstant == bConstant) return false;
+            int bits = (int)(aConstant ? av : bv);
+            if (lane)
+            {
+                if (bits < 0 || bits >= depth - offset) return false;
+                offset += bits;
+            }
+            else if (definition.Opcode == "BitwiseAnd")
+            {
+                mask &= bits;
+                hasMask = true;
+            }
+            else
+            {
+                flip ^= RingLayout.Move(bits & mask, shift);
+                if (definition.Opcode == "BitwiseOr") mask &= ~bits;
+            }
+            addressValue = aConstant ? b : a;
             beforeAddress = definition.Order;
-            addressValue = copied;
         }
-        if (operation.ScalarOperands is not [var a, var b]) return false;
-        bool aConstant = TryReadConstant(phase, a, operation.Order, out long av);
-        bool bConstant = TryReadConstant(phase, b, operation.Order, out long bv);
-        if (aConstant == bConstant) return false;
-        long rawMask = aConstant ? av : bv;
-        string source = aConstant ? b : a;
-        if (rawMask < 0 || rawMask >= depth) return false;
+        int possibleBits = RingLayout.Move(mask, shift) | flip;
+        if (!hasMask || possibleBits < 0 || possibleBits >= depth - offset) return false;
         long initial = loop.Induction?.Start ?? 0, stride = loop.Induction?.Stride ?? 1;
         Int128 last = (Int128)initial + (Int128)Math.Max(0, loop.MaximumIterations - 1) * stride;
         Int128 next = (Int128)initial + (Int128)loop.MaximumIterations * stride;
         if (initial < int.MinValue || initial > int.MaxValue || last < int.MinValue || last > int.MaxValue ||
             next < int.MinValue || next > int.MaxValue || stride < int.MinValue || stride > int.MaxValue) return false;
-        if (!TryResolveProgression(phase, source, operation.Order, 32,
-                out long first, out long second, out long tail, out long end)) return false;
+        if (!TryResolveProgression(phase, addressValue, beforeAddress, 32,
+                out long first, out long second, out long third, out long tail, out long end)) return false;
         int trips = loop.MaximumIterations;
-        int mask = (int)rawMask;
-        int firstCell = (int)first & mask;
-        int secondCell = (int)second & mask;
+
         // Keep the unmasked residue for carries into sparse mask bits.
         // For mask 5, input 2 and input 0 name the same cell but diverge two trips later.
         int tailResidue = (int)tail & 63;
         // The signed difference may require 33 bits. Only the low six bits
         // of the exact affine stride affect a bank with at most 64 cells.
-        int step = trips > 3 ? (int)(((end - tail) / (trips - 3L)) & 63) : 0;
+        int step = trips > 4 ? (int)(((end - tail) / (trips - 4L)) & 63) : 0;
         int modulus = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)mask + 1);
         int stepMod = step & (modulus - 1);
         int period = stepMod == 0 ? 1 : modulus / (stepMod & -stepMod);
-        ulong tailCells = 0;
-        for (int offset = 0; offset < Math.Min(trips - 2, period); offset++)
-            tailCells |= 1UL << ((tailResidue + step * offset) & mask);
-        ulong cells = tailCells | (1UL << firstCell) | (trips > 1 ? 1UL << secondCell : 0);
-        ring = new(cells, tailCells, firstCell, secondCell, tailResidue, step, true, mask, period);
+        var layout = new RingLayout(mask, shift, flip, offset, period);
+        ring = new(0, layout.Map((int)first), layout.Map((int)second), layout.Map((int)third),
+            tailResidue, step, true, layout);
         return true;
     }
 

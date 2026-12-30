@@ -327,7 +327,13 @@ internal static class TransactionLoopBound
                         {
                             var (leftOrdinal, leftMinimum, leftMaximum, leftMayBits) = Range(bitwiseLeft, depth + 1);
                             var (rightOrdinal, rightMinimum, rightMaximum, rightMayBits) = Range(bitwiseRight, depth + 1);
-                            if (leftOrdinal != rightOrdinal || leftMinimum < 0 || rightMinimum < 0) throw Invalid();
+                            if (leftOrdinal != rightOrdinal) throw Invalid();
+                            if (instruction.Opcode == BehavioralOpcode.BitwiseXor && leftMaximum < 0 && rightMaximum < 0)
+                            {
+                                uint negativeMask = PossibleBits(null, ~leftMinimum) | PossibleBits(null, ~rightMinimum);
+                                return (leftOrdinal, 0, (int)negativeMask, negativeMask);
+                            }
+                            if (leftMinimum < 0 || rightMinimum < 0) throw Invalid();
                             uint combinedMask = PossibleBits(leftMayBits, leftMaximum) | PossibleBits(rightMayBits, rightMaximum);
                             if (combinedMask > int.MaxValue) throw Invalid();
                             int combinedLower = instruction.Opcode == BehavioralOpcode.BitwiseOr

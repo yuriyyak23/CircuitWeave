@@ -2179,6 +2179,55 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 - Depth 8 and eight trips, `q=i`, `r=i&3`. Expect same-phase overlap, q→r distance 4, r→q absent. For a constant zero producer and r consumer, four trips give no positive distance, five give 1. Reverse direction gives 1 at four trips. Include affine prefix exceptions followed by stationary and descending tails. Compare all results to an independent finite enumeration.
 - Keep order for unknown source, sparse mask, unbound transfer, header access, oversized mask or unproven induction. Check hidden earlier overlap after a disjoint write, read data/guard dependencies, forwarded capture→read, read→capture, commit→capture, fixed-II conflict refusal, stalls and last commit before done.
 
+## Core QA build evidence · CS0136/C215 · BuildConfirmed Debug
+
+Редактор Codex Core. Core HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` plus local C214/C215 and name-scope fixes. The Core owner ran the authorized commands below with `--no-restore`. Initial Roslyn compilation reported two CS0136 errors in `TransactionLoopBound.cs` at lines 235 and 259. The enclosing arithmetic `amount` was renamed to `literalAmount` in that file and `TransactionFsmBir.cs` before the successful rerun.
+
+| Command | Result |
+| --- | --- |
+| `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` | Exit 0, 0 errors, 1148 warnings |
+| `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` | Exit 0, 0 errors, 1047 warnings |
+| `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` | Exit 0, 0 errors, 1896 warnings |
+| `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225a2358a81b3ac5147fee5b93643355ae17` | Exit 0, 0 errors, 6114 warnings, 25.73 s |
+
+The first three successful builds confirm the named Debug projects at `2b4ab22` plus local changes. The CLI rerun confirms Debug compilation at `58aa225`. C215 vectors remain `Synthetic/NotRun`. Tests, runtime, qualification and restore remain `NotRun`. No focused C215 dispatcher or command was identified. [Core/HB handoff](roadmap/RepairPlan/handoff-core-hb.md#core-qa-build-evidence--cs0136c215--buildconfirmed-debug).
+
+## C218 · FG-04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216/C217/C218 changes. C218 calendar proof is in `RamInductionAddress.cs`. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C218](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c218--fg-040711--m13a17).
+
+- [ ] Check `(i&3)+4` and `(i&3)|4` for eight trips. They coincide in every phase and repeat at distance 4. Check `(i&3)^1` to `i&3` for minimum positive distance 1 and `(i&3)|1` for self distance 1.
+- [ ] Exercise constant AND/OR/XOR in either operand order and nonnegative outer lane additions. Compare normalized `((source & mask) ^ flip) + offset` with ordered source and BIR evaluation. Include sparse masks and carry into selected bits.
+- [ ] Check depth ≤64, periodic horizon ≤131, disjoint low/high lanes and mixed ring/affine accesses. Unsupported layouts, invalid offsets or unknown source must retain baseline order. Verify forwarding, commit and retirement edges.
+
+The authorized CLI Debug build passed at `58aa225` plus local C216/C217/C218 changes. The command `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` returned exit 0, 0 errors, 2059 warnings, 9.14 s. `BuildConfirmed` applies to this build. Functional vectors remain `Synthetic/NotRun`. Tests, runtime, qualification and restore remain `NotRun`.
+
+## C217 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216/C217 changes. Source proof changes in `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs`. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C217](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c217--fg-0307--c06).
+
+- [ ] Check `(~(x & 7)) ^ (~(x & 3))` and `(~(x & 3)) ^ (~((x & 1) << 2))` for signed Int32 operands from the same exact formal. Both yield conservative `[0,7]`.
+- [ ] Compare source, BIR and HWIR proofs using the complemented signed minima to bound the nonnegative XOR result. Mixed-sign operands, mixed formals, dynamic negative OR and a mismatched physical shape or maximum must refuse.
+- [ ] Confirm existing literal and nonnegative profiles remain supported. Check the final loop cap and preserve typed refusal on intermediate overflow.
+
+The authorized CLI Debug build passed at `58aa225` plus local C216/C217 changes. The command `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` returned exit 0, 0 errors, 2195 warnings, 8.30 s. `BuildConfirmed` applies to this build. Functional vectors remain `Synthetic/NotRun`. Tests, runtime, qualification and restore remain `NotRun`.
+
+## C216 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216 changes in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs`, `TransactionBlockOrder.cs` and `RamInductionAddress.cs`. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C216](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c216--fg-03040711--m13a17).
+
+- [ ] With `i=0..5`, `k0=3`, `j0=1`, `z0=2`, read old values before `z=j`, `j=2*k+i`, `k=i`. Check `z=[2,1,6,1,4,7]` and `z&3=[2,1,2,1,0,3]` with self distance 2. Horizons 1 and 2 have no positive self distance. Horizons 3 and 4 give 2.
+- [ ] Compare unary and composite source/BIR proofs for three exceptional visits and the affine tail, including inputs with two exceptional visits. Compare `ThirdSeed`, tail and finite calendar against independent enumeration, including ring/affine pairs and sparse-mask carries.
+- [ ] Check signed intermediate overflow, last latch overflow, unsupported transfers and more than three exceptional visits. Preserve refusal or conservative ordering when proof fails. Check phase order, forwarding, commit and retirement.
+
+The authorized CLI Debug compilation is `BuildConfirmed` on the recorded working tree. No focused C216 runner or command was identified. Build evidence does not establish functional correctness. Tests, runtime, qualification and restore remain `NotRun`. [Build evidence](#c216-cli-debug-build-evidence).
+
+The subsequent CLI Debug build with C216 and C217 local changes also passed at `58aa225` with 0 errors and 2195 warnings in 8.30 s. The exact command and scope are recorded in [C217](#c217--fg-0307--c06--syntheticnotrun).
+
+## C216 CLI Debug build evidence
+
+Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216 changes. The Core owner ran `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal`. Exit 0, 0 errors, 3207 warnings, 19.53 s. `BuildConfirmed` applies to this CLI Debug build only.
+
 ## C215 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` plus local `RamInductionAddress.cs` changes. Status `SourceReviewed`. Core QA owns focused runner selection. [Передача C215](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c215--fg-03040711--m13a17).
@@ -2187,15 +2236,29 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 - [ ] Check both mask operand orders, two exceptional visits, stationary and descending tails, sparse masks with carries into selected bits, and mixed ring/affine accesses. Compare same-phase overlap and directed distances against finite enumeration.
 - [ ] Check the 32-node resolution limit, invalid source/transfer, out-of-range mask and signed intermediate overflow. Preserve conservative ordering when proof fails. Check capture, forwarding, commit and retirement ordering.
 
+Proposed expected values for the existing C215 comparison, pending Core QA acceptance
+
+- For the stated eight trips, raw j is [1,6,1,4,7,10,13,16]. With r=j&3 and q=i&3, r is [1,2,1,0,3,2,1,0] and q is [0,1,2,3,0,1,2,3]. No same-phase overlap. Both r→q and q→r have nearest positive distance 1.
+- With sparse masks r=j&5 and q=i&5, r is [1,4,1,4,5,0,5,0] and q is [0,1,0,1,4,5,4,5]. No same-phase overlap. Both directed distances are 1 and r self distance is 2. Retain the raw residue through the tail for carries.
+- For two trips r=j&3 has no self collision; at three trips the first and third cells match at distance 2. These are source-derived expectations for the existing request. The runner must independently compare the finite sequences and the produced schedule.
+
 Working-tree production pin at review time `src/CircuitWeave.Orchestration/RamInductionAddress.cs` SHA-256 `BAA4A42553823452252633F1DD44AD245999D8C1382B4487644DFAF4CEB339C1`. No focused C215 dispatcher or command was identified. Core QA owns the finite-enumeration comparison and refusal vectors above.
 
-Build, restore, tests, runtime and qualification remain `NotRun`.
+Adjacent runner for local projection entry checks only
 
-## CS0136 · Core QA recheck · SourceReviewed/NotRun
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --ram-bir-replay
+```
 
-Core QA owns a focused recheck of the source changes in `TransactionBoundaryProjector.cs`, `RamControlBinding.cs`, `TransactionFsmBir.cs` and `TransactionLoopBound.cs`. Review local name scopes and the earlier diagnostics against the current revision and working diff. An actual build requires explicit user authorization. Build confirmation remains `NotRun`.
+Source review shows `Run(replayOnly: true)` calls `CheckWritebackProjectionEntry` before returning. This checks straight-line refusal for a branched body and cancellation at the projection entry. It does not execute the C215 finite-enumeration comparison or establish ring-distance correctness. Matching Release outputs are required. The C215 focused command remains unavailable.
 
-Редактор Codex Core. HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2`, source review of the current local diff. In `TransactionFsmBir.cs` the enclosing pattern now uses `literalAmount` at line 235, resolving the previously identified conflict with child shift `amount` names. In `TransactionLoopBound.cs` the enclosing literal now uses `literalAmount` at line 372, with its arithmetic uses renamed consistently. The two child shift blocks retain their separate `amount` locals. The previously identified name collision is resolved in the reviewed source. Compilation remains unverified. `TransactionBoundaryProjector.cs` now uses `scalarArgument` for the copy argument. `RamControlBinding.cs` now uses `shiftAmount`, `maximumBits` and `provenRange` in the reviewed branches. No compiler diagnostics were collected in this review. Exact build verification remains subject to authorization and is `NotRun`.
+Debug compilation of the named projects is `BuildConfirmed` for the working tree recorded in [Core QA build evidence](#core-qa-build-evidence--cs0136c215--buildconfirmed-debug). Release, restore, tests, runtime and qualification remain `NotRun` for this pool.
+
+## CS0136 · Core QA recheck · BuildConfirmed Debug
+
+Core QA owns a focused recheck of the source changes in `TransactionBoundaryProjector.cs`, `RamControlBinding.cs`, `TransactionFsmBir.cs` and `TransactionLoopBound.cs`. Review local name scopes and the earlier diagnostics against the current revision and working diff. An actual build requires explicit user authorization. Build confirmation is recorded separately.
+
+Редактор Codex Core. HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2`, source review of the current local diff. In `TransactionFsmBir.cs` the enclosing pattern now uses `literalAmount` at line 235, resolving the previously identified conflict with child shift `amount` names. In `TransactionLoopBound.cs` the enclosing literal now uses `literalAmount` at line 372, with its arithmetic uses renamed consistently. The two child shift blocks retain their separate `amount` locals. The previously identified name collision is resolved in the reviewed source. The owner subsequently recorded successful Debug builds in [Core QA build evidence](#core-qa-build-evidence--cs0136c215--buildconfirmed-debug). `TransactionBoundaryProjector.cs` now uses `scalarArgument` for the copy argument. `RamControlBinding.cs` now uses `shiftAmount`, `maximumBits` and `provenRange` in the reviewed branches. No compiler diagnostics were collected in this review. Further builds require authorization.
 
 ## C214 · FG-03/07 · C06 · Synthetic/NotRun
 
@@ -2362,7 +2425,7 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 
 ### Core QA source index · C202–C214 · current working tree · NotRun
 
-Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Индекс уточняет существующие записи и не создаёт новые проверки. Хеши относятся к текущим рабочим файлам с локальными изменениями.
+Редактор Codex Core. HEAD 58aa225a2358a81b3ac5147fee5b93643355ae17. Индекс уточняет существующие записи и не создаёт новые проверки. Хеши относятся к текущим рабочим файлам с локальными изменениями.
 
 - C202 · FG-04 · Core Frontend · RoslynMemoryAccessAnalysis.cs. Evidence: Lower/upper bound transfer and refusal.
 - C203/C205/C207 · FG-03/04/07/11 · Core Frontend/calendar · RoslynMemoryAccessAnalysis.cs; BehavioralStateSnapshotTransitionInterpreter.Addresses.cs; RamInductionAddress.cs. Evidence: Ordered recurrence, signed stage overflow, directed distances.
@@ -2374,10 +2437,30 @@ Core QA должен предоставить focused entrypoint и полные
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 9298223C97A5ADAE95B1C897BBDF3A970F28A913C92E127F10CF4F34363337C8
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs EFB3E63562B0D75AB3070C33DC9D39FEE9E890701B4A77E4E6DF017E845237F0
-src/CircuitWeave.Orchestration/RamInductionAddress.cs 19998E815817209C34F18D884B0161265606CCF096032BEB8056F90B02AA5039
-src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs 1C45570BAFC7A39DEC499987EC918CDBF1938D8ECE21EEF36398FA791507DADF
-src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLoopBound.cs ADA1D4B2CEF579622F144592A3B7922AB551F93E36DB324ACCCF749D0DCCD550
-src/CircuitWeave.Orchestration/RamControlBinding.cs 0526138403635402A6A1F76766CFD0276F83C6B862634DCC7B456AE23C4D996C
+src/CircuitWeave.Orchestration/RamInductionAddress.cs BAA4A42553823452252633F1DD44AD245999D8C1382B4487644DFAF4CEB339C1
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs F4E35B012D01FCFF4BC557C5BFC054BB971D2E6C05C64714CAE8038730F3205C
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLoopBound.cs F20AA6F4DEB789563B90A3AC25B5D43DC9994ACFD2C56D24993871DFB763F3EF
+src/CircuitWeave.Orchestration/RamControlBinding.cs A53C43A64999EAC6861057351B28FADF898DD54E6780CD48E280FCD761408F1A
 src/CircuitWeave.Orchestration/RamWritebackSchedule.cs 2751CBA10B188EB486B652052364FF3D5DC0D31911EA4A7E2B77CC5885E73E79
 src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs 4CCA294BE17705CADD965F8D7B4880A2FA646DD5857167987EF73D117271F76F
 ```
+
+## C219 · FG-04/06/11 · M11/M13 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216–C219. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C219](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c219--fg-040611--m11m13).
+
+- [ ] Check `((i&3)+4)` possible cells {4,5,6,7} and `((i&1)|4)^5` {0,1}; verify same-phase disjointness and required read orders.
+- [ ] Check `((i&3)+1)` conservative mask without asserting an exact set or distance. Exercise carry chains, negative inputs and signed overflow, competing guards and phi widening.
+- [ ] Check pending commit visibility, forwarding and retirement. Unknown addresses retain baseline ordering. Full bank scheduling needs separate evidence.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C219 returned exit 0, 0 errors, 1148 warnings, 5.36 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C220 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `58aa225a2358a81b3ac5147fee5b93643355ae17` plus local C216–C220. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C220](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c220--fg-04060711--m11m13a17).
+
+- [ ] Check even/odd disjoint cells for `(i&3)<<1` and `((i&3)<<1)|1`, self distance 4 at 5 or more trips and no positive self distance before then.
+- [ ] Compare `(i<<1)&6` with `(i&3)<<1`. Check counts 33, -31 and 32, chained shifts totaling at least 32 with fixed suffix bits, unknown counts, signed bit loss and bank bounds.
+- [ ] Verify overlap, read orders, pending writes and retirement against baseline when proof is absent. Full bank scheduling remains separate.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `58aa225` plus local C216–C220 returned exit 0, 0 errors, 3207 warnings, 11.78 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.

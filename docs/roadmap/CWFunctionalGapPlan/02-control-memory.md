@@ -1,5 +1,17 @@
 # P0 · Управление Cpu.Step и память процессора
 
+### C220 · FG-04/06/07/11 · literal left shifts
+
+Executable address Must/May transfer handles literal ShiftLeft at width 32. Each count is masked with 31 before shifting both bit bounds. A missing constant retains conservative analysis. `TransactionBlockOrder.PossibleCells` and `MayOverlap` continue to feed the materializer's ports and required read orders. Unknown addresses retain baseline ordering. Full bank scheduling and visibility require separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C220 QA](../../TEST_TODO.md#c220--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C219 · FG-04/06/11 · bounded address bit proofs
+
+Executable SSA address analysis carries Must/May bits through nonnegative constant addition when signed Int32 wrap is excluded. It accounts for possible carries between the lower and upper input extremes. XOR transfers both guaranteed and possible bits. `TransactionBlockOrder.PossibleCells` and `MayOverlap` expose the proof to `TransactionFsmMaterializer.Ports` and `RequiredReadOrders`. Missing or inconclusive proofs retain baseline ordering. Full bank scheduling remains a separate proof.
+
+`((i&3)+4)` has possible cells {4,5,6,7}; `((i&1)|4)^5` has {0,1}. `((i&3)+1)` yields a conservative bit mask, not an exact set or dependence distance. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [C219 QA](../../TEST_TODO.md#c219--fg-040611--m11m13--syntheticnotrun).
+
+
 ## FG-03 · GAP-03 — CFG, runtime control и sequencer
 
 В чистом сравнении внутри `&&` или `||` допускается один уровень беззнакового деления или остатка на константу 2^k (T11). Проверка `IsPureScalarLeaf` сохраняет ограничения на делимое. Вызов с эффектами в этой позиции не допускается.
@@ -190,6 +202,14 @@ Source CFG, BIR and HWIR independently support signed Int32 AND when both dynami
 ### C211 · FG-03/07 · C06 · signed Int32 AND with a negative-capable operand
 
 The AND profile extends to two dynamic operands independently bound to one exact formal when at least one operand is proven nonnegative. It intersects MayBits (using `uint.MaxValue` for an operand that may be negative and lacks positional precision); the result maximum is capped by the intersected mask and by the maxima of nonnegative operands, never by the signed maximum of a negative-capable operand. `(~input) & (input & 7)` yields `[0,7]`; `((input & 7) - 4) & ((input & 3) << 1)` yields `[0,6]`. Two possibly negative operands, mixed formal ordinals, intermediate overflow or a modified physical shape/maximum retain typed refusal. Literal AND and strict OR/XOR profiles remain unchanged. Status `SourceReviewed`; QA `Synthetic/NotRun`; no schema or runtime claim. [Сценарии C211](../../TEST_TODO.md#c211--fg-03-07--c06--syntheticnotrun).
+
+### C217 · FG-03/07 · C06 · XOR of strictly negative signed Int32 operands
+
+Source, BIR and physical validation accept dynamic XOR when both operands are strictly negative and resolve to the same exact formal. Complementing both operands preserves XOR. The proof combines possible bits from the complemented signed minima and returns a conservative nonnegative interval. `(~(x & 7)) ^ (~(x & 3))` and `(~(x & 3)) ^ (~((x & 1) << 2))` both yield `[0,7]`. Mixed signs, mixed formals, dynamic negative OR and mismatched physical shape or maximum retain typed refusal. Existing nonnegative and literal profiles remain in force. Status `SourceReviewed`, CLI Debug `BuildConfirmed` at the recorded tree, QA `Synthetic/NotRun`. [Сценарии C217](../../TEST_TODO.md#c217--fg-0307--c06--syntheticnotrun).
+
+### C216 · FG-03/04/07/11 · control and memory proof
+
+Source and executable SSA address analysis preserve a third exceptional visit before the affine tail. The ordered proof checks signed intermediate values and the final latch. `TransactionAddressRange` records `ThirdSeed` with the existing prefix and tail fields. The RAM calendar and short-horizon cases are described in [Ф04](04-loop-banking.md#c216--fg-03040711--m13a17--three-exceptional-visits). The named CLI Debug build passed at the recorded tree. Functional vectors remain `Synthetic/NotRun`. [Сценарии C216](../../TEST_TODO.md#c216--fg-03040711--m13a17--syntheticnotrun).
 
 ### C214 · FG-03/07 · C06 · signed Int32 dynamic multiplication
 

@@ -378,8 +378,15 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             bool bitwiseConstantRight = Literal(bitwiseRight, out _);
                             if (!bitwiseConstantLeft && !bitwiseConstantRight)
                             {
-                                if (Range(bitwiseLeft, depth + 1) is not { Minimum: >= 0 } leftRange ||
-                                    Range(bitwiseRight, depth + 1) is not { Minimum: >= 0 } rightRange) return null;
+                                if (Range(bitwiseLeft, depth + 1) is not { } leftRange ||
+                                    Range(bitwiseRight, depth + 1) is not { } rightRange) return null;
+                                if (operation.Opcode == "xor" && leftRange.Maximum < 0 && rightRange.Maximum < 0)
+                                {
+                                    uint complementedMask = PossibleBits(null, ~leftRange.Minimum) |
+                                        PossibleBits(null, ~rightRange.Minimum);
+                                    return (0, (int)complementedMask, complementedMask);
+                                }
+                                if (leftRange.Minimum < 0 || rightRange.Minimum < 0) return null;
                                 uint upperBound = PossibleBits(leftRange.MayBits, leftRange.Maximum) |
                                     PossibleBits(rightRange.MayBits, rightRange.Maximum);
                                 if (upperBound > int.MaxValue) return null;

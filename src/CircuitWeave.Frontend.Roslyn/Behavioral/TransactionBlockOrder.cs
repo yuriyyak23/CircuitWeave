@@ -5,8 +5,9 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 // within one iteration, even if they combine different scalar header phis.
 internal readonly record struct TransactionAddressRange(ulong Cells, string? InductionPhi, long First, long Step, int Trips)
 {
-    // The affine part starts after zero, one or two exceptional values.
+    // The affine part starts after zero to three exceptional values.
     internal long? SecondSeed { get; init; }
+    internal long? ThirdSeed { get; init; }
     internal long? TailFirst { get; init; }
 
     internal bool IntersectsInPhase(TransactionAddressRange other)
@@ -19,13 +20,17 @@ internal readonly record struct TransactionAddressRange(ulong Cells, string? Ind
         long otherSecond = other.SecondSeed ?? other.TailFirst ?? other.First + other.Step;
         if (second == otherSecond) return true;
         if (Trips <= 2) return false;
-        long third = SecondSeed.HasValue ? TailFirst!.Value : second + Step;
-        long otherThird = other.SecondSeed.HasValue ? other.TailFirst!.Value : otherSecond + other.Step;
+        long third = ThirdSeed ?? (SecondSeed.HasValue ? TailFirst!.Value : second + Step);
+        long otherThird = other.ThirdSeed ?? (other.SecondSeed.HasValue ? other.TailFirst!.Value : otherSecond + other.Step);
+        if (third == otherThird) return true;
+        if (Trips <= 3) return false;
+        long fourth = ThirdSeed.HasValue ? TailFirst!.Value : third + Step;
+        long otherFourth = other.ThirdSeed.HasValue ? other.TailFirst!.Value : otherThird + other.Step;
         long delta = Step - other.Step;
-        long difference = otherThird - third;
+        long difference = otherFourth - fourth;
         if (delta == 0) return difference == 0;
         long trip = difference / delta;
-        return difference % delta == 0 && trip >= 0 && trip < Trips - 2;
+        return difference % delta == 0 && trip >= 0 && trip < Trips - 3;
     }
 }
 
