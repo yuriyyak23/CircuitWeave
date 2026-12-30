@@ -16,6 +16,7 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
                 "Convert" when conversion == "Reinterpret" => "Copy",
                 "Convert" when conversion is "ZeroExtend" or "SignExtend" => "Widen",
                 "ShiftRight" when !signed => "LogicalShiftRight",
+                "Divide" => signed ? "SignedDivide" : "UnsignedDivide",
                 _ => opcode
             }, operands, null);
     }
@@ -164,6 +165,45 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
                             return false;
                         result |= shifted & enabled;
                     }
+                }
+            }
+            else if (node is { Opcode: "SignedDivide" or "UnsignedDivide", Operands: [var dividend, var divisor] } division &&
+                literal(divisor, order) is { } denominator && denominator != -1 &&
+                BigInteger.Abs(denominator).IsPowerOfTwo && BigInteger.Abs(denominator) <= (BigInteger.One << 31))
+            {
+                bool signed = division.Opcode == "SignedDivide";
+                bool negative = denominator.Sign < 0;
+                if (!signed && negative) return false;
+                int distance = BitOperations.TrailingZeroCount((uint)BigInteger.Abs(denominator));
+                if (!ShiftedBit(signed ? "ShiftRight" : "LogicalShiftRight", dividend, order,
+                        bit, distance, depth, out ulong quotient)) return false;
+                if (!signed || distance == 0) result = quotient;
+                else
+                {
+                    // Arithmetic shift rounds down. Truncation toward zero adds
+                    // one exactly for a negative input with a nonzero remainder.
+                    // Negating that sum gives ~quotient + (1 - correction).
+                    ulong incoming;
+                    if (bit == 0)
+                    {
+                        if (!TryBit(dividend, order, 31, depth + 1, out ulong sign)) return false;
+                        ulong discarded = 0;
+                        for (int i = 0; i < distance && (sign & ~discarded) != 0; i++)
+                        {
+                            if (!TryBit(dividend, order, i, depth + 1, out ulong digit)) return false;
+                            discarded |= digit;
+                        }
+                        incoming = sign & discarded;
+                        if (negative) incoming = ~incoming;
+                    }
+                    else
+                    {
+                        if (!TryBit(id, before, bit - 1, depth + 1, out _)) return false;
+                        incoming = bitRows[(id, bit - 1)].Carry;
+                    }
+                    if (negative) quotient = ~quotient;
+                    result = quotient ^ incoming;
+                    carry = quotient & incoming;
                 }
             }
             else if (node is { Opcode: "Multiply", Operands: [var factor, var multiplier] } && bit < 6)

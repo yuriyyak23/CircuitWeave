@@ -923,11 +923,69 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     return TransactionAtom.Column(inputs.IndexOf(atom)) ^ (inverted ? 255 : 0);
                 }
 
+                ulong max = Mask(type.Width);
+                Int128 bias = type.IsSigned ? (Int128)1 << (type.Width - 1) : 0;
+                // Rank of the result = Start + Scale * rank of the input.
+                // Validate both endpoints after each operation, before any
+                // cancellation between the two sides of the comparison.
+                (int Id, BehavioralScalarType Type, Int128 Start, Int128 Scale)? Affine(string id, int limit)
+                {
+                    if (type.Width == 32 && definitions.TryGetValue(id, out var unary) &&
+                        unary.Block == block && unary.Instruction.Type == type &&
+                        unary.Instruction.EffectOrder is int step && step < limit &&
+                        unary.Instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus or
+                            BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement &&
+                        unary.Instruction.Operands is [var operand])
+                    {
+                        if (--visits < 0 || Affine(operand, step) is not { } term) return null;
+                        if (unary.Instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus)
+                            return term;
+                        // Complement reverses rank for both signed and unsigned words.
+                        // Signed negation adds one, so reject a reachable Int32.MinValue.
+                        Int128 pivot = max;
+                        if (unary.Instruction.Opcode == BehavioralOpcode.Negate)
+                        {
+                            if (!type.IsSigned) return null;
+                            pivot++;
+                        }
+                        Int128 reflected = pivot - term.Start;
+                        if (reflected > max || reflected - term.Scale * Mask(term.Type.Width) > max) return null;
+                        return (term.Id, term.Type, reflected, -term.Scale);
+                    }
+                    if (type.Width == 32 && definitions.TryGetValue(id, out var link) &&
+                        link.Block == block && link.Instruction.Type == type &&
+                        link.Instruction.EffectOrder is int order && order < limit &&
+                        link.Instruction.Opcode is BehavioralOpcode.Multiply or BehavioralOpcode.Add or BehavioralOpcode.Subtract &&
+                        link.Instruction.Operands is [var a, var b])
+                    {
+                        bool first = constants.ContainsKey(a);
+                        string literal = first ? a : b;
+                        if (--visits < 0 || !constants.TryGetValue(literal, out ulong bits) || bits > max ||
+                            !definitions.TryGetValue(literal, out var factor) || factor.Block != block ||
+                            factor.Instruction.Type != type || factor.Instruction.EffectOrder is not int position ||
+                            position >= order || Affine(first ? b : a, order) is not { } inner) return null;
+                        Int128 k = type.IsSigned ? (Int128)Signed(bits, 32) : (Int128)bits;
+                        Int128 value = inner.Start - bias, coefficient = inner.Scale;
+                        switch (link.Instruction.Opcode)
+                        {
+                            case BehavioralOpcode.Add: value += k; break;
+                            case BehavioralOpcode.Subtract when first: value = k - value; coefficient = -coefficient; break;
+                            case BehavioralOpcode.Subtract: value -= k; break;
+                            default: value *= k; coefficient *= k; break;
+                        }
+                        value += bias;
+                        Int128 endpoint = value + coefficient * Mask(inner.Type.Width);
+                        if (value < 0 || value > max || endpoint < 0 || endpoint > max) return null;
+                        return (inner.Id, inner.Type, value, coefficient);
+                    }
+                    if (NumericOperand(block, id, limit, type, ref visits) is not { } input) return null;
+                    return (input.Id, input.Type, (Int128)input.Offset, (Int128)1);
+                }
+
                 bool reverse = constants.TryGetValue(lhs, out ulong raw);
                 if (!reverse && !constants.TryGetValue(rhs, out raw))
                 {
-                    if (NumericOperand(block, lhs, at, type, ref visits) is not { } x ||
-                        NumericOperand(block, rhs, at, type, ref visits) is not { } y) return null;
+                    if (Affine(lhs, at) is not { } x || Affine(rhs, at) is not { } y) return null;
                     bool equality = comparison.Opcode is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual;
                     bool negated = comparison.Opcode is BehavioralOpcode.NotEqual or
                         BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual;
@@ -936,38 +994,45 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (!equality && comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.GreaterThan
                         or BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual)) return null;
                     if (swap) (x, y) = (y, x);
-                    if (x.Id == y.Id)
+                    if (x.Scale != y.Scale)
                     {
-                        bool same = equality ? x.Offset == y.Offset : x.Offset < y.Offset;
+                        // Different slopes still describe a unary predicate
+                        // when both expressions read the same latched input.
+                        if (x.Id == y.Id)
+                            return Unary(x.Id, x.Type, x.Scale - y.Scale, y.Start - x.Start, equality, negated);
+                        if (y.Scale == 0)
+                            return Unary(x.Id, x.Type, x.Scale, y.Start - x.Start, equality, negated);
+                        if (x.Scale == 0)
+                            return Unary(y.Id, y.Type, -y.Scale, y.Start - x.Start, equality, negated);
+                        return null;
+                    }
+                    if (x.Id == y.Id || x.Scale == 0)
+                    {
+                        bool same = equality ? x.Start == y.Start : x.Start < y.Start;
                         return (same ^ negated) ? 255 : 0;
+                    }
+                    Int128 delta = y.Start - x.Start;
+                    Int128 divisor = x.Scale;
+                    if (divisor < 0)
+                    {
+                        divisor = -divisor;
+                        (x, y) = (y, x);
+                    }
+                    // Integer division truncates toward zero. For negative
+                    // differences that already gives the strict upper cut.
+                    Int128 difference = delta / divisor;
+                    if (delta % divisor != 0)
+                    {
+                        if (equality) return negated ? 255 : 0;
+                        if (delta > 0) difference++;
                     }
                     return Bind(new TransactionAtom(x.Id, x.Type.Width, x.Type.IsSigned, equality,
                         Right: y.Id, RightWidth: y.Type.Width, RightSigned: y.Type.IsSigned,
-                        Difference: (Int128)y.Offset - x.Offset), negated);
+                        Difference: difference), negated);
                 }
-                ulong max = Mask(type.Width);
-                string variable = reverse ? rhs : lhs;
-                int variableLimit = at;
-                Int128 scale = 1;
-                if (type.Width == 32 && definitions.TryGetValue(variable, out var product) &&
-                    product.Instruction is { Opcode: BehavioralOpcode.Multiply, Operands: [var m, var n],
-                        EffectOrder: int productOrder })
-                {
-                    if (constants.ContainsKey(m)) (m, n) = (n, m);
-                    if (!constants.TryGetValue(n, out ulong multiplier) || multiplier > max ||
-                        !definitions.TryGetValue(n, out var factor) || factor.Block != block ||
-                        factor.Instruction.Type != type || factor.Instruction.EffectOrder is not int position ||
-                        position >= productOrder) return null;
-                    scale = type.IsSigned ? (Int128)Signed(multiplier, 32) : (Int128)multiplier;
-                    variable = m;
-                    variableLimit = productOrder;
-                }
-                if (raw > max || NumericOperand(block, variable, variableLimit, type, ref visits) is not { } parameter)
-                    return null;
+                if (raw > max || Affine(reverse ? rhs : lhs, at) is not { } parameter) return null;
                 var stored = parameter.Type;
-                ulong offset = parameter.Offset;
-                Int128 bias = type.IsSigned ? (Int128)1 << (type.Width - 1) : 0;
-                Int128 start = ((Int128)offset - bias) * scale + bias;
+                Int128 scale = parameter.Scale, start = parameter.Start;
                 Int128 end = start + (Int128)Mask(stored.Width) * scale;
                 if (start < 0 || start > max || end < 0 || end > max) return null;
                 // Flipping the sign bit maps the entire signed domain to
@@ -990,30 +1055,34 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     }
                     if (rank == 0) return invert ? 255 : 0;
                 }
-                // Invert the monotone map in rank space. Equality needs
-                // exact divisibility, whereas a strict bound rounds up.
-                if (scale == 0)
+                return Unary(parameter.Id, stored, scale, (Int128)rank - start, equal, invert);
+
+                int? Unary(int ordinal, BehavioralScalarType sourceType, Int128 coefficient,
+                    Int128 threshold, bool equality, bool negated)
                 {
-                    bool match = equal ? start == rank : start < rank;
-                    return (match ^ invert) ? 255 : 0;
+                    if (coefficient == 0)
+                    {
+                        bool match = equality ? threshold == 0 : threshold > 0;
+                        return (match ^ negated) ? 255 : 0;
+                    }
+                    bool decreasing = coefficient < 0;
+                    Int128 stride = decreasing ? -coefficient : coefficient;
+                    Int128 last = Mask(sourceType.Width);
+                    Int128 distance = decreasing ? threshold + last * stride : threshold;
+                    if (distance < 0 || distance > last * stride || (equality && distance % stride != 0))
+                    {
+                        bool match = !equality && distance > last * stride;
+                        return (match ^ negated) ? 255 : 0;
+                    }
+                    Int128 cut = (distance + stride - 1) / stride;
+                    if (!equality && cut == 0) return negated ? 255 : 0;
+                    if (decreasing)
+                    {
+                        cut = equality ? last - cut : last - cut + 1;
+                        if (!equality) negated = !negated;
+                    }
+                    return Bind(new(ordinal, sourceType.Width, sourceType.IsSigned, equality, (ulong)cut), negated);
                 }
-                bool decreasing = scale < 0;
-                Int128 stride = decreasing ? -scale : scale;
-                Int128 distance = (Int128)rank - (decreasing ? end : start);
-                Int128 last = Mask(stored.Width);
-                if (distance < 0 || distance > last * stride || (equal && distance % stride != 0))
-                {
-                    bool match = !equal && distance > last * stride;
-                    return (match ^ invert) ? 255 : 0;
-                }
-                Int128 cut = (distance + stride - 1) / stride;
-                if (!equal && cut == 0) return invert ? 255 : 0;
-                if (decreasing)
-                {
-                    cut = equal ? last - cut : last - cut + 1;
-                    if (!equal) invert = !invert;
-                }
-                return Bind(new(parameter.Id, stored.Width, stored.IsSigned, equal, (ulong)cut), invert);
             }
 
             int? Evaluate(string id, int limit)
@@ -1372,67 +1441,220 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
         // Independent of the existing convolution budget: an unsuccessful
         // joint projection must not exhaust the older address proof.
-        int remainingAssignments = 0;
+        int remainingAssignments = 0, remainingPrefixes = 0, remainingAlternatives = 0;
+        static bool ProjectedBinary(BehavioralOpcode opcode) => opcode is
+            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or BehavioralOpcode.Divide or
+            BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor or
+            BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight;
+
         ulong ProjectExpression(string block, string id, int before, BehavioralScalarType type,
-            List<TransactionAtom> atoms, int rows, int elementCount)
+            List<TransactionAtom> atoms, int rows, int elementCount, string? incomingBlock,
+            (ImmutableArray<TransactionSelector> Tests, int Assignment, string Scope)? binding,
+            ImmutableDictionary<string, string>? parents = null,
+            ImmutableDictionary<(string? Scope, TransactionSelector Test), bool>? selections = null)
         {
-            if (atoms.Count == 0 || remainingAssignments <= 0) return 0;
-            List<(int Id, int Width, bool Signed)> sources = new(2);
+            if (remainingAssignments <= 0) return 0;
+            string? splitJoin = null;
+            (string? Scope, TransactionSelector Test)? splitTest = null;
+            List<(int Id, int Width, bool Signed)> sources = new(3);
             int visits = 32;
-            Func<Int128, Int128, Int128?>? Build(string value, int limit)
+            bool selectedArm = false;
+            TransactionCellExpression.Evaluator? Build(string scope, string value, int limit, BehavioralScalarType word)
             {
-                if (--visits < 0 || !types.TryGetValue(value, out var actual) || actual != type) return null;
+                if (--visits < 0 || !types.TryGetValue(value, out var actual) || actual != word) return null;
+                if (arguments.TryGetValue(value, out var phi) && phi.BlockId == scope &&
+                    scope != function.Body.EntryBlock && ForwardJoin(scope) &&
+                    predecessors[scope].SetEquals(phi.IncomingByPredecessor.Keys))
+                {
+                    // A predecessor supplied by the outer partition applies only
+                    // to that join. Resolve every earlier join independently.
+                    string? chosen = scope == block ? incomingBlock : null;
+                    chosen ??= parents?.GetValueOrDefault(scope);
+                    if (chosen is null)
+                    {
+                        foreach (string parent in predecessors[scope])
+                        {
+                            if (binding is { } row && !AllowsEdge(parent, scope, row.Tests, row.Assignment)) continue;
+                            if (chosen is not null)
+                            {
+                                // Preserve the single-source proof for a value
+                                // forwarded unchanged through a large diamond.
+                                int probe = visits;
+                                if (NumericOperand(scope, value, limit, word, ref probe) is { } common)
+                                {
+                                    visits = probe;
+                                    return Leaf(common, word);
+                                }
+                                splitJoin = scope;
+                                return null;
+                            }
+                            chosen = parent;
+                        }
+                    }
+                    if (chosen is not null && phi.IncomingByPredecessor.TryGetValue(chosen, out var incoming))
+                    {
+                        selectedArm |= predecessors[scope].Count > 1;
+                        return Build(chosen, incoming, int.MaxValue, word);
+                    }
+                    return null;
+                }
                 if (definitions.TryGetValue(value, out var link))
                 {
-                    if (link.Block != block || link.Instruction.EffectOrder is not int at || at >= limit)
+                    if (link.Block != scope || link.Instruction.EffectOrder is not int at || at >= limit)
                         return null;
                     var node = link.Instruction;
+                    if (node.Opcode == BehavioralOpcode.Select &&
+                        node.Operands is [var test, var yes, var no] &&
+                        types.TryGetValue(test, out var condition) && condition.IsBoolean &&
+                        (!definitions.TryGetValue(test, out var producer) ||
+                         producer.Block == scope && producer.Instruction.EffectOrder is int position && position < at))
+                    {
+                        var predicate = SelectorRoot(scope, test, at);
+                        var selector = (predicate.Test.Stable ? null : scope, predicate.Test);
+                        bool? implied = binding is { } choice && (choice.Scope == scope || predicate.Test.Stable)
+                            ? ImpliedChoice(predicate.Test, choice.Tests, choice.Assignment) : null;
+                        if (implied is not bool take &&
+                            (selections is null || !selections.TryGetValue(selector, out take)))
+                        {
+                            splitTest = selector;
+                            return null;
+                        }
+                        selectedArm = true;
+                        return Build(scope, (take ^ predicate.Inverted) ? yes : no, at, word);
+                    }
                     if (constants.TryGetValue(value, out ulong bits) && bits <= uint.MaxValue)
                     {
-                        Int128 literal = type.IsSigned ? (Int128)Signed(bits, 32) : (Int128)bits;
-                        return (_, _) => literal;
+                        Int128 literal = word.IsSigned ? (Int128)Signed(bits, 32) : (Int128)bits;
+                        return _ => literal;
                     }
                     if (node.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
-                        node.Operands is [var input]) return Build(input, at);
-                    if (node.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply &&
-                        node.Operands is [var lhs, var rhs])
+                        node.Operands is [var input]) return Build(scope, input, at, word);
+                    if (node.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement &&
+                        node.Operands is [var operand])
                     {
-                        if (Build(lhs, at) is not { } left || Build(rhs, at) is not { } right) return null;
-                        return (x, y) =>
+                        if (Build(scope, operand, at, word) is not { } inner) return null;
+                        return ranks =>
                         {
-                            if (left(x, y) is not Int128 a || right(x, y) is not Int128 b) return null;
+                            if (inner(ranks) is not Int128 n) return null;
+                            if (node.Opcode == BehavioralOpcode.OnesComplement)
+                                return word.IsSigned ? ~n : uint.MaxValue - n;
+                            if (!word.IsSigned || n == int.MinValue) return null;
+                            return -n;
+                        };
+                    }
+                    if (ProjectedBinary(node.Opcode) && node.Operands is [var lhs, var rhs])
+                    {
+                        if (!types.TryGetValue(rhs, out var rightType) ||
+                            (node.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight && !rightType.IsSigned) ||
+                            !BehavioralScalarOperationRules.HasValidSignature(node.Opcode, [word, rightType], word) ||
+                            Build(scope, lhs, at, word) is not { } left || Build(scope, rhs, at, rightType) is not { } right) return null;
+                        return ranks =>
+                        {
+                            if (left(ranks) is not Int128 a || right(ranks) is not Int128 b) return null;
+                            if (node.Opcode == BehavioralOpcode.Divide && (b == 0 || a == int.MinValue && b == -1))
+                                return null;
+                            // C# shifts operate on the original word, even in checked contexts.
+                            if (node.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
+                            {
+                                int count = (int)(b & 31);
+                                bool shiftLeft = node.Opcode == BehavioralOpcode.ShiftLeft;
+                                if (word.IsSigned) return BehavioralScalarOperationRules.ShiftAddressCell((int)a, count, shiftLeft);
+                                return shiftLeft ? (uint)a << count : (uint)a >> count;
+                            }
                             Int128 result = node.Opcode switch
                             {
                                 BehavioralOpcode.Add => a + b,
                                 BehavioralOpcode.Subtract => a - b,
+                                BehavioralOpcode.Divide => a / b,
+                                BehavioralOpcode.BitwiseAnd => a & b,
+                                BehavioralOpcode.BitwiseOr => a | b,
+                                BehavioralOpcode.BitwiseXor => a ^ b,
                                 _ => a * b
                             };
                             // No intermediate wrap, even if a later
                             // operation would bring it back into the bank.
-                            if (type.IsSigned ? result < int.MinValue || result > int.MaxValue :
+                            if (word.IsSigned ? result < int.MinValue || result > int.MaxValue :
                                 result < 0 || result > uint.MaxValue) return null;
                             return result;
                         };
                     }
                 }
-                if (NumericOperand(block, value, limit, type, ref visits) is not { } leaf) return null;
-                var key = (leaf.Id, leaf.Type.Width, leaf.Type.IsSigned);
-                if (!sources.Contains(key))
-                {
-                    if (sources.Count == 2) return null;
-                    sources.Add(key);
-                }
-                bool first = sources[0] == key;
-                Int128 adjustment = (Int128)leaf.Offset - (type.IsSigned ? (Int128)1 << 31 : 0);
-                return (x, y) => (first ? x : y) + adjustment;
+                if (NumericOperand(scope, value, limit, word, ref visits) is not { } leaf) return null;
+                return Leaf(leaf, word);
             }
 
-            if (Build(id, before) is not { } evaluate || sources.Count == 0) return 0;
-            var expression = new TransactionCellExpression(evaluate, remainingAssignments, token);
+            TransactionCellExpression.Evaluator? Leaf(
+                (int Id, BehavioralScalarType Type, ulong Offset) leaf, BehavioralScalarType word)
+            {
+                var key = (leaf.Id, leaf.Type.Width, leaf.Type.IsSigned);
+                int index = sources.IndexOf(key);
+                if (index < 0)
+                {
+                    if (sources.Count == TransactionCellExpression.MaxSources) return null;
+                    index = sources.Count;
+                    sources.Add(key);
+                }
+                Int128 adjustment = (Int128)leaf.Offset - (word.IsSigned ? (Int128)1 << 31 : 0);
+                return ranks => ranks[index] + adjustment;
+            }
+
+            if (Build(block, id, before, type) is not { } evaluate)
+            {
+                // Retry the entire root, not just this operand. Sibling phis
+                // must agree on their edge, and repeated tests on polarity.
+                ulong union = 0;
+                if (splitJoin is { } join)
+                {
+                    parents ??= ImmutableDictionary<string, string>.Empty;
+                    foreach (string parent in predecessors[join].Order(StringComparer.Ordinal))
+                    {
+                        if (binding is { } row && !AllowsEdge(parent, join, row.Tests, row.Assignment)) continue;
+                        if (remainingAlternatives-- <= 0) return 0;
+                        token.ThrowIfCancellationRequested();
+                        List<TransactionAtom> inputs = new(atoms);
+                        int possible = rows;
+                        if (edgeFacts.TryGetValue((parent, join), out var facts))
+                            foreach (var fact in facts) possible &= TransactionGuard.Active(fact, inputs);
+                        if ((possible & TransactionAtom.Feasible(inputs)) == 0) continue;
+                        ulong arm = ProjectExpression(block, id, before, type, inputs, possible, elementCount,
+                            incomingBlock, binding, parents.Add(join, parent), selections);
+                        if (arm == 0) return 0;
+                        union |= arm;
+                    }
+                }
+                else if (splitTest is { } selector)
+                {
+                    selections ??= ImmutableDictionary<(string?, TransactionSelector), bool>.Empty;
+                    for (int bit = 0; bit < 2; bit++)
+                    {
+                        if (remainingAlternatives-- <= 0) return 0;
+                        token.ThrowIfCancellationRequested();
+                        List<TransactionAtom> inputs = new(atoms);
+                        int possible = rows & TransactionGuard.Active(new TransactionGuard(selector.Test, bit != 0), inputs);
+                        if ((possible & TransactionAtom.Feasible(inputs)) == 0) continue;
+                        ulong arm = ProjectExpression(block, id, before, type, inputs, possible, elementCount,
+                            incomingBlock, binding, parents, selections.Add(selector, bit != 0));
+                        if (arm == 0) return 0;
+                        union |= arm;
+                    }
+                }
+                return union;
+            }
+            var expression = new TransactionCellExpression(evaluate, sources, remainingAssignments, remainingPrefixes, token);
+            if (sources.Count == 0)
+            {
+                ulong singleton = 0;
+                if (!selectedArm) return 0;
+                bool valid = expression.Include(ReadOnlySpan<Int128>.Empty, elementCount, ref singleton);
+                remainingAssignments = expression.Remaining;
+                return valid ? singleton : 0;
+            }
+            if (atoms.Count == 0 && !selectedArm) return 0;
             var rootInput = sources[0];
             ulong cells = TransactionAtom.ProjectCells(atoms, rows, rootInput.Id, rootInput.Width,
-                rootInput.Signed, 0, false, elementCount, sources.Count == 2 ? sources[1] : null, expression);
+                rootInput.Signed, 0, false, elementCount, expression: expression);
             remainingAssignments = expression.Remaining;
+            remainingPrefixes = expression.RemainingPrefixes;
             return cells;
         }
 
@@ -1479,9 +1701,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     // Bound the actual address expression under the current
                     // Select/phi row. Never use an effect enable to justify
                     // the physical bank range, even for a disabled read.
-                    if (!shiftCount && (binding.HasValue || entryFacts.ContainsKey(block)) &&
-                        instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Convert or
-                            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply)
+                    bool composite = ProjectedBinary(instruction.Opcode) ||
+                        instruction.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement;
+                    if (!shiftCount && (composite ||
+                        (binding.HasValue || incomingBlock is not null || entryFacts.ContainsKey(block)) &&
+                        instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Convert))
                     {
                         int projectionBudget = 32;
                         string inputId = id;
@@ -1522,6 +1746,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         int rows = 255;
                         if (binding is { } bound)
                             rows = BindRow(bound.Tests, bound.Assignment, atoms);
+                        if (incomingBlock is not null && edgeFacts.TryGetValue((incomingBlock, block), out var incomingFacts))
+                            foreach (var fact in incomingFacts)
+                                rows &= TransactionGuard.Active(fact, atoms);
                         // Unlike an effect enable, these conditions are
                         // necessary on every path reaching the definition.
                         if (entryFacts.TryGetValue(block, out var necessary))
@@ -1545,9 +1772,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                                 return true;
                             }
                         }
-                        if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply)
+                        if (composite)
                         {
-                            ulong image = ProjectExpression(block, id, before, instruction.Type, atoms, rows, elementCount);
+                            ulong image = ProjectExpression(block, id, before, instruction.Type, atoms, rows,
+                                elementCount, incomingBlock, binding);
                             if (image != 0)
                             {
                                 selectedCells = image;
@@ -1726,6 +1954,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             int trips = 0;
             int selectedBudget = 64, pairBudget = 4096;
             remainingAssignments = 4096;
+            remainingAlternatives = 64;
+            remainingPrefixes = remainingAssignments * TransactionCellExpression.MaxSources;
             bool selectedAddress = false;
             ImmutableDictionary<string, ulong>? cellsByParent = null;
             // Bind all block arguments to the same predecessor. For example,

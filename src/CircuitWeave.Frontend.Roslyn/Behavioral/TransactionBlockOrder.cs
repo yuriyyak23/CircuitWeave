@@ -5,16 +5,75 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 // Evaluate a checked address tree on a joint assignment, so repeated
 // occurrences of an input cannot silently choose different values.
 internal sealed class TransactionCellExpression(
-    Func<Int128, Int128, Int128?> evaluate, int budget, CancellationToken token)
+    TransactionCellExpression.Evaluator evaluate, IReadOnlyList<(int Id, int Width, bool Signed)> sources,
+    int budget, int prefixBudget, CancellationToken token)
 {
+    internal const int MaxSources = 6;
+    internal delegate Int128? Evaluator(ReadOnlySpan<Int128> ranks);
+    internal IReadOnlyList<(int Id, int Width, bool Signed)> Sources { get; } = sources;
     internal int Remaining { get; private set; } = budget;
+    internal int RemainingPrefixes { get; private set; } = prefixBudget;
 
-    internal bool Include(Int128 x, Int128 y, int depth, ref ulong cells)
+    internal bool Include(ReadOnlySpan<Int128> ranks, int depth, ref ulong cells)
     {
         if (Remaining <= 0) return false;
         if ((Remaining-- & 63) == 0) token.ThrowIfCancellationRequested();
-        if (evaluate(x, y) is not Int128 cell || cell < 0 || cell >= depth) return false;
+        if (evaluate(ranks) is not Int128 cell || cell < 0 || cell >= depth) return false;
         cells |= 1UL << (int)cell;
+        return true;
+    }
+
+    internal bool Project(ReadOnlySpan<int> slots, int constrainedSlots,
+        ReadOnlySpan<(int From, int To, Int128 Weight)> edges,
+        ReadOnlySpan<Int128> lower, ReadOnlySpan<Int128> ceiling, int depth, ref ulong cells)
+    {
+        // Independent inputs multiply the minimum required work. Divide the
+        // budget instead of multiplying domains that may each span 64 bits.
+        Int128 capacity = Remaining, widest = 1;
+        foreach (int slot in slots)
+        {
+            Int128 size = ceiling[slot] - lower[slot] + 1;
+            if (size <= 0) return false;
+            if (slot >= constrainedSlots) capacity /= size;
+            else widest = Int128.Max(widest, size);
+            if (widest > capacity) return false;
+        }
+
+        // Bound j - i for all pairs, including paths through guard-only slots.
+        int n = lower.Length;
+        Span<Int128> bounds = stackalloc Int128[(MaxSources + 1) * (MaxSources + 1)];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                bounds[i * n + j] = i == j ? 0 : lower[j] - ceiling[i];
+        foreach (var (from, to, weight) in edges)
+            bounds[from * n + to] = Int128.Max(bounds[from * n + to], weight);
+        for (int k = 0; k < n; k++)
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++)
+                    bounds[i * n + j] = Int128.Max(bounds[i * n + j], bounds[i * n + k] + bounds[k * n + j]);
+
+        Span<Int128> ranks = stackalloc Int128[MaxSources];
+        return Visit(slots, bounds, n, ranks[..slots.Length], 0, depth, ref cells);
+    }
+
+    private bool Visit(ReadOnlySpan<int> slots, ReadOnlySpan<Int128> bounds, int n,
+        Span<Int128> ranks, int level, int depth, ref ulong cells)
+    {
+        if (level == slots.Length) return Include(ranks, depth, ref cells);
+        int slot = slots[level];
+        Int128 start = bounds[slot], end = -bounds[slot * n];
+        for (int i = 0; i < level; i++)
+        {
+            start = Int128.Max(start, ranks[i] + bounds[slots[i] * n + slot]);
+            end = Int128.Min(end, ranks[i] - bounds[slot * n + slots[i]]);
+        }
+        for (Int128 rank = start; rank <= end; rank++)
+        {
+            if (RemainingPrefixes <= 0) return false;
+            if ((--RemainingPrefixes & 255) == 0) token.ThrowIfCancellationRequested();
+            ranks[level] = rank;
+            if (!Visit(slots, bounds, n, ranks, level + 1, depth, ref cells)) return false;
+        }
         return true;
     }
 }
@@ -79,7 +138,7 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
         bool signed, Int128 displacement, bool reverse, int depth,
         (int Id, int Width, bool Signed)? second = null, TransactionCellExpression? expression = null)
     {
-        if (inputs.Count is < 1 or > 3 || rows == 0 || depth is < 1 or > 64) return 0;
+        if (inputs.Count > 3 || (inputs.Count == 0 && expression is null) || rows == 0 || depth is < 1 or > 64) return 0;
         FeasibleRelations(inputs, rows, (ordinal, width, signed, displacement, reverse, depth, second, expression), out ulong cells);
         return cells;
     }
@@ -92,8 +151,8 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
             (int Id, int Width, bool Signed)? Second, TransactionCellExpression? Expression)? projection, out ulong cells)
     {
         cells = 0;
-        Span<(int Id, int Width, bool Signed)> keys = stackalloc (int, int, bool)[7];
-        Span<Int128> upper = stackalloc Int128[7];
+        Span<(int Id, int Width, bool Signed)> keys = stackalloc (int, int, bool)[TransactionCellExpression.MaxSources + 1];
+        Span<Int128> upper = stackalloc Int128[TransactionCellExpression.MaxSources + 1];
         upper[0] = 0;
         int count = 1;
         Span<int> left = stackalloc int[3], right = stackalloc int[3];
@@ -117,7 +176,26 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
             if (test.Equal) equalities |= 1 << i;
         }
         int target = 0, subtract = 0;
-        if (projection is { } query)
+        int constrainedSlots = count;
+        Span<int> slots = stackalloc int[TransactionCellExpression.MaxSources];
+        if (projection is { Expression: { } tree })
+        {
+            if (tree.Sources.Count < 1 || tree.Sources.Count > slots.Length) return 0;
+            slots = slots[..tree.Sources.Count];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                var source = tree.Sources[i];
+                if (source.Id < 0 || source.Width is < 1 or > 64) return 0;
+                int index = keys[1..count].IndexOf(source);
+                if (index >= 0) slots[i] = index + 1;
+                else
+                {
+                    if (count == keys.Length) return 0;
+                    slots[i] = Slot(keys, upper, ref count, source.Id, source.Width, source.Signed);
+                }
+            }
+        }
+        else if (projection is { } query)
         {
             for (int i = 1; i < count; i++)
                 if (keys[i] == (query.Id, query.Width, query.Signed)) target = i;
@@ -130,8 +208,8 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
             }
         }
         Span<(int From, int To, Int128 Weight)> edges = stackalloc (int, int, Int128)[6];
-        Span<Int128> lower = stackalloc Int128[7];
-        Span<Int128> ceiling = stackalloc Int128[7];
+        Span<Int128> lower = stackalloc Int128[TransactionCellExpression.MaxSources + 1];
+        Span<Int128> ceiling = stackalloc Int128[TransactionCellExpression.MaxSources + 1];
         int allowed = 0;
         int combinations = 1 << inputs.Count;
         for (int row = 0; row < combinations; row++)
@@ -184,25 +262,11 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
                     }
                     if (address.Expression is { } expression)
                     {
-                        // Prune pairs with both directions of the proved
-                        // difference. Independent bounds alone lose x == y.
-                        Int128 minDelta = DifferenceLower(edges[..n], lower[..count], ceiling, target, subtract);
-                        Int128 maxDelta = -DifferenceLower(edges[..n], lower[..count], ceiling, subtract, target);
-                        if (ceiling[target] - lower[target] >= expression.Remaining)
+                        if (!expression.Project(slots, constrainedSlots, edges[..n], lower[..count],
+                                ceiling[..count], address.Depth, ref cells))
                         {
                             cells = 0;
                             return 0;
-                        }
-                        for (Int128 x = lower[target]; x <= ceiling[target]; x++)
-                        {
-                            Int128 start = Int128.Max(lower[subtract], x + minDelta);
-                            Int128 end = Int128.Min(ceiling[subtract], x + maxDelta);
-                            for (Int128 y = start; y <= end; y++)
-                                if (!expression.Include(x, y, address.Depth, ref cells))
-                                {
-                                    cells = 0;
-                                    return 0;
-                                }
                         }
                         if (choice == 0) break;
                         continue;
@@ -232,7 +296,7 @@ internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool
         static Int128 DifferenceLower(ReadOnlySpan<(int From, int To, Int128 Weight)> edges,
             ReadOnlySpan<Int128> lower, ReadOnlySpan<Int128> ceiling, int origin, int target)
         {
-            Span<Int128> distance = stackalloc Int128[7];
+            Span<Int128> distance = stackalloc Int128[TransactionCellExpression.MaxSources + 1];
             for (int i = 0; i < lower.Length; i++) distance[i] = lower[i] - ceiling[origin];
             distance[origin] = 0;
             for (int pass = 1; pass < lower.Length; pass++)
@@ -552,29 +616,52 @@ internal sealed record TransactionBlockOrder(
             Effects.GetValueOrDefault(readOrder) is not BehavioralMemoryReadOperation read ||
             write.TargetId != read.TargetId)
             throw new InvalidDataException("RAM forwarding requires an ordered write/read pair in one bank.");
-        if (!MayOverlap(write.IndexValueId, read.IndexValueId)) return false;
-        if (GuardSelectors is { } selectors && (write.GuardValueId is not null || read.GuardValueId is not null))
+        return MayConflict(write, write.GuardValueId, read, read.GuardValueId);
+    }
+
+    // Only the local scheduling edge is optional. The physical commit,
+    // lane reservations and serialized memory-version graph remain intact.
+    internal bool NeedsCommitOrder(int from, int to, RamMemoryHazard hazard)
+    {
+        if (from >= to || !Effects.TryGetValue(from, out var prior) ||
+            Effects.GetValueOrDefault(to) is not BehavioralMemoryWriteOperation write ||
+            prior.BlockId != write.BlockId || prior.TargetId != write.TargetId) return true;
+        return (prior, hazard) switch
+        {
+            (BehavioralMemoryReadOperation read, RamMemoryHazard.War) =>
+                MayConflict(read, read.GuardValueId, write, write.GuardValueId),
+            (BehavioralMemoryWriteOperation earlier, RamMemoryHazard.Waw) =>
+                MayConflict(earlier, earlier.GuardValueId, write, write.GuardValueId),
+            _ => true
+        };
+    }
+
+    private bool MayConflict(BehavioralMemoryOperation left, string? leftGuard,
+        BehavioralMemoryOperation right, string? rightGuard)
+    {
+        if (!MayOverlap(left.IndexValueId, right.IndexValueId)) return false;
+        if (GuardSelectors is { } selectors && (leftGuard is not null || rightGuard is not null))
         {
             TransactionGuard? Guard(string? id) =>
                 id is not null && selectors.TryGetValue(id, out var guard) ? guard : null;
-            var w = Guard(write.GuardValueId);
-            var r = Guard(read.GuardValueId);
+            var w = Guard(leftGuard);
+            var r = Guard(rightGuard);
             if (TransactionGuard.Exclusive(w, r)) return false;
             ulong ActiveCells(string address)
             {
                 if (AddressRanges is not { } ranges || !ranges.TryGetValue(address, out var range)) return ulong.MaxValue;
                 return range.Cells & (range.CellsByCondition?.EnabledCells(w, r) ?? ulong.MaxValue);
             }
-            if ((ActiveCells(write.IndexValueId) & ActiveCells(read.IndexValueId)) == 0) return false;
+            if ((ActiveCells(left.IndexValueId) & ActiveCells(right.IndexValueId)) == 0) return false;
             // Separate unions lose correlations. A shared selector can swap
             // the two active addresses even when both unions cover both cells.
             if ((w.HasValue || r.HasValue) && AddressRanges is { } known &&
-                known.TryGetValue(write.IndexValueId, out var from) && from.CellsByCondition is { } a &&
-                known.TryGetValue(read.IndexValueId, out var to) && to.CellsByCondition is { } b &&
-                a.Block == write.BlockId && b.Block == read.BlockId && a.Disjoint(b, w, r)) return false;
+                known.TryGetValue(left.IndexValueId, out var from) && from.CellsByCondition is { } a &&
+                known.TryGetValue(right.IndexValueId, out var to) && to.CellsByCondition is { } b &&
+                a.Block == left.BlockId && b.Block == right.BlockId && a.Disjoint(b, w, r)) return false;
         }
-        return Guards?.Disjoint(write.GuardValueId, writeOrder, read.GuardValueId, readOrder,
-                write.IndexValueId, read.IndexValueId) != true;
+        return Guards?.Disjoint(leftGuard, left.Order, rightGuard, right.Order,
+                left.IndexValueId, right.IndexValueId) != true;
     }
 
     internal static TransactionBlockOrder Create(BehavioralFunctionBodyBlock block,

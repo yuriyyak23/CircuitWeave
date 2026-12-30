@@ -230,6 +230,9 @@ internal static class RamScheduleProjection
                     // WAW constrain the physical commit, with ordered same-edge writes.
                     if (dependency.Hazard == RamMemoryHazard.Raw) continue;
                     RamScheduledMemoryAccess from = memory.Accesses[dependency.From];
+                    RamScheduledMemoryAccess to = memory.Accesses[dependency.To];
+                    if (from.Bank == to.Bank && from.Region == to.Region &&
+                        !order.NeedsCommitOrder(from.Order, to.Order, dependency.Hazard)) continue;
                     edges.Add(new(accessOps[dependency.From], accessOps[dependency.To],
                         from.OutputVersion is null ? 1 : 0, 0,
                         from.OutputVersion is null ? ScheduleDependenceKind.EffectOrder : ScheduleDependenceKind.Control));

@@ -273,8 +273,8 @@ internal sealed partial class RamInductionAddress
     {
         condition = default;
         int trips = loop.MaximumIterations;
-        bool leftAffine = TryOperand(left, out var a);
-        bool rightAffine = TryOperand(right, out var b);
+        bool leftAffine = TryUnsignedOperand(left, out var a);
+        bool rightAffine = TryUnsignedOperand(right, out var b);
         if (!leftAffine && !rightAffine) return false;
         if (leftAffine && rightAffine)
         {
@@ -289,45 +289,65 @@ internal sealed partial class RamInductionAddress
         if (!TryGetPeriodicSamples(leftAffine ? right : left, false, out var samples, out int period)) return false;
         return TryMixedWindows(samples, period, moving.At, moving.Tail, moving.Step, !leftAffine,
             (x, y) => CompareUnsigned(opcode, x, y) ^ invert, out condition);
+    }
 
-        bool TryOperand(RamBankAccess use, out (Func<int, long> At, long Tail, long Step) result)
+    // Store word bits as signed representatives. A continuous signed tail
+    // needs at most one sign cut when interpreted as unsigned by the caller.
+    private readonly record struct WordProgression(int First, int Second, int Third, long Tail, long Step)
+    {
+        internal long At(int t) => t switch
         {
-            result = default;
-            int phase = use.Phase, limit = use.Order;
-            string value = use.IndexValue;
+            0 => First, 1 => Second, 2 => Third,
+            _ => Tail + (t - (long)PrefixLength) * Step
+        };
+    }
+
+    private bool TryUnsignedOperand(RamBankAccess use, out WordProgression result)
+    {
+        int remaining = 32;
+        long span = Math.Max(0L, loop.MaximumIterations - PrefixLength - 1L);
+        return Resolve(use.Phase, use.IndexValue, use.Order, out result);
+
+        bool Resolve(int phase, string value, int limit, out WordProgression word)
+        {
+            word = default;
+            if (--remaining < 0) return false;
+            token.ThrowIfCancellationRequested();
             if (TryReadWordConstant(phase, value, limit, out int literal))
             {
-                result = (_ => literal, literal, 0);
+                word = new(literal, literal, literal, literal, 0);
                 return true;
             }
-            for (int remaining = 32; remaining > 0; remaining--)
+            if (!definitions.TryGetValue((phase, value), out var node))
+                return TryFollowTransfer(ref phase, ref value, ref limit) && Resolve(phase, value, limit, out word);
+            if (node.Order >= limit || node.TypeIdentity != "u32" || node.ScalarOperands.IsDefault ||
+                node.Bank.HasValue || node.IsWrite) return false;
+            if (node.ScalarOperands is [var input])
             {
-                token.ThrowIfCancellationRequested();
-                if (!definitions.TryGetValue((phase, value), out var node))
-                {
-                    if (!TryFollowTransfer(ref phase, ref value, ref limit)) return false;
-                    continue;
-                }
-                if (node.Order >= limit || node.TypeIdentity != "u32" || node.ScalarOperands.IsDefault ||
-                    node.ScalarOperands is not [var input]) return false;
                 if (node.Opcode is "Copy" or "UnaryPlus")
-                {
-                    value = input;
-                    limit = node.Order;
-                    continue;
-                }
+                    return WordType(phase, input, node.Order) == "u32" && Resolve(phase, input, node.Order, out word);
                 if (node.Opcode != "Convert" || node.ScalarConversion != "Reinterpret" ||
                     WordType(phase, input, node.Order) != "s32" ||
                     !TryResolveProgression(phase, input, node.Order, 256, out long first, out long second,
-                        out long third, out long tail, out long last)) return false;
-                long span = trips - PrefixLength - 1L;
-                if (span > 0 && (last - tail) % span != 0) return false;
-                long step = span > 0 ? (last - tail) / span : 0;
-                result = (t => t switch { 0 => first, 1 => second, 2 => third,
-                    _ => tail + (t - (long)PrefixLength) * step }, tail, step);
+                        out long third, out long tail, out long last) ||
+                    span > 0 && (last - tail) % span != 0) return false;
+                word = new((int)first, (int)second, (int)third, tail, span > 0 ? (last - tail) / span : 0);
                 return true;
             }
-            return false;
+            if (node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
+                node.ScalarOperands is not [var lhs, var rhs] ||
+                WordType(phase, lhs, node.Order) != "u32" || WordType(phase, rhs, node.Order) != "u32" ||
+                !Resolve(phase, lhs, node.Order, out var a) || !Resolve(phase, rhs, node.Order, out var b) ||
+                node.Opcode == "Multiply" && a.Step != 0 && b.Step != 0) return false;
+
+            // These operations are affine modulo 2^32 on the entire tail.
+            // Recover a signed lift and reject any later signed wrap.
+            int Sample(int t) => ApplyAddressOperation(node.Opcode, (int)a.At(t), (int)b.At(t));
+            long start = Sample(PrefixLength);
+            long stride = span == 0 ? 0 : Sample(PrefixLength + 1) - start;
+            if (start + stride * span is < int.MinValue or > int.MaxValue) return false;
+            word = new(Sample(0), Sample(1), Sample(2), start, stride);
+            return true;
         }
     }
 

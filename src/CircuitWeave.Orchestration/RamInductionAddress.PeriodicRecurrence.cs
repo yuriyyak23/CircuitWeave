@@ -273,6 +273,15 @@ internal sealed partial class RamInductionAddress
                     _ => null
                 };
             }
+            if (node.Opcode == "Divide" && node.ScalarOperands is [var dividend, var divisor])
+            {
+                if (!TryDivision(phase, node.Order, node.TypeIdentity, dividend, divisor,
+                        out string division, out int denominator) ||
+                    Compile(phase, dividend, node.Order, depth + 1) is not { } numerator) return null;
+                // Equal low bits alone do not imply equal future quotients.
+                width = 32;
+                return () => ApplyAddressOperation(division, numerator(), denominator);
+            }
             if (node.Opcode is not ("Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or
                 "BitwiseXor" or "ShiftLeft" or "ShiftRight") || node.ScalarOperands is not [var a, var b])
                 return null;
