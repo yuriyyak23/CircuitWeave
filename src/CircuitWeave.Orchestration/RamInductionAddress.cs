@@ -272,11 +272,16 @@ internal sealed class RamInductionAddress
                     stages.Reverse();
                     return stages.Count > 0;
                 }
-                if (stages.Count >= 8) return false;
                 if (!definitions.TryGetValue((latch, value), out var node) || node.Order >= before ||
-                    node.TypeIdentity != "s32" || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
-                    node.ScalarOperands.IsDefault || node.ScalarOperands.Length != 2) return false;
-                string a = node.ScalarOperands[0], b = node.ScalarOperands[1];
+                    node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault) return false;
+                if ((node.Opcode is "Copy" or "UnaryPlus") && node.ScalarOperands is [var copied])
+                {
+                    value = copied;
+                    before = node.Order;
+                    continue;
+                }
+                if (stages.Count >= 8 || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
+                    node.ScalarOperands is not [var a, var b]) return false;
                 bool aConstant = TryReadConstant(latch, a, node.Order, out long aValue);
                 bool bConstant = TryReadConstant(latch, b, node.Order, out long bValue);
                 if (aConstant == bConstant) return false;
@@ -289,7 +294,6 @@ internal sealed class RamInductionAddress
                 value = chain;
                 before = node.Order;
             }
-            return false;
         }
 
         bool TryResolveHeaderPhi(string operand, int producerOrder, out string? target)

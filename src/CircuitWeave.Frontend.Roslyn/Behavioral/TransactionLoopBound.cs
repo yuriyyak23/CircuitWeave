@@ -257,7 +257,13 @@ internal static class TransactionLoopBound
                         if (unarySource.Type != induction.Type || unarySource.Type is not { Width: 32, IsSigned: true } ||
                             unarySource.EffectOrder is not int unarySourceOrder || unarySourceOrder >= order)
                             throw Invalid();
-                        var (unaryOrdinal, unaryMinimum, unaryMaximum) = Range(unarySource, depth + 1);
+                        var (unaryOrdinal, unaryMinimum, unaryMaximum) =
+                            instruction.Opcode == BehavioralOpcode.OnesComplement && unarySource is
+                                { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int complementOrdinal } &&
+                            (uint)complementOrdinal < (uint)boundary.Parameters.Count &&
+                            boundary.Parameters[complementOrdinal].Ordinal == complementOrdinal &&
+                            boundary.Parameters[complementOrdinal].Type == unarySource.Type
+                                ? (complementOrdinal, int.MinValue, int.MaxValue) : Range(unarySource, depth + 1);
                         if (instruction.Opcode == BehavioralOpcode.OnesComplement)
                             return (unaryOrdinal, ~unaryMaximum, ~unaryMinimum);
                         if (unaryMinimum == int.MinValue) throw Invalid();
@@ -339,7 +345,9 @@ internal static class TransactionLoopBound
                             throw Invalid();
                         if (formal.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
                             BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
-                            BehavioralOpcode.BitwiseXor or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
+                            BehavioralOpcode.BitwiseXor or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft or
+                            BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement ||
+                            formal is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
                         {
                             var (maskedOrdinal, _, _) = Range(formal, depth + 1);
                             return (maskedOrdinal, 0, (int)maskBits);

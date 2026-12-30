@@ -123,7 +123,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     Type.SpecialType: SpecialType.System_Int32 } unary &&
                 unary.OperatorKind is UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation)
             {
-                if (Range(unary.Operand, depth + 1, allowFullSignedInput: true) is not { } unarySource) return null;
+                if (Range(unary.Operand, depth + 1,
+                        allowFullSignedInput: unary.OperatorKind == UnaryOperatorKind.BitwiseNegation) is not { } unarySource)
+                    return null;
                 if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
                     return (~unarySource.Maximum, ~unarySource.Minimum);
                 return unarySource.Minimum == int.MinValue

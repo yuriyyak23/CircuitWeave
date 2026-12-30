@@ -329,12 +329,12 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         }
                         if (operation.Opcode == "not" && operation.Operands is [var unaryOperand])
                         {
-                            if (nodes.GetValueOrDefault(unaryOperand) is not HwRegisterNode
-                                    { Type: { Width: 32, Signedness: HwSignedness.Signed } } &&
-                                nodes.GetValueOrDefault(unaryOperand) is not HwOperationNode
-                                    { ResultType: { Width: 32, Signedness: HwSignedness.Signed }, Overflow: HwOverflowMode.Wrap,
-                                      Faults: HwFaultSemantics.None }) return null;
-                            if (Range(unaryOperand, depth + 1) is not { } complementRange) return null;
+                            unaryOperand = Select(unaryOperand, $"cw_pc_{boundPhase}");
+                            (int Minimum, int Maximum)? operand = unaryOperand == argument &&
+                                nodes.GetValueOrDefault(unaryOperand) is HwRegisterNode
+                                    { Type: { Width: 32, Signedness: HwSignedness.Signed } }
+                                ? (int.MinValue, int.MaxValue) : Range(unaryOperand, depth + 1);
+                            if (operand is not { } complementRange) return null;
                             return (~complementRange.Maximum, ~complementRange.Minimum);
                         }
                         if (operation.Opcode == "and" && operation.Operands is [var firstMask, var secondMask])

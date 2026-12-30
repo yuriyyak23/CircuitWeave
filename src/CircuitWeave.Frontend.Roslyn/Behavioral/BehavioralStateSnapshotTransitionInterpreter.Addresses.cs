@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal static partial class BehavioralStateSnapshotTransitionInterpreter
@@ -338,7 +340,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
                     if (SourcePhi(updateId, int.MaxValue) is { } direct)
                     {
-                        if (!AcceptTransform(direct, ImmutableArray<(BehavioralOpcode, int, bool)>.Empty)) return false;
+                        if (!AcceptTransform(direct, ImmutableArray<(long, long)>.Empty)) return false;
                         continue;
                     }
                     if (!definitions.TryGetValue(updateId, out var update) || update.Block != latchBlock ||
@@ -394,19 +396,19 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
                                 instruction.Operands is [var copied]) return Visit(copied, order);
                             if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
-                                instruction.Operands is not [var left, var right]) return false;
-                            bool leftConstant = Constant(left, order, out long leftValue);
-                            bool rightConstant = Constant(right, order, out long rightValue);
-                            if (leftConstant == rightConstant) return false;
-                            string child = leftConstant ? right : left;
-                            int constant = (int)(leftConstant ? leftValue : rightValue);
-                            if ((leftConstant ? leftValue : rightValue) is < int.MinValue or > int.MaxValue ||
+                                instruction.Operands is not [var operationLeft, var operationRight]) return false;
+                            bool operationLeftIsConstant = Constant(operationLeft, order, out long operationLeftValue);
+                            bool operationRightIsConstant = Constant(operationRight, order, out long operationRightValue);
+                            if (operationLeftIsConstant == operationRightIsConstant) return false;
+                            string child = operationLeftIsConstant ? operationRight : operationLeft;
+                            int constant = (int)(operationLeftIsConstant ? operationLeftValue : operationRightValue);
+                            if ((operationLeftIsConstant ? operationLeftValue : operationRightValue) is < int.MinValue or > int.MaxValue ||
                                 (instruction.Opcode == BehavioralOpcode.Multiply && constant == 0) || foundOperations.Length >= 8 ||
                                 !Visit(child, order)) return false;
                             (long stageScale, long stageOffset) = instruction.Opcode switch
                             {
                                 BehavioralOpcode.Add => (1, constant),
-                                BehavioralOpcode.Subtract when leftConstant => (-1, constant),
+                                BehavioralOpcode.Subtract when operationLeftIsConstant => (-1, constant),
                                 BehavioralOpcode.Subtract => (1, -(long)constant),
                                 _ => (constant, 0)
                             };
@@ -436,26 +438,18 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             return false;
                         // A two-prefix source would need a third exceptional destination value.
                         if (sourceSecondSeed is not null) return false;
-                        Int128 scale = 1;
+                        Int128 wideDelta = sourceStep;
                         foreach (var operation in operations)
                         {
-                            if (operation.Opcode == BehavioralOpcode.Multiply) scale *= operation.Constant;
-                            else if (operation.Opcode == BehavioralOpcode.Subtract && operation.ConstantLeft) scale = -scale;
-                            if (scale < -(Int128)uint.MaxValue || scale > uint.MaxValue) return false;
+                            wideDelta *= operation.Scale;
+                            if (wideDelta < -(Int128)uint.MaxValue || wideDelta > uint.MaxValue) return false;
                         }
-                        Int128 wideDelta = scale * sourceStep;
-                        if (wideDelta < -(long)uint.MaxValue || wideDelta > uint.MaxValue) return false;
                         bool TryApply(long source, out long value)
                         {
                             Int128 current = source;
                             foreach (var operation in operations)
                             {
-                                current = operation.Opcode switch
-                                {
-                                    BehavioralOpcode.Add => current + operation.Constant,
-                                    BehavioralOpcode.Subtract => operation.ConstantLeft ? operation.Constant - current : current - operation.Constant,
-                                    _ => current * operation.Constant
-                                };
+                                current = current * operation.Scale + operation.Offset;
                                 if (current < int.MinValue || current > int.MaxValue) { value = 0; return false; }
                             }
                             value = (long)current;
