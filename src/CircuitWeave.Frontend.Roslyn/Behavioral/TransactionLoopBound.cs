@@ -293,7 +293,8 @@ internal static class TransactionLoopBound
                             uint rightBits = rightMinimum < 0 && rightMayBits is null
                                 ? uint.MaxValue : PossibleBits(rightMayBits, rightMaximum);
                             uint combinedBits = leftBits & rightBits;
-                            int combinedUpper = (int)Math.Min(combinedBits, (uint)int.MaxValue);
+                            if (combinedBits > int.MaxValue) throw Invalid();
+                            int combinedUpper = (int)combinedBits;
                             if (leftMinimum >= 0) combinedUpper = Math.Min(combinedUpper, leftMaximum);
                             if (rightMinimum >= 0) combinedUpper = Math.Min(combinedUpper, rightMaximum);
                             return (leftOrdinal, 0, combinedUpper, combinedBits);

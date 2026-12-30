@@ -352,8 +352,11 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                 if (Range(a, depth + 1) is not { } leftRange ||
                                     Range(b, depth + 1) is not { } rightRange ||
                                     leftRange.Minimum < 0 && rightRange.Minimum < 0) return null;
-                                uint combinedMask = PossibleBits(leftRange.MayBits, leftRange.Maximum) &
-                                    PossibleBits(rightRange.MayBits, rightRange.Maximum);
+                                uint leftMask = leftRange.MayBits ?? (leftRange.Minimum < 0 ? uint.MaxValue :
+                                    PossibleBits(null, leftRange.Maximum));
+                                uint rightMask = rightRange.MayBits ?? (rightRange.Minimum < 0 ? uint.MaxValue :
+                                    PossibleBits(null, rightRange.Maximum));
+                                uint combinedMask = leftMask & rightMask;
                                 if (combinedMask > int.MaxValue) return null;
                                 int upperBound = (int)combinedMask;
                                 if (leftRange.Minimum >= 0) upperBound = Math.Min(upperBound, leftRange.Maximum);

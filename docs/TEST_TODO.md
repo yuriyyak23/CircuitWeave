@@ -2067,6 +2067,16 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
 
+## C211 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `0a840f90349ec17604135c120ff9fa3b59b9fa06` plus local BIR/HWIR changes in `TransactionLoopBound.cs` and `RamControlBinding.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner not identified. [Передача C211](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c211--fg-03-07--c06).
+
+- [ ] With signed Int32 dynamic AND operands independently proven from one exact formal and at least one proven nonnegative, check `(~input) & (input & 7)` → `[0,7]` and `((input & 7) - 4) & ((input & 3) << 1)` → `[0,6]`.
+- [ ] For a negative-capable operand, use known MayBits or `uint.MaxValue` when positional precision is absent; do not cap by that operand's signed maximum. Cap result by the intersection mask and every nonnegative operand maximum; lower bound stays 0.
+- [ ] Two possibly negative operands, mixed formal ordinals, intermediate overflow or modified physical shape/maximum must refuse. Literal AND and strict OR/XOR behavior must remain unchanged.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
 ## C207 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `85e400633489891c8343d78c5da06d0d2221265f` plus local source/BIR/calendar changes in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` and `RamInductionAddress.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner/command not identified. [Передача C207](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c207--fg-03-04-07-11--m13a17).
