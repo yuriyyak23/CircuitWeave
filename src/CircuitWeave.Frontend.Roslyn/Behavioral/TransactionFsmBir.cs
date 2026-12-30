@@ -232,10 +232,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             IOperation left = Ungroup(binary.LeftOperand), right = Ungroup(binary.RightOperand);
             bool constantLeft = left.ConstantValue is { HasValue: true, Value: int };
             IOperation literal = constantLeft ? left : right;
-            if (literal.ConstantValue is not { HasValue: true, Value: int amount })
+            if (literal.ConstantValue is not { HasValue: true, Value: int literalAmount })
             {
-                if (binary.OperatorKind == BinaryOperatorKind.Multiply ||
-                    Range(left, depth + 1) is not { } a || Range(right, depth + 1) is not { } b) return null;
+                if (Range(left, depth + 1) is not { } a || Range(right, depth + 1) is not { } b) return null;
+                if (binary.OperatorKind == BinaryOperatorKind.Multiply)
+                {
+                    var (productMin, productMax) = TransactionLoopBound.ProductBounds(
+                        a.Minimum, a.Maximum, b.Minimum, b.Maximum);
+                    return productMin >= int.MinValue && productMax <= int.MaxValue
+                        ? ((int)productMin, (int)productMax, null) : null;
+                }
                 long low = binary.OperatorKind == BinaryOperatorKind.Add
                     ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
                 long high = binary.OperatorKind == BinaryOperatorKind.Add
@@ -243,14 +249,14 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high, null) : null;
             }
             var range = Range(constantLeft ? right : left, depth + 1);
-            if (range is not { } operand) return null;
-            long lo = operand.Minimum, hi = operand.Maximum;
+            if (range is not { } operandRange) return null;
+            long lo = operandRange.Minimum, hi = operandRange.Maximum;
             (long lower, long upper) = binary.OperatorKind switch
             {
-                BinaryOperatorKind.Add => (lo + amount, hi + amount),
-                BinaryOperatorKind.Subtract when constantLeft => (amount - hi, amount - lo),
-                BinaryOperatorKind.Subtract => (lo - amount, hi - amount),
-                BinaryOperatorKind.Multiply => (Math.Min(lo * amount, hi * amount), Math.Max(lo * amount, hi * amount)),
+                BinaryOperatorKind.Add => (lo + literalAmount, hi + literalAmount),
+                BinaryOperatorKind.Subtract when constantLeft => (literalAmount - hi, literalAmount - lo),
+                BinaryOperatorKind.Subtract => (lo - literalAmount, hi - literalAmount),
+                BinaryOperatorKind.Multiply => (Math.Min(lo * literalAmount, hi * literalAmount), Math.Max(lo * literalAmount, hi * literalAmount)),
                 _ => throw new InvalidOperationException()
             };
             return lower >= int.MinValue && upper <= int.MaxValue ? ((int)lower, (int)upper, null) : null;

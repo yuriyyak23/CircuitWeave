@@ -16,10 +16,18 @@ internal sealed class RamInductionAddress
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
     private readonly record struct AddressFootprint(ulong Cells, ulong TailCells, int First, int Second, int Tail, int Step, bool Known,
-        int RingMask = -1, int RingStart = 0, int RingStep = 0, int RingPeriod = 0)
+        int RingMask = -1, int RingPeriod = 0)
     {
         // The caller has checked membership in TailCells and a nonzero step.
         internal int TailTrip(int cell) => 2 + (cell - Tail) / Step;
+
+        internal int CellAt(int trip)
+        {
+            if (trip == 0) return First;
+            if (trip == 1) return Second;
+            int raw = Tail + Step * (trip - 2);
+            return RingPeriod > 0 ? raw & RingMask : raw;
+        }
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;
@@ -79,15 +87,22 @@ internal sealed class RamInductionAddress
         if (!hasInductionInputs || !predecessors.ContainsKey(phase)) return false;
         int trips = loop.MaximumIterations;
         if (trips < 1) return false;
-        var memo = new Dictionary<(int Phase, string Value, int Before), (long First, long Second, long Tail, long Last)>();
-        int remaining = 256;
-        if (!TryResolve(phase, access.IndexValue, access.Order, 0, out long first, out long second, out long tail, out long last)) return false;
+        if (!TryResolveProgression(phase, access.IndexValue, access.Order, 256,
+                out long first, out long second, out long tail, out long last)) return false;
         if (first < 0 || first >= depth || second < 0 || second >= depth || tail < 0 || tail >= depth || last < 0 || last >= depth) return false;
         firstCell = (int)first;
         secondCell = (int)second;
         tailCell = (int)tail;
         cellStep = trips <= 3 ? 0 : (int)((last - tail) / (trips - 3));
         return true;
+    }
+
+    private bool TryResolveProgression(int phase, string index, int order, int remaining,
+        out long firstValue, out long secondValue, out long tailValue, out long lastValue)
+    {
+        int trips = loop.MaximumIterations;
+        var memo = new Dictionary<(int Phase, string Value, int Before), (long First, long Second, long Tail, long Last)>();
+        return TryResolve(phase, index, order, 0, out firstValue, out secondValue, out tailValue, out lastValue);
 
         bool TryResolve(int at, string value, int before, int depthLevel, out long start, out long second, out long third, out long end)
         {
@@ -439,13 +454,8 @@ internal sealed class RamInductionAddress
             ulong cell = 1UL << (int)constant;
             proof = new(cell, loop.MaximumIterations > 2 ? cell : 0, (int)constant, (int)constant, (int)constant, 0, true);
         }
-        else if (TryGetRing(access, depth, out int ringMask, out int ringStart, out int ringStep, out int ringPeriod, out ulong ringCells))
-        {
-            int ringFirst = RingCell(ringMask, ringStart, ringStep, 0);
-            int ringSecond = loop.MaximumIterations > 1 ? RingCell(ringMask, ringStart, ringStep, 1) : ringFirst;
-            int ringTail = loop.MaximumIterations > 2 ? RingCell(ringMask, ringStart, ringStep, 2) : ringSecond;
-            proof = new(ringCells, ringCells, ringFirst, ringSecond, ringTail, 0, true, ringMask, ringStart, ringStep, ringPeriod);
-        }
+        else if (TryGetRing(access, depth, out var ring))
+            proof = ring;
         else if (TryGetProgression(access, depth, out int first, out int second, out int tail, out int step))
         {
             ulong tailCells = 0;
@@ -468,73 +478,41 @@ internal sealed class RamInductionAddress
 
     private static int? RingDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
     {
-        int minimumDistance = sameIteration ? 0 : 1;
-        if (from.RingPeriod > 0 && to.RingPeriod > 0)
-        {
-            // Both periods are powers of two, so the larger is their joint period.
-            int period = Math.Max(from.RingPeriod, to.RingPeriod);
-            int maximumDistance = sameIteration ? 0 : Math.Min(period, trips - 1);
-            for (int distance = minimumDistance; distance <= maximumDistance; distance++)
-            for (int trip = 0; trip < Math.Min(trips - distance, period); trip++)
-                if (RingCell(from, trip) == RingCell(to, trip + distance)) return distance;
-            return null;
-        }
-
-        bool ringFirst = from.RingPeriod > 0;
-        var ring = ringFirst ? from : to;
-        var affine = ringFirst ? to : from;
+        // After two exceptional trips, both periodic tails repeat within
+        // their larger power-of-two period. A third cycle can only repeat a
+        // pair seen earlier. A nonstationary unmasked tail visits at most
+        // one cell per bank slot, so its entire horizon is already bounded.
+        bool hasMovingAffineTail = (from.RingPeriod == 0 && from.Step != 0) ||
+            (to.RingPeriod == 0 && to.Step != 0);
+        int period = Math.Max(from.RingPeriod, to.RingPeriod);
+        int horizon = hasMovingAffineTail ? trips : Math.Min(trips, 2 + (sameIteration ? period : 2 * period));
+        Span<int> latest = stackalloc int[64];
+        latest.Fill(-1);
         int nearest = trips;
-        for (int residue = 0; residue < Math.Min(trips, ring.RingPeriod); residue++)
+        for (int trip = 0; trip < horizon; trip++)
         {
-            int cell = RingCell(ring, residue);
-            if (affine.First == cell) ConsiderSingleVisit(0);
-            if (trips > 1 && affine.Second == cell) ConsiderSingleVisit(1);
-            if ((affine.TailCells & (1UL << cell)) != 0)
+            int producerCell = from.CellAt(trip);
+            int consumerCell = to.CellAt(trip);
+            if (sameIteration)
             {
-                if (affine.Step != 0) ConsiderSingleVisit(affine.TailTrip(cell));
-                else if (ringFirst && residue < trips - minimumDistance)
-                {
-                    if (NextRingVisit(2 - minimumDistance) < trips - minimumDistance)
-                        nearest = minimumDistance;
-                    else
-                        nearest = Math.Min(nearest, 2 - residue);
-                }
-                else if (!ringFirst && NextRingVisit(2 + minimumDistance) < trips)
-                    nearest = minimumDistance;
+                if (producerCell == consumerCell) return 0;
+                continue;
             }
-            if (nearest == minimumDistance) return nearest;
-
-            void ConsiderSingleVisit(int trip)
+            // Read before recording this trip to enforce strictly positive distance.
+            int previous = latest[consumerCell];
+            if (previous >= 0)
             {
-                if (ringFirst)
-                {
-                    int last = trip - minimumDistance;
-                    if (last >= residue)
-                    {
-                        int distance = minimumDistance + ((last - residue) & (ring.RingPeriod - 1));
-                        nearest = Math.Min(nearest, distance);
-                    }
-                }
-                else
-                {
-                    long next = NextRingVisit((long)trip + minimumDistance);
-                    if (next < trips) nearest = Math.Min(nearest, (int)next - trip);
-                }
+                nearest = Math.Min(nearest, trip - previous);
+                if (nearest == 1) return nearest;
             }
-
-            long NextRingVisit(long earliest) => earliest <= residue
-                ? residue : earliest + ((residue - earliest) & (ring.RingPeriod - 1));
+            latest[producerCell] = trip;
         }
-        return !sameIteration && nearest < trips ? nearest : null;
+        return nearest < trips ? nearest : null;
     }
 
-    private static int RingCell(AddressFootprint value, int trip) => RingCell(value.RingMask, value.RingStart, value.RingStep, trip);
-    private static int RingCell(int mask, int start, int step, int trip) => unchecked(start + step * trip) & mask;
-
-    private bool TryGetRing(RamBankAccess access, int depth, out int mask, out int start, out int step,
-        out int period, out ulong cells)
+    private bool TryGetRing(RamBankAccess access, int depth, out AddressFootprint ring)
     {
-        mask = start = step = period = 0; cells = 0;
+        ring = default;
         if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase) || depth is < 1 or > 64 || loop.MaximumIterations < 1) return false;
         int phase = access.Phase;
         int beforeAddress = access.Order;
@@ -550,7 +528,8 @@ internal sealed class RamInductionAddress
                 if (!TryFollowTransfer(ref phase, ref addressValue, ref beforeAddress)) return false;
                 continue;
             }
-            if (definition.Order >= beforeAddress || definition.TypeIdentity != "s32") return false;
+            if (definition.Order >= beforeAddress || definition.TypeIdentity != "s32" || definition.ScalarOperands.IsDefault)
+                return false;
             if (definition.Opcode == "BitwiseAnd")
             {
                 operation = definition;
@@ -567,38 +546,33 @@ internal sealed class RamInductionAddress
         if (aConstant == bConstant) return false;
         long rawMask = aConstant ? av : bv;
         string source = aConstant ? b : a;
-        if (rawMask < 0 || rawMask > 63 || ((rawMask + 1) & rawMask) != 0 || rawMask + 1 > depth) return false;
-        if (!IsPrimaryInduction(phase, source, operation.Order)) return false;
+        if (rawMask < 0 || rawMask >= depth) return false;
         long initial = loop.Induction?.Start ?? 0, stride = loop.Induction?.Stride ?? 1;
         Int128 last = (Int128)initial + (Int128)Math.Max(0, loop.MaximumIterations - 1) * stride;
         Int128 next = (Int128)initial + (Int128)loop.MaximumIterations * stride;
         if (initial < int.MinValue || initial > int.MaxValue || last < int.MinValue || last > int.MaxValue ||
             next < int.MinValue || next > int.MaxValue || stride < int.MinValue || stride > int.MaxValue) return false;
-        mask = (int)rawMask; start = (int)initial; step = (int)stride;
-        int stepMod = step & mask;
-        period = stepMod == 0 ? 1 : (mask + 1) / (stepMod & -stepMod);
-        for (int trip = 0; trip < Math.Min(loop.MaximumIterations, period); trip++) cells |= 1UL << RingCell(mask, start, step, trip);
+        if (!TryResolveProgression(phase, source, operation.Order, 32,
+                out long first, out long second, out long tail, out long end)) return false;
+        int trips = loop.MaximumIterations;
+        int mask = (int)rawMask;
+        int firstCell = (int)first & mask;
+        int secondCell = (int)second & mask;
+        // Keep the unmasked residue for carries into sparse mask bits.
+        // For mask 5, input 2 and input 0 name the same cell but diverge two trips later.
+        int tailResidue = (int)tail & 63;
+        // The signed difference may require 33 bits. Only the low six bits
+        // of the exact affine stride affect a bank with at most 64 cells.
+        int step = trips > 3 ? (int)(((end - tail) / (trips - 3L)) & 63) : 0;
+        int modulus = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)mask + 1);
+        int stepMod = step & (modulus - 1);
+        int period = stepMod == 0 ? 1 : modulus / (stepMod & -stepMod);
+        ulong tailCells = 0;
+        for (int offset = 0; offset < Math.Min(trips - 2, period); offset++)
+            tailCells |= 1UL << ((tailResidue + step * offset) & mask);
+        ulong cells = tailCells | (1UL << firstCell) | (trips > 1 ? 1UL << secondCell : 0);
+        ring = new(cells, tailCells, firstCell, secondCell, tailResidue, step, true, mask, period);
         return true;
-    }
-
-    private bool IsPrimaryInduction(int phase, string value, int before)
-    {
-        int remaining = 32;
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            if (phase == header && value == loop.InductionPhi && !definitions.ContainsKey((header, value))) return true;
-            if (--remaining < 0) return false;
-            if (definitions.TryGetValue((phase, value), out var definition))
-            {
-                if (definition.Order >= before || definition.TypeIdentity != "s32" ||
-                    definition.ScalarOperands is not [var operand] || definition.Opcode is not ("Copy" or "UnaryPlus")) return false;
-                before = definition.Order;
-                value = operand;
-                continue;
-            }
-            if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
-        }
     }
 
     private bool TryReadConstant(int phase, string value, int before, out long constant)

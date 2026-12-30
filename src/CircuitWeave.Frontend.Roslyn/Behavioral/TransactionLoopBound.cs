@@ -8,6 +8,16 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// increasing block ordinals, so each of at most bound+1 segments visits each block once.</summary>
 internal static class TransactionLoopBound
 {
+    internal static (long Low, long High) ProductBounds(int leftMin, int leftMax, int rightMin, int rightMax)
+    {
+        long minMin = (long)leftMin * rightMin;
+        long minMax = (long)leftMin * rightMax;
+        long maxMin = (long)leftMax * rightMin;
+        long maxMax = (long)leftMax * rightMax;
+        return (Math.Min(Math.Min(minMin, minMax), Math.Min(maxMin, maxMax)),
+            Math.Max(Math.Max(minMin, minMax), Math.Max(maxMin, maxMax)));
+    }
+
     internal static RamLoopBound Derive(BehavioralFunctionBoundary boundary, string pin, int? maximum)
     {
         static InvalidDataException Invalid() => new("Transaction BIR does not establish the declared loop bound.");
@@ -72,15 +82,15 @@ internal static class TransactionLoopBound
                 block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
             BehavioralInstruction comparison = Definition(header, header.Condition ?? throw Invalid());
             if (comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or
-                    BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual) || comparison.Operands is not [var left, var right] ||
+                    BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual) || comparison.Operands is not [var comparisonLeft, var comparisonRight] ||
                 !comparison.Type.IsBoolean || comparison.Type.Width != 1 ||
                 comparison.Type.ClrType is not ("bool" or "global::System.Boolean")) throw Invalid();
             if (comparison.Opcode is BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual)
-                (left, right) = (right, left);
+                (comparisonLeft, comparisonRight) = (comparisonRight, comparisonLeft);
             Dictionary<(string BlockId, string Id), BehavioralBlockArgument> arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
-            bool descending = !arguments.ContainsKey((header.Id, left));
-            if (descending) (left, right) = (right, left);
-            if (!arguments.TryGetValue((header.Id, left), out BehavioralBlockArgument? induction) ||
+            bool descending = !arguments.ContainsKey((header.Id, comparisonLeft));
+            if (descending) (comparisonLeft, comparisonRight) = (comparisonRight, comparisonLeft);
+            if (!arguments.TryGetValue((header.Id, comparisonLeft), out BehavioralBlockArgument? induction) ||
                 induction.Type is not { Width: 32, IsSigned: true } ||
                 induction.Type.ClrType is not ("int" or "global::System.Int32") ||
                 !predecessors[header.Id].SetEquals(induction.IncomingByPredecessor.Keys)) throw Invalid();
@@ -126,7 +136,7 @@ internal static class TransactionLoopBound
                 CheckCarry(edgeLatch.Id, prior, induction.Id);
             }
             BehavioralFunctionBodyBlock owner = header;
-            if (arguments.TryGetValue((header.Id, right), out BehavioralBlockArgument? invariant))
+            if (arguments.TryGetValue((header.Id, comparisonRight), out BehavioralBlockArgument? invariant))
             {
                 if (invariant.Type != induction.Type ||
                     !predecessors[header.Id].SetEquals(invariant.IncomingByPredecessor.Keys)) throw Invalid();
@@ -160,9 +170,9 @@ internal static class TransactionLoopBound
                 }
                 if (origin is not { } sourceValue) throw Invalid();
                 owner = blocks[sourceValue.Block];
-                right = sourceValue.Value;
+                comparisonRight = sourceValue.Value;
             }
-            BehavioralInstruction bound = Definition(owner, right);
+            BehavioralInstruction bound = Definition(owner, comparisonRight);
             if (bound.Type != induction.Type || comparison.EffectOrder is null || bound.EffectOrder is null ||
                 owner == header && bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
             int? input = null;
@@ -170,7 +180,7 @@ internal static class TransactionLoopBound
             if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits <= RamLoopBound.IterationLimit)
                 iterations = (int)bits;
             else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
-                         Operands: [var source] } && Definition(owner, source) is { Opcode: BehavioralOpcode.Argument,
+                         Operands: [var unsignedSource] } && Definition(owner, unsignedSource) is { Opcode: BehavioralOpcode.Argument,
                          ArgumentOrdinal: int ordinal, Type: { Width: 8, IsSigned: false } } argument &&
                      (uint)ordinal < (uint)boundary.Parameters.Count &&
                      boundary.Parameters[ordinal].Ordinal == ordinal && boundary.Parameters[ordinal].Type == argument.Type)
@@ -343,29 +353,31 @@ internal static class TransactionLoopBound
                     bool constantLeft = left.Opcode == BehavioralOpcode.Constant;
                     if (!constantLeft && right.Opcode != BehavioralOpcode.Constant)
                     {
-                        if (instruction.Opcode == BehavioralOpcode.Multiply) throw Invalid();
                         var (leftOrdinal, leftMin, leftMax, _) = Range(left, depth + 1);
                         var (rightOrdinal, rightMin, rightMax, _) = Range(right, depth + 1);
                         if (leftOrdinal != rightOrdinal) throw Invalid();
-                        long low = instruction.Opcode == BehavioralOpcode.Add
-                            ? (long)leftMin + rightMin : (long)leftMin - rightMax;
-                        long high = instruction.Opcode == BehavioralOpcode.Add
-                            ? (long)leftMax + rightMax : (long)leftMax - rightMin;
+                        (long low, long high) = instruction.Opcode switch
+                        {
+                            BehavioralOpcode.Add => ((long)leftMin + rightMin, (long)leftMax + rightMax),
+                            BehavioralOpcode.Subtract => ((long)leftMin - rightMax, (long)leftMax - rightMin),
+                            BehavioralOpcode.Multiply => ProductBounds(leftMin, leftMax, rightMin, rightMax),
+                            _ => throw Invalid()
+                        };
                         if (low < int.MinValue || high > int.MaxValue) throw Invalid();
                         return (leftOrdinal, (int)low, (int)high, null);
                     }
                     BehavioralInstruction literal = constantLeft ? left : right;
                     if (literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } literalBits } ||
                         literalBits < 0 || literalBits > uint.MaxValue) throw Invalid();
-                    int amount = unchecked((int)(uint)literalBits);
+                    int literalAmount = unchecked((int)(uint)literalBits);
                     (int innerOrdinal, int innerMin, int innerMax, _) = Range(constantLeft ? right : left, depth + 1);
                     long min = innerMin, max = innerMax;
                     (long lower, long upper) = instruction.Opcode switch
                     {
-                        BehavioralOpcode.Add => (min + amount, max + amount),
-                        BehavioralOpcode.Subtract when constantLeft => (amount - max, amount - min),
-                        BehavioralOpcode.Subtract => (min - amount, max - amount),
-                        BehavioralOpcode.Multiply => (Math.Min(min * amount, max * amount), Math.Max(min * amount, max * amount)),
+                        BehavioralOpcode.Add => (min + literalAmount, max + literalAmount),
+                        BehavioralOpcode.Subtract when constantLeft => (literalAmount - max, literalAmount - min),
+                        BehavioralOpcode.Subtract => (min - literalAmount, max - literalAmount),
+                        BehavioralOpcode.Multiply => (Math.Min(min * literalAmount, max * literalAmount), Math.Max(min * literalAmount, max * literalAmount)),
                         _ => throw Invalid()
                     };
                     if (lower < int.MinValue || upper > int.MaxValue) throw Invalid();

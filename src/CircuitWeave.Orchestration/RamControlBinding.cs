@@ -269,7 +269,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 {
                     int remaining = 256;
                     var affineRange = Range(bound, 0);
-                    return affineRange is { } result && result.Maximum == upper;
+                    return affineRange is { } provenRange && provenRange.Maximum == upper;
 
                     static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
                         uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)maximum));
@@ -308,29 +308,29 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                 nodes.GetValueOrDefault(signedCountId) is not HwConstantNode
                                 { Type: { Width: 32, Signedness: HwSignedness.Signed } } ||
                                 !Literal(signedCountId, out int shiftCount)) return null;
-                            int amount = shiftCount & 31;
-                            bool fullSignedArgument = shifted.Opcode == "lshr32_mask5" && amount != 0 &&
+                            int shiftAmount = shiftCount & 31;
+                            bool fullSignedArgument = shifted.Opcode == "lshr32_mask5" && shiftAmount != 0 &&
                                 signedValueId == argument && nodes.GetValueOrDefault(signedValueId) is HwRegisterNode
                                     { Type: { Width: 32, Signedness: HwSignedness.Signed } };
                             (int Minimum, int Maximum, uint? MayBits)? operandRange = fullSignedArgument
                                 ? (int.MinValue, int.MaxValue, null) : Range(signedValueId, depth + 1);
                             if (operandRange is not { } signedRange) return null;
-                            if (amount == 0) return signedRange;
+                            if (shiftAmount == 0) return signedRange;
                             uint? nonnegativeBits = signedRange.MayBits is <= int.MaxValue ? signedRange.MayBits : null;
                             if (shifted.Opcode == "ashr32_mask5")
-                                return (signedRange.Minimum >> amount, signedRange.Maximum >> amount, nonnegativeBits >> amount);
+                                return (signedRange.Minimum >> shiftAmount, signedRange.Maximum >> shiftAmount, nonnegativeBits >> shiftAmount);
                             if (shifted.Opcode == "lshr32_mask5")
                             {
-                                uint? shiftedBits = signedRange.MayBits >> amount;
-                                uint minimum = unchecked((uint)signedRange.Minimum), maximum = unchecked((uint)signedRange.Maximum);
+                                uint? shiftedBits = signedRange.MayBits >> shiftAmount;
+                                uint minimum = unchecked((uint)signedRange.Minimum), maximumBits = unchecked((uint)signedRange.Maximum);
                                 return signedRange.Minimum < 0 && signedRange.Maximum >= 0
-                                    ? (0, (int)(uint.MaxValue >> amount), shiftedBits)
-                                    : ((int)(minimum >> amount), (int)(maximum >> amount), shiftedBits);
+                                    ? (0, (int)(uint.MaxValue >> shiftAmount), shiftedBits)
+                                    : ((int)(minimum >> shiftAmount), (int)(maximumBits >> shiftAmount), shiftedBits);
                             }
-                            long shiftedMinimum = (long)signedRange.Minimum << amount;
-                            long shiftedMaximum = (long)signedRange.Maximum << amount;
+                            long shiftedMinimum = (long)signedRange.Minimum << shiftAmount;
+                            long shiftedMaximum = (long)signedRange.Maximum << shiftAmount;
                             return shiftedMinimum >= int.MinValue && shiftedMaximum <= int.MaxValue
-                                ? ((int)shiftedMinimum, (int)shiftedMaximum, nonnegativeBits << amount) : null;
+                                ? ((int)shiftedMinimum, (int)shiftedMaximum, nonnegativeBits << shiftAmount) : null;
                         }
                         if (operation.Opcode == "not" && operation.Operands is [var unaryOperand])
                         {
@@ -409,12 +409,23 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         if (!constantLeft && !Literal(right, out amount))
                         {
                             // Both leaves must resolve to the witness ordinal through AffineFormal.
-                            if (operation.Opcode == "mul" || Range(left, depth + 1) is not { } a ||
+                            if (Range(left, depth + 1) is not { } a ||
                                 Range(right, depth + 1) is not { } b) return null;
-                            long low = operation.Opcode == "add"
-                                ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
-                            long high = operation.Opcode == "add"
-                                ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
+                            long low, high;
+                            if (operation.Opcode == "mul")
+                            {
+                                long ll = (long)a.Minimum * b.Minimum, lh = (long)a.Minimum * b.Maximum;
+                                long hl = (long)a.Maximum * b.Minimum, hh = (long)a.Maximum * b.Maximum;
+                                low = Math.Min(Math.Min(ll, lh), Math.Min(hl, hh));
+                                high = Math.Max(Math.Max(ll, lh), Math.Max(hl, hh));
+                            }
+                            else
+                            {
+                                low = operation.Opcode == "add"
+                                    ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
+                                high = operation.Opcode == "add"
+                                    ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
+                            }
                             return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high, null) : null;
                         }
                         var source = Range(constantLeft ? right : left, depth + 1);

@@ -598,57 +598,151 @@ Planner и lowerer исходники проверены статически, �
 
 ## Owner intake refresh · current Core HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd` · separate NotRun pools
 
-Editor: Core queue inventory. Existing C3–C6 and FG-02/03/04/05/06/F00 entries above remain the source of detailed requested vectors. This refresh records their source pins and owner inputs without duplicating those entries. Worktree had pre-existing documentation and production edits at intake; no test/build/restore was run. Hashes below describe the working-tree snapshot at refresh time, including local production edits; concurrent edits may change them. The RepairPlan test owner has now rechecked this pool read-only at the same HEAD and confirmed the listed vectors, exact runner gaps and external inputs are still missing. Existing local commands remain bounded as described below; this owner recheck is inventory only, not approval or test evidence. A separate request was sent to the active Core Functional GAP coordinating thread, but that thread ended with a usage-limit system error before returning an owner answer; owner routing/approval remains unanswered.
+Редактор Codex Core. Детальные векторы остаются в существующих записях C3–C6 и FG-02/03/04/05/06/F00 выше. Разделы ниже обновляют только входы и команды этих пулов. Хеши отражают рабочие файлы на момент записи. Владелец Core QA подтвердил отсутствие focused runner и полных ожидаемых результатов для C3–C6. Ответ HB/Host на повторный запрос прерван лимитом использования. Предыдущий ответ HB/Host и ответ Studio не подтверждают наличие общего F00 runner или независимого контекста. Проверки, build и restore не запускались.
 
-### Pool C3–C6 · Core Frontend/Behavioral and Capture · NotRun
+### Pool C3 · NotRun
 
-Current production SHA-256:
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Frontend/Behavioral. Default bits, prefix/postfix SSA/phi, bounded patterns and scalar/packed shifts. Expected BIR and typed refusals for each vector remain to be supplied.
+
+Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C3 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+
+
+Working-tree SHA-256:
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C98007673119F57B9316D85116175283D03B26E6A296193603EBAB864476C095
-src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 60305DBBD5800ED338F0BC5183456086FDA1AC3C8AFF1856F6BFFC575B071AED
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 5476AFEFA52E9292DC84291663437ACBFE65258DC01D9DFDC29A747619485857
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs B51F9B21F04CD558D566D9D50863D044842112FB1D8ACDF6FB13695095CA9DF4
 ```
 
-Owner input not present in the inspected queue/handoffs: accepted focused vectors with typed expected BIR/refusal outcomes, captured `hwp-scalar-v1` roots and packed layout where required, plus the existing runner entrypoint/switch. CWINT06 `Program.cs` has no C3–C6 switch. Future exact runner command is therefore unavailable pending owner input; the existing compile-only command is `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` and is not vector evidence. Evidence boundary after input: only explicitly supplied scalar/packed lowering, route, helper isolation, initializer order and refusal vectors. Runtime, RTL and qualification stay NotRun.
+### Pool C4 · NotRun
 
-### Pool FG-02/03/04 · Core Semantic + Host inputs · NotRun
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Frontend/Capture. Captured hwp-scalar-v1 roots, packed layout, compound operators, logical/arithmetic shifts and pattern routes. Need complete captured fixtures and expected BIR/refusal per case.
 
-Current production SHA-256:
+Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C4 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+
+
+Working-tree SHA-256:
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 5476AFEFA52E9292DC84291663437ACBFE65258DC01D9DFDC29A747619485857
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs B51F9B21F04CD558D566D9D50863D044842112FB1D8ACDF6FB13695095CA9DF4
+```
+
+### Pool C5 · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Frontend/Capture. Same-Compilation static helpers, named/nested substitutions and short-circuit predicates. Need independent expected output/refusals for both traversal orders.
+
+Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C5 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+
+
+Working-tree SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 5476AFEFA52E9292DC84291663437ACBFE65258DC01D9DFDC29A747619485857
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs B51F9B21F04CD558D566D9D50863D044842112FB1D8ACDF6FB13695095CA9DF4
+```
+
+### Pool C6 · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Frontend. Sequential helper locals, 1/16/17 declarations, per-call symbol isolation and initializer order. Need same-Compilation fixtures and typed outcomes for unsupported forms.
+
+Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C6 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+
+
+Working-tree SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 5476AFEFA52E9292DC84291663437ACBFE65258DC01D9DFDC29A747619485857
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs B51F9B21F04CD558D566D9D50863D044842112FB1D8ACDF6FB13695095CA9DF4
+```
+
+### Pool FG-02/03/04 · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Semantic/Step, Host for independent custody. Need immutable same-AttemptId source/CPU/image snapshot, independent pins, same-Compilation trees/spans, admitted retirement caller and identity-preserving multi-declaration BackingMismatch seam. Core QA confirmed these external inputs remain missing.
+
+
+Working-tree SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs D955E7219B82C13E7A0B4053579A6BF6DA93B0957BDDF09587A0CE9D755C5B90
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs CDCC46B62C605B114B80B320CACE64ED09363BE704C5C42584D32817C8C1C1CA
 src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5
 src/CircuitWeave.Frontend.Roslyn/Behavioral/ImmediateReadProjection.cs 2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781
 src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs 17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23
 ```
 
-Owner input not present: Host-held immutable same-AttemptId source/CPU/image snapshot and independent pins for FG-02/03; identity-preserving Roslyn field-symbol seam for FG-04 multi-declaration `BackingMismatch`; approved caller/expected outcomes for the admitted retirement join. Existing local runner commands are the exact scoped commands already listed under FG-02/03/04 above, but they cover only canonical SHA, source-edge/snapshot refusals, null pins, prepared local stage and collision. The next owner-input run command is unavailable for the external join and BackingMismatch seam. Evidence boundary remains local pins/refusals and named synthetic vectors only; no custody, actual admitted retirement, runtime or qualification.
 
-### Pool FG-05/06 · Core Semantic scheduler and HWIR validator/codec · NotRun
+Existing local commands (require matching Release outputs):
 
-Current production SHA-256:
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg02-processop-canonical-sha
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-step-source-edge
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-snapshot-capability
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-admission-null-pins
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-prepared-identity-stage
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-source-id-collision
+```
+
+Evidence limited to local canonical SHA, source-edge/snapshot refusal, null pins, prepared stage and collision. No external join command is available. See FG-02/03/04 and C3–C6 entries above for detailed vectors.
+
+### Pool FG-05/06 · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Semantic/runtime/FU profile and HWIR validator/codec/consumer. FG-05 needs an accepted same-AttemptId effectful stage and approved step.next-pc resource/capacity rows. FG-06 needs validator-owned v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement.
+
+
+Working-tree SHA-256:
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs 8F44B401FB56FEE97971A9F30853567E42FD7733CEC9AB7495F7636C725E4393
 src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56
 src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159
 ```
 
-Owner inputs not present: accepted same-AttemptId effectful stage plus approved `step.next-pc` resource/capacity rows; validator-owned banked-RAM v0.2 transition/read-enable/collision/initialization/NoChange contract; accepted-design serializer/digest rules and consumer agreement. Exact existing bounded commands remain the FG-05 scheduler diagnostic and schedule-guard mutation commands, `--fg05-06-sem-current`, and the HWIR Preflight Smoke build/run recorded in the existing entries. These can only evidence their local vectors. Evidence cannot imply approved resources, v0.2 semantic acceptance, synthesis, equivalence, runtime, RTL or qualification.
 
-### Pool F00 · Core Export, HB reader, Studio Contracts reader, Host · NotRun
+Existing local commands (require matching Release outputs):
 
-Current Core production SHA-256:
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-06-sem-current
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-scheduler-diagnostic
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-schedule-guard-mutations
+```
+
+Existing HWIR smoke command:
+
+```powershell
+dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-build --no-restore
+```
+
+Evidence limited to local SEM candidates, diagnostic refusal, scheduler guard mutations and structural/codec smoke. The diagnostic has an incomplete resource fixture and previously refused before the intended unknown-resource check. Do not interpret that outcome as a production regression. No focused command for approved resource rows or v0.2 semantic acceptance is available. No synthesis, equivalence, runtime, RTL or qualification claim.
+
+### Pool F00 · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Владелец: Core Export, HB reader, Studio Contracts reader, Host/Deployment. Need identical Core export bytes through both readers, independent AttemptId/OwnerId/CustodyId and canonical/path-to-SHA expectations, plus Host lease/retain link. Reader owners reported no shared runner.
+
+
+Working-tree SHA-256:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
-src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2
-src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs CDCC46B62C605B114B80B320CACE64ED09363BE704C5C42584D32817C8C1C1CA
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2E8D8FE5DE08BDE373DB68C6C61852B1F6AC05057382648E942F8BD0792C9A4A
 ```
 
-Reader-owner inputs still missing: one owner-produced exact Core export byte sequence and focused runner that feeds those identical bytes through both existing readers; independently held AttemptId/OwnerId/CustodyId, canonical and path→SHA expectations; Host lease/retain link for the same attempt. Scoped reader revisions/hashes are in the earlier F00 entry. Exact cross-reader command remains unavailable until those owners provide the runner and expected-context bundle. The Core-only compile command already listed there does not exercise the wire. Evidence boundary is exact candidate/refusal bytes, context/pin joins and false capabilities only; Host authority/custody, publication, runtime and qualification remain NotRun. Studio WinUI remains excluded.
+Exact cross-reader command unavailable. Existing local refusal command only.
+
+
+Existing local commands (require matching Release outputs):
+
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg-nop-reader-input-guards
+```
+
+The earlier local fixture returned FG03-NOP-BIR-PIN before the expected body refusal because it used placeholder BIR bytes. Recheck the fixture before interpreting this command. Cross-reader bytes, Host custody, publication, runtime and qualification remain NotRun. Studio WinUI excluded.
 
 ## C34 · Synthetic/NotRun
 
@@ -2067,6 +2161,52 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
 
+## C213 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` plus local `RamInductionAddress.cs` changes. Status `SourceReviewed`. Core QA owns focused runner selection. [Передача C213](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c213--fg-03040711--m13a17).
+
+- [ ] For `i=0..7`, check `(2*i+1)&5` gives `[1,1,5,5,1,1,5,5]` and self distance 1. Check both mask operand orders, literal affine stages, reverse subtraction and signed endpoints.
+- [ ] For eight trips, `(i+1)&3` to `i&3` gives positive distance 1. The reverse gives 3. Compare finite enumeration, same-phase overlap and shorter horizons.
+- [ ] Check sparse and contiguous masks, ordered SSA copies/transfers and the 32-node resolution limit. Preserve conservative ordering for unknown sources, unbound transfers, out-of-range masks and signed stage overflow. Check capture, forwarding, commit and retirement edges.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C212 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core `374378cbe755d6fa1b3adcd5c908c45c84b67678` (calendar), `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` (matrix/phase). SourceReviewed. Core QA owns focused runner selection. [Передача C212](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c212--fg-03-04-07-11--m13a17).
+
+- Through full BIR writeback, check `i & 3` and `3 & i` for start 0 and stride 1. Four trips give no positive self distance, five or eight give 4. With stride 2 and `i & 7`, expect 4 after five trips. Include negative start, descending stride, stationary residue, depth 64, two unequal periods and a masked index crossing a phase transfer.
+- Depth 8 and eight trips, `q=i`, `r=i&3`. Expect same-phase overlap, q→r distance 4, r→q absent. For a constant zero producer and r consumer, four trips give no positive distance, five give 1. Reverse direction gives 1 at four trips. Include affine prefix exceptions followed by stationary and descending tails. Compare all results to an independent finite enumeration.
+- Keep order for unknown source, sparse mask, unbound transfer, header access, oversized mask or unproven induction. Check hidden earlier overlap after a disjoint write, read data/guard dependencies, forwarded capture→read, read→capture, commit→capture, fixed-II conflict refusal, stalls and last commit before done.
+
+## C215 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` plus local `RamInductionAddress.cs` changes. Status `SourceReviewed`. Core QA owns focused runner selection. [Передача C215](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c215--fg-03040711--m13a17).
+
+- [ ] With `i=0..7`, `k0=3`, `k_next=i`, `j0=1`, `j_next=2*k+i` using old values, check `r=j&3` gives `[1,2,1,0,3,2,1,0]` and self distance 2. Two trips have no positive self distance. Three trips give 2.
+- [ ] Check both mask operand orders, two exceptional visits, stationary and descending tails, sparse masks with carries into selected bits, and mixed ring/affine accesses. Compare same-phase overlap and directed distances against finite enumeration.
+- [ ] Check the 32-node resolution limit, invalid source/transfer, out-of-range mask and signed intermediate overflow. Preserve conservative ordering when proof fails. Check capture, forwarding, commit and retirement ordering.
+
+Working-tree production pin at review time `src/CircuitWeave.Orchestration/RamInductionAddress.cs` SHA-256 `BAA4A42553823452252633F1DD44AD245999D8C1382B4487644DFAF4CEB339C1`. No focused C215 dispatcher or command was identified. Core QA owns the finite-enumeration comparison and refusal vectors above.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## CS0136 · Core QA recheck · SourceReviewed/NotRun
+
+Core QA owns a focused recheck of the source changes in `TransactionBoundaryProjector.cs`, `RamControlBinding.cs`, `TransactionFsmBir.cs` and `TransactionLoopBound.cs`. Review local name scopes and the earlier diagnostics against the current revision and working diff. An actual build requires explicit user authorization. Build confirmation remains `NotRun`.
+
+Редактор Codex Core. HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2`, source review of the current local diff. In `TransactionFsmBir.cs` the enclosing pattern now uses `literalAmount` at line 235, resolving the previously identified conflict with child shift `amount` names. In `TransactionLoopBound.cs` the enclosing literal now uses `literalAmount` at line 372, with its arithmetic uses renamed consistently. The two child shift blocks retain their separate `amount` locals. The previously identified name collision is resolved in the reviewed source. Compilation remains unverified. `TransactionBoundaryProjector.cs` now uses `scalarArgument` for the copy argument. `RamControlBinding.cs` now uses `shiftAmount`, `maximumBits` and `provenRange` in the reviewed branches. No compiler diagnostics were collected in this review. Exact build verification remains subject to authorization and is `NotRun`.
+
+## C214 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `2b4ab221e30dbad9dd468b05cddc751a91b93cb2` plus local `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs` changes. Status `SourceReviewed`. Core QA owns focused runner selection. [Передача C214](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c214--fg-03-07--c06).
+
+- [ ] Check `(x & 7) * (x & 3)` → `[0,21]` for two nonliteral operands from one exact formal. Check `((x & 7) - 4) * ((x & 3) - 2)` → `[-6,8]` and `((x & 3) - 4) * ((x & 1) - 2)` → `[1,8]` as intermediate intervals.
+- [ ] Check the four Int64 endpoint products, signed Int32 limits and final maximum cap independently in source, BIR and physical validation. Drop positional-bit information after multiplication. Reject mixed formal ordinals, incompatible types and mismatched physical maximum.
+- [ ] Reject an overflowing product before an outer mask can hide it. Confirm existing literal multiply, ordered operands and typed refusals remain intact. A negative intermediate interval alone does not establish an admissible final loop bound.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
 ## C211 · FG-03/07 · C06 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `0a840f90349ec17604135c120ff9fa3b59b9fa06` plus local BIR/HWIR changes in `TransactionLoopBound.cs` and `RamControlBinding.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner not identified. [Передача C211](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c211--fg-03-07--c06).
@@ -2218,3 +2358,26 @@ Build, restore, tests, runtime and qualification remain `NotRun`.
 - [ ] Compare source/BIR unary op identity and physical signed `not` for complement and signed `sub(0,x)` for negate. Unsupported shape, type/signedness or intermediate range retains typed refusal.
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
+
+
+### Core QA source index · C202–C214 · current working tree · NotRun
+
+Редактор Codex Core. HEAD 2b4ab221e30dbad9dd468b05cddc751a91b93cb2. Индекс уточняет существующие записи и не создаёт новые проверки. Хеши относятся к текущим рабочим файлам с локальными изменениями.
+
+- C202 · FG-04 · Core Frontend · RoslynMemoryAccessAnalysis.cs. Evidence: Lower/upper bound transfer and refusal.
+- C203/C205/C207 · FG-03/04/07/11 · Core Frontend/calendar · RoslynMemoryAccessAnalysis.cs; BehavioralStateSnapshotTransitionInterpreter.Addresses.cs; RamInductionAddress.cs. Evidence: Ordered recurrence, signed stage overflow, directed distances.
+- C204/C206/C208–C211/C214 · FG-03/07 · Core BIR/HWIR · TransactionFsmBir.cs; TransactionLoopBound.cs; RamControlBinding.cs. Evidence: Signed interval, bitwise/shift and product proof, physical witness refusals.
+- C212/C213 · FG-03/04/07/11 · Core calendar/writeback · RamInductionAddress.cs; RamWritebackSchedule.cs; HardwareCompiler.Writeback.cs. Evidence: Finite overlap, directed distance, pending visibility and retirement.
+
+Core QA должен предоставить focused entrypoint и полные typed outcomes для указанных в существующих записях векторов. Точная команда focused запуска пока не установлена. Runtime, RTL и qualification остаются NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 9298223C97A5ADAE95B1C897BBDF3A970F28A913C92E127F10CF4F34363337C8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs EFB3E63562B0D75AB3070C33DC9D39FEE9E890701B4A77E4E6DF017E845237F0
+src/CircuitWeave.Orchestration/RamInductionAddress.cs 19998E815817209C34F18D884B0161265606CCF096032BEB8056F90B02AA5039
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs 1C45570BAFC7A39DEC499987EC918CDBF1938D8ECE21EEF36398FA791507DADF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLoopBound.cs ADA1D4B2CEF579622F144592A3B7922AB551F93E36DB324ACCCF749D0DCCD550
+src/CircuitWeave.Orchestration/RamControlBinding.cs 0526138403635402A6A1F76766CFD0276F83C6B862634DCC7B456AE23C4D996C
+src/CircuitWeave.Orchestration/RamWritebackSchedule.cs 2751CBA10B188EB486B652052364FF3D5DC0D31911EA4A7E2B77CC5885E73E79
+src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs 4CCA294BE17705CADD965F8D7B4880A2FA646DD5857167987EF73D117271F76F
+```

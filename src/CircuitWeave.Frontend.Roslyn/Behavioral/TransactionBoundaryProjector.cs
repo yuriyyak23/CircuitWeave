@@ -254,12 +254,12 @@ internal static class TransactionBoundaryProjector
                         string? sourceIndex = null, destinationIndex = null, count = null;
                         foreach ((int ordinal, IOperation expression) in copy.ScalarArguments(call))
                         {
-                            string value = Lower(expression);
+                            string scalarArgument = Lower(expression);
                             switch (ordinal)
                             {
-                                case 1: sourceIndex = value; break;
-                                case 3: destinationIndex = value; break;
-                                case 4: count = value; break;
+                                case 1: sourceIndex = scalarArgument; break;
+                                case 3: destinationIndex = scalarArgument; break;
+                                case 4: count = scalarArgument; break;
                                 default: throw new InvalidDataException("Unexpected Array.Copy scalar argument.");
                             }
                         }
