@@ -83,7 +83,7 @@ public static class ProductionPipelineCommand
     // Commands are intentionally opt-in; the historical CandidateCliWorkflow is unchanged.
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "retain-cpu-window" or "preview-cpu-window"))
+        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "inspect-cpu-rtl" or "retain-cpu-window" or "preview-cpu-window"))
             return 2;
 
         try
@@ -92,10 +92,12 @@ public static class ProductionPipelineCommand
                 return InspectPinnedReceipt(args);
             if (args[1] == "inspect-cpu-window")
                 return CpuWindowInspectCommand.Run(args);
+            if (args[1] == "inspect-cpu-rtl")
+                return await CpuWindowInspectCommand.RunRtlAsync(args).ConfigureAwait(false);
             if (args[1] == "retain-cpu-window")
                 return await CpuWindowRetainCommand.RunAsync(args).ConfigureAwait(false);
             if (args[1] == "preview-cpu-window")
-                return await CpuWindowRetainCommand.RunPreviewAsync(args).ConfigureAwait(false);
+                return await CpuWindowRetainCommand.RunAsync(args, preview: true).ConfigureAwait(false);
             if (args[1] == "qualified-candidate")
                 return await QualifiedBridgeCandidatePipeline.RunAsync(args).ConfigureAwait(false);
             Dictionary<string, string> opts = new Dictionary<string, string>(StringComparer.Ordinal);

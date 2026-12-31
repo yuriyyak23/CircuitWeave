@@ -54,15 +54,17 @@ public static class CpuWindowRtlTraceReader
             Require(observation.HarnessSha256 == ExternalSimulationDigests.Text(Harness(request.TopModule, scenario)),
                 "Harness digest differs.");
             string directory = observation.ArtifactDirectory ?? "";
-            Require(Path.IsPathFullyQualified(request.WorkingDirectory) &&
-                Path.GetFullPath(request.WorkingDirectory) == request.WorkingDirectory &&
-                Path.IsPathFullyQualified(directory) && Path.GetFullPath(directory) == directory &&
-                Path.GetDirectoryName(directory) == request.WorkingDirectory &&
-                Path.GetFileName(directory).StartsWith("cw-ext03-", StringComparison.Ordinal) &&
-                Guid.TryParseExact(Path.GetFileName(directory)[9..], "N", out _), "Invalid run directory.");
-            string rtl = Path.Combine(directory, "candidate.sv");
-            string tb = Path.Combine(directory, "cw_ext03_tb.sv");
-            string binary = Path.Combine(directory, "simulation.vvp");
+            Require(IsCanonicalLinuxPath(request.WorkingDirectory) && IsCanonicalLinuxPath(directory),
+                "Invalid Linux run directory.");
+            int slash = directory.LastIndexOf('/');
+            string parent = slash == 0 ? "/" : directory[..slash];
+            string leaf = directory[(slash + 1)..];
+            Require(parent == request.WorkingDirectory && leaf.StartsWith("cw-ext03-", StringComparison.Ordinal) &&
+                leaf.Length == 41 && Guid.TryParseExact(leaf[9..], "N", out Guid runId) &&
+                runId.ToString("N") == leaf[9..], "Run directory is not the exact direct child.");
+            string rtl = directory + "/candidate.sv";
+            string tb = directory + "/cw_ext03_tb.sv";
+            string binary = directory + "/simulation.vvp";
             string[][] argv = [["-V"], ["-V"], ["-g2012", "-s", "cw_ext03_tb", "-o", binary, rtl, tb], ["-n", binary]];
             string[] stages = ["iverilog-version", "vvp-version", "iverilog-compile", "vvp-execute"];
             ExternalSimulationToolPin?[] pins = [request.Iverilog, request.Vvp, request.Iverilog, request.Vvp];
@@ -250,6 +252,17 @@ public static class CpuWindowRtlTraceReader
         Require(CpuWindowPlan.ExpectationDigest(plan.AttemptId, frames.ToImmutable()) ==
             CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames), "Retirement digest differs.");
         return frames.ToImmutable();
+    }
+
+    private static bool IsCanonicalLinuxPath(string? path)
+    {
+        if (path is not { Length: > 0 and <= 4096 } || path[0] != '/' ||
+            path.Contains('\\') || path.Any(character => char.IsControl(character)) ||
+            path.Length > 1 && path[^1] == '/')
+            return false;
+        if (path == "/") return true;
+        string[] segments = path[1..].Split('/');
+        return segments.All(segment => segment.Length > 0 && segment is not ("." or ".."));
     }
 
     private static bool SameScenario(ExternalSimulationScenario supplied, ExternalSimulationScenario expected,

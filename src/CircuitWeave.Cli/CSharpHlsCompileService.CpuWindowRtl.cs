@@ -19,15 +19,70 @@ public sealed record CpuWindowRtlPairObservation(CpuWindowCheckpointHandle Check
         Shared.Status == ExternalSimulationStatus.Matched;
 }
 
+/// <summary>One externally captured variant's request pins and raw simulation observation.</summary>
+public sealed record CpuWindowRtlCapturedVariant(Guid CompilerInvocation,
+    ExternalSimulationRequest Request, ExternalSimulationObservation Observation);
+
+/// <summary>Raw paired EXT03 capture joined to an independently pinned CPU checkpoint.</summary>
+public sealed record CpuWindowRtlCapture(Guid AttemptId, string ManifestSha256,
+    CpuWindowRtlCapturedVariant Dedicated, CpuWindowRtlCapturedVariant Shared);
+
 public sealed partial class CSharpHlsCompileService
 {
     /// <summary>Observe both retained controllers through the approved external simulation transport.</summary>
     public static Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlAsync(
         CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
         IExternalSimulationProvider provider, ExternalSimulationRequest dedicatedRequest,
-        ExternalSimulationRequest sharedRequest, CancellationToken token = default) =>
-        CompareRetainedCpuWindowRtlCoreAsync(store, manifestSha256, expected, provider,
-            dedicatedRequest, sharedRequest, stageRetainedInputs: false, token);
+        ExternalSimulationRequest sharedRequest, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        return CompareRetainedCpuWindowRtlCoreAsync(store, manifestSha256, expected, provider,
+            dedicatedRequest, sharedRequest, stageRetainedInputs: false, capture: null, token);
+    }
+
+    /// <summary>Reopen an external Linux capture against the pinned checkpoint using the same trace reader.</summary>
+    public static Task<CpuWindowRtlPairObservation> InspectRetainedCpuWindowRtlAsync(
+        CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
+        CpuWindowRtlCapture capture, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(capture);
+        token.ThrowIfCancellationRequested();
+        if (capture.AttemptId != expected.AttemptId || capture.ManifestSha256 != manifestSha256 ||
+            capture.Dedicated is not { Request: { Scenario: null }, Observation: { } a } ||
+            capture.Shared is not { Request: { Scenario: null }, Observation: { } b } ||
+            capture.Dedicated.CompilerInvocation != expected.Dedicated?.Invocation ||
+            capture.Shared.CompilerInvocation != expected.Shared?.Invocation ||
+            a.ArtifactDirectory is not null && a.ArtifactDirectory == b.ArtifactDirectory)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-CAPTURE", "Expected both compiler invocations and distinct runs for this retained CPU attempt.");
+        capture = capture with
+        {
+            Dedicated = capture.Dedicated with { Observation = FreezeCapturedObservation(a) },
+            Shared = capture.Shared with { Observation = FreezeCapturedObservation(b) }
+        };
+        return CompareRetainedCpuWindowRtlCoreAsync(store, manifestSha256, expected, null,
+            capture.Dedicated.Request, capture.Shared.Request, stageRetainedInputs: false, capture, token);
+    }
+
+    private static ExternalSimulationObservation FreezeCapturedObservation(ExternalSimulationObservation observation)
+    {
+        if (observation.Steps is not { Count: <= 4 } || observation.Samples is not { Count: <= 32768 })
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-CAPTURE", "The captured RTL trace exceeds its row budget.");
+        var steps = observation.Steps.Take(5).Select(step =>
+        {
+            if (step?.Arguments is not { Count: <= 8 })
+                throw new VerificationRefusal("FG-CPU-WINDOW-RTL-CAPTURE", "The captured tool arguments exceed the approved profile.");
+            var args = step.Arguments.Take(9).ToImmutableArray();
+            if (args.Length != step.Arguments.Count || args.Length > 8)
+                throw new VerificationRefusal("FG-CPU-WINDOW-RTL-CAPTURE", "The captured tool arguments changed during import.");
+            return step with { Arguments = args };
+        }).ToImmutableArray();
+        var samples = observation.Samples.Take(32769).ToImmutableArray();
+        if (steps.Length != observation.Steps.Count || steps.Length > 4 ||
+            samples.Length != observation.Samples.Count || samples.Length > 32768)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-CAPTURE", "The captured RTL trace changed during import.");
+        return observation with { Steps = steps, Samples = samples };
+    }
 
     /// <summary>Observe exact retained source and RTL through the host's approved ToolBridge.
     /// The caller supplies both independently approved scenario hashes, tool pins and writable Linux workspaces.
@@ -54,15 +109,14 @@ public sealed partial class CSharpHlsCompileService
             .Add("iverilog", iverilog.BinarySha256).Add("vvp", vvp.BinarySha256);
         var provider = new IcarusVectorSimulationProvider(new ToolBridgeSimulationTransport(approvedBridge, binaryPins), timeout);
         return CompareRetainedCpuWindowRtlCoreAsync(store, manifestSha256, expected, provider,
-            dedicatedRequest, sharedRequest, stageRetainedInputs: true, token);
+            dedicatedRequest, sharedRequest, stageRetainedInputs: true, capture: null, token);
     }
 
     private static async Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlCoreAsync(
         CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
-        IExternalSimulationProvider provider, ExternalSimulationRequest dedicatedRequest,
-        ExternalSimulationRequest sharedRequest, bool stageRetainedInputs, CancellationToken token)
+        IExternalSimulationProvider? provider, ExternalSimulationRequest dedicatedRequest,
+        ExternalSimulationRequest sharedRequest, bool stageRetainedInputs, CpuWindowRtlCapture? capture, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(dedicatedRequest);
         ArgumentNullException.ThrowIfNull(sharedRequest);
         token.ThrowIfCancellationRequested();
@@ -126,17 +180,18 @@ public sealed partial class CSharpHlsCompileService
             (first, second) = CpuWindowRtlInputStage.Stage(checkpoint, first, second, token);
             CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         }
-        if (first.RtlPath == second.RtlPath)
+        if (capture is null && first.RtlPath == second.RtlPath)
             throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same approved simulator and distinct RTL files.");
 
-        async Task<CpuWindowRtlVariantObservation> Observe(CpuWindowPlan plan, ExternalSimulationRequest request)
+        async Task<CpuWindowRtlVariantObservation> Observe(CpuWindowPlan plan, ExternalSimulationRequest request,
+            ExternalSimulationObservation? captured)
         {
             token.ThrowIfCancellationRequested();
             CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
             ExternalSimulationObservation? raw = null;
             try
             {
-                raw = await provider.SimulateAsync(request, token).ConfigureAwait(false);
+                raw = captured ?? await provider!.SimulateAsync(request, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (raw is null)
                     return new(ExternalSimulationStatus.Blocked, "FG-CPU-WINDOW-RTL-OUTPUT",
@@ -163,8 +218,8 @@ public sealed partial class CSharpHlsCompileService
             }
         }
 
-        var a = await Observe(checkpoint.Dedicated.Plan, first).ConfigureAwait(false);
-        var b = await Observe(checkpoint.Shared.Plan, second).ConfigureAwait(false);
+        var a = await Observe(checkpoint.Dedicated.Plan, first, capture?.Dedicated.Observation).ConfigureAwait(false);
+        var b = await Observe(checkpoint.Shared.Plan, second, capture?.Shared.Observation).ConfigureAwait(false);
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         return new(checkpoint.Handle, a, b);
     }

@@ -220,7 +220,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         => ReadNopStepV1(request, out _, token);
 
     private NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request,
-        out Compilation? ownerCompilation, CancellationToken token)
+        out Compilation? ownerCompilation, CancellationToken token, bool deriveCanonicalBytes = false)
     {
         ownerCompilation = null;
         token.ThrowIfCancellationRequested();
@@ -230,14 +230,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
             !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
             string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
         if (request is null || request.AttemptId == Guid.Empty || request.InputImage.IsDefault ||
-            request.InputImage.Length != 65_536 || request.CanonicalBirBytes.IsDefaultOrEmpty ||
-            request.CanonicalBirBytes.Length > 16 * 1024 * 1024 || request.SourceBytes.IsDefaultOrEmpty ||
+            request.InputImage.Length != 65_536 ||
+            (deriveCanonicalBytes ? !request.CanonicalBirBytes.IsDefaultOrEmpty :
+                request.CanonicalBirBytes.IsDefaultOrEmpty || request.CanonicalBirBytes.Length > 16 * 1024 * 1024) ||
+            request.SourceBytes.IsDefaultOrEmpty ||
             request.SourceBytes.Length > 16 * 1024 * 1024 || request.StepSource is null ||
             request.ProcessOpSource is null || request.NopSource is null)
             return Refuse("FG03-NOP-INPUT", "The NOP reader inputs are incomplete or exceed their limits.");
+        static bool CanonicalDigest(string? digest) => digest is { Length: 64 } &&
+            digest.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
         if (!Matches(request.InputImage, request.ImageSha256) ||
             !Matches(request.SourceBytes, request.SourceSha256) ||
-            !Matches(request.CanonicalBirBytes, request.CanonicalBirSha256))
+            (deriveCanonicalBytes
+                ? !CanonicalDigest(request.CanonicalBirSha256)
+                : !Matches(request.CanonicalBirBytes, request.CanonicalBirSha256)))
             return Refuse("FG03-NOP-PIN", "The NOP reader bytes do not match their pins.");
         var files = new[] { request.StepSourceFile, request.ProcessOpSourceFile, request.NopSourceFile };
         var bindings = new[] { request.StepSource, request.ProcessOpSource, request.NopSource };
@@ -327,13 +333,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
             string processId = process.GetDocumentationCommentId() ?? string.Empty;
             string nopId = nop.GetDocumentationCommentId() ?? string.Empty;
             byte[] canonical = System.Text.Encoding.UTF8.GetBytes($"circuitweave.fetch-only-bir/v1\nopcode=0\nfetch=1\nwrite=0\npc_delta=1\ncycles=4\nstep={stepId}\nprocess={processId}\nnop={nopId}\nsource={request.SourceSha256.ToLowerInvariant()}\n");
-            if (!request.CanonicalBirBytes.AsSpan().SequenceEqual(canonical))
-                return Refuse("FG03-NOP-BIR-PIN", "The supplied canonical fetch-only BIR does not match the pinned semantic result.");
+            string canonicalDigest = Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(canonical));
+            if (canonicalDigest != request.CanonicalBirSha256 ||
+                (!deriveCanonicalBytes && !request.CanonicalBirBytes.AsSpan().SequenceEqual(canonical)))
+                return Refuse("FG03-NOP-BIR-PIN", "The canonical fetch-only BIR does not match the pinned semantic result.");
             if (request.InputImage[request.ProgramCounter] != 0)
                 return Refuse("FG03-NOP-OPCODE", "The pinned input image does not contain NOP at the requested program counter.");
             return NopStepReaderResultV1.FetchOnly(new NopFetchOnlyBirV1(request.AttemptId, request.ProgramCounter, 0,
-                1, 0, 1, 4, stepId, processId, nopId, ImmutableArray.CreateRange(canonical),
-                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(canonical))));
+                1, 0, 1, 4, stepId, processId, nopId, ImmutableArray.CreateRange(canonical), canonicalDigest));
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or InvalidDataException or ArgumentException or InvalidOperationException or KeyNotFoundException)

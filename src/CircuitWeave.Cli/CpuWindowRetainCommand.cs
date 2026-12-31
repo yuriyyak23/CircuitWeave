@@ -18,20 +18,26 @@ internal static class CpuWindowRetainCommand
         MaxDepth = 24
     };
 
-    internal static async Task<int> RunPreviewAsync(string[] args)
+    internal static async Task<int> RunAsync(string[] args, bool preview = false)
     {
-        string[] required = ["--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"];
+        string[] required = preview
+            ? ["--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"]
+            : ["--stage-root", "--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
-                throw new InvalidDataException("Expected one value for each preview-cpu-window option.");
+                throw new InvalidDataException(preview
+                    ? "Expected one value for each preview-cpu-window option."
+                    : "Expected one value for each retain-cpu-window option.");
         }
         if (options.Count != required.Length ||
             !ExternalSimulationDigests.IsSha256(options["--request-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--cpu-input-sha256"]))
-            throw new InvalidDataException("Expected request, CPU input and lowercase SHA-256 pins.");
+            throw new InvalidDataException(preview
+                ? "Expected request, CPU input and lowercase SHA-256 pins."
+                : "Expected stage root, request, CPU input and lowercase SHA-256 pins.");
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -44,6 +50,8 @@ internal static class CpuWindowRetainCommand
         try
         {
             CancellationToken token = cancellation.Token;
+            string? root = preview ? null :
+                HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             byte[] ReadPinned(string path, int maximum, string expectedSha)
             {
                 token.ThrowIfCancellationRequested();
@@ -74,112 +82,49 @@ internal static class CpuWindowRetainCommand
             token.ThrowIfCancellationRequested();
             CpuWindowCapturedInput input = JsonSerializer.Deserialize<CpuWindowCapturedInput>(inputBytes, CpuInputJson) ??
                 throw new InvalidDataException("Expected exact CPU window capture input.");
-            CpuWindowPairPreview preview = await CSharpHlsCompileService.PreviewCapturedCpuWindowPair(
-                requestBytes, options["--request-sha256"], input, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            Console.WriteLine(JsonSerializer.Serialize(new
+            if (preview)
             {
-                schema = "cw.cpu-window-preview/v1",
-                status = "PreviewOnly",
-                preview.AttemptId,
-                preview.RequestSha256,
-                preview.SnapshotSha256,
-                preview.ExpectationSha256,
-                dedicated = new
-                {
-                    preview.Dedicated.SemanticId,
-                    preview.Dedicated.HwirSha256,
-                    hwir = Convert.ToBase64String(preview.Dedicated.Hwir.AsSpan()),
-                    preview.Dedicated.EnabledEdges
-                },
-                shared = new
-                {
-                    preview.Shared.SemanticId,
-                    preview.Shared.HwirSha256,
-                    hwir = Convert.ToBase64String(preview.Shared.Hwir.AsSpan()),
-                    preview.Shared.EnabledEdges
-                }
-            }));
-            return 0;
-        }
-        catch (VerificationRefusal refusal)
-        {
-            Console.Error.WriteLine($"{refusal.Code}: {refusal.Message}");
-            return 2;
-        }
-        finally
-        {
-            Console.CancelKeyPress -= Cancel;
-        }
-    }
-
-    internal static async Task<int> RunAsync(string[] args)
-    {
-        string[] required = ["--stage-root", "--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"];
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (int i = 2; i < args.Length; i += 2)
-        {
-            if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) ||
-                string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
-                throw new InvalidDataException("Expected one value for each retain-cpu-window option.");
-        }
-        if (options.Count != required.Length ||
-            !ExternalSimulationDigests.IsSha256(options["--request-sha256"]) ||
-            !ExternalSimulationDigests.IsSha256(options["--cpu-input-sha256"]))
-            throw new InvalidDataException("Expected stage root, request, CPU input and lowercase SHA-256 pins.");
-
-        using var cancellation = new CancellationTokenSource();
-        void Cancel(object? _, ConsoleCancelEventArgs e)
-        {
-            e.Cancel = true;
-            cancellation.Cancel();
-        }
-
-        Console.CancelKeyPress += Cancel;
-        try
-        {
-            CancellationToken token = cancellation.Token;
-            string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
-            byte[] ReadPinned(string path, int maximum, string expectedSha)
-            {
+                CpuWindowPairPreview result = CSharpHlsCompileService.PreviewCapturedCpuWindowPair(
+                    requestBytes, options["--request-sha256"], input, token);
                 token.ThrowIfCancellationRequested();
-                if (!Path.IsPathFullyQualified(path) ||
-                    !string.Equals(Path.GetFullPath(path), path,
-                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    throw new InvalidDataException("Expected an absolute canonical input path.");
-                HardwareBuildSessionFactory.RequireCanonicalDirectory(Path.GetDirectoryName(path)!);
-                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                    throw new InvalidDataException("Expected a regular input file without links.");
-                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                long length = input.Length;
-                if (length is < 1 || length > maximum)
-                    throw new InvalidDataException("Pinned input exceeds its byte budget.");
-                byte[] bytes = new byte[checked((int)length)];
-                input.ReadExactly(bytes);
-                token.ThrowIfCancellationRequested();
-                if (input.ReadByte() != -1 || input.Length != length ||
-                    Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedSha)
-                    throw new InvalidDataException("Pinned input bytes differ from the supplied SHA-256.");
-                return bytes;
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw.cpu-window-preview/v1",
+                    status = "PreviewOnly",
+                    result.AttemptId,
+                    result.RequestSha256,
+                    result.SnapshotSha256,
+                    result.ExpectationSha256,
+                    dedicated = new
+                    {
+                        result.Dedicated.SemanticId,
+                        result.Dedicated.HwirSha256,
+                        hwir = Convert.ToBase64String(result.Dedicated.Hwir.AsSpan()),
+                        result.Dedicated.EnabledEdges
+                    },
+                    shared = new
+                    {
+                        result.Shared.SemanticId,
+                        result.Shared.HwirSha256,
+                        hwir = Convert.ToBase64String(result.Shared.Hwir.AsSpan()),
+                        result.Shared.EnabledEdges
+                    }
+                }));
             }
-
-            byte[] requestBytes = ReadPinned(options["--request"],
-                CSharpHlsRequestReaderV2.MaxRequestBytes, options["--request-sha256"]);
-            byte[] inputBytes = ReadPinned(options["--cpu-input"], MaximumCpuInputBytes,
-                options["--cpu-input-sha256"]);
-            token.ThrowIfCancellationRequested();
-            CpuWindowCapturedInput input = JsonSerializer.Deserialize<CpuWindowCapturedInput>(inputBytes, CpuInputJson) ??
-                throw new InvalidDataException("Expected exact CPU window capture input.");
-            var handle = await CSharpHlsCompileService.CompareAndRetainCapturedCpuWindowPairAsync(
-                new CompilerStageStore(root), requestBytes, options["--request-sha256"], input, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            Console.WriteLine(JsonSerializer.Serialize(new
+            else
             {
-                schemaVersion = "cw.cpu-window-retention/v1",
-                status = "CandidateOnly",
-                handle.ManifestSha256,
-                handle.Pins
-            }));
+                var handle = await CSharpHlsCompileService.CompareAndRetainCapturedCpuWindowPairAsync(
+                    new CompilerStageStore(root!), requestBytes, options["--request-sha256"], input, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw.cpu-window-retention/v1",
+                    status = "CandidateOnly",
+                    handle.ManifestSha256,
+                    handle.Pins
+                }));
+            }
             return 0;
         }
         catch (VerificationRefusal refusal)

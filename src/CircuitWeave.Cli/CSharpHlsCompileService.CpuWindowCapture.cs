@@ -15,6 +15,7 @@ namespace CircuitWeave.Cli;
 public sealed record CpuWindowCapturedArtifact(byte[] CanonicalBir, StepMemorySemanticReaderPins? StorePins);
 
 /// <summary>Independently pinned capture inputs for an ordered CPU window.</summary>
+/// <remarks>An empty Artifacts array requests reconstruction against the independent frame digests.</remarks>
 public sealed record CpuWindowCapturedInput(string SnapshotSha256, Guid AttemptId,
     HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
     byte[] InitialImage, ImmutableArray<CpuWindowFrame> Frames, string ExpectationSha256,
@@ -102,9 +103,8 @@ public sealed partial class CSharpHlsCompileService
         if (!ExternalSimulationDigests.IsSha256(expectedRequestSha256) ||
             !ExternalSimulationDigests.IsSha256(input.SnapshotSha256) ||
             input.InitialImage is not { Length: 65_536 } ||
-            input.Artifacts.IsDefault || input.Artifacts.Length is < 2 or > 64 ||
-            CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) != input.ExpectationSha256 ||
-            input.Frames.Length != input.Artifacts.Length)
+            input.Artifacts.IsDefault || (!input.Artifacts.IsEmpty && input.Frames.Length != input.Artifacts.Length) ||
+            CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) != input.ExpectationSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Expected exact request and snapshot pins and one bounded CPU trace and artifact set.");
 
         var parsed = CSharpHlsRequestReaderV2.ReadForProduction(requestBytes.Span, expectedRequestSha256,
@@ -151,24 +151,38 @@ public sealed partial class CSharpHlsCompileService
         var sta = FreezeBinding(input.Sta);
         var nop = input.Nop is null ? null : FreezeBinding(input.Nop);
 
+        var frontend = new BoundedRoslynHardwareFrontend(inputs);
+        byte[] image = input.InitialImage.ToArray();
+        if (input.Artifacts.IsEmpty)
+        {
+            var derived = frontend.DerivePinnedCpuWindowArtifacts(input.AttemptId, step, processOp, sta, nop,
+                image, input.Frames, input.ExpectationSha256, token);
+            return new(frontend, toolchain, step, processOp, sta, nop, image, derived);
+        }
+
         var artifacts = ImmutableArray.CreateBuilder<CpuWindowArtifact>(input.Artifacts.Length);
-        long totalBytes = input.InitialImage.Length;
+        if (input.Artifacts[0]?.StorePins is not { } entry || entry.SourceBytes.Length is < 1 or > 16 * 1024 * 1024)
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Expected bounded Step source bytes with the first STA frame.");
+        byte[] source = entry.SourceBytes.ToArray();
+        long totalBytes = image.Length + source.Length;
         foreach (CpuWindowCapturedArtifact artifact in input.Artifacts)
         {
             token.ThrowIfCancellationRequested();
-            if (artifact?.CanonicalBir is not { Length: > 0 and <= 16 * 1024 * 1024 } bir)
-                throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Expected bounded exact BIR bytes for each retirement.");
+            if (artifact?.CanonicalBir is not { Length: > 0 and <= 16 * 1024 * 1024 } bir ||
+                artifact.StorePins is { } storePins &&
+                (storePins.EffectMapBytes.Length is < 1 or > 65_536 ||
+                 !storePins.SourceBytes.Span.SequenceEqual(source)))
+                throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Expected bounded exact BIR and matching source and map bytes for each retirement.");
             totalBytes += bir.Length + (long)(artifact.StorePins?.EffectMapBytes.Length ?? 0);
             if (totalBytes > 36L * 1024 * 1024)
                 throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Captured BIR and effect maps exceed the retention budget.");
             var pins = artifact.StorePins is { } stored
-                ? stored with { SourceBytes = stored.SourceBytes.ToArray(), EffectMapBytes = stored.EffectMapBytes.ToArray() }
+                ? stored with { SourceBytes = source, EffectMapBytes = stored.EffectMapBytes.ToArray() }
                 : null;
             artifacts.Add(new(ImmutableArray.CreateRange(bir), pins));
         }
 
-        var frontend = new BoundedRoslynHardwareFrontend(inputs);
-        return new(frontend, toolchain, step, processOp, sta, nop, input.InitialImage.ToArray(), artifacts.MoveToImmutable());
+        return new(frontend, toolchain, step, processOp, sta, nop, image, artifacts.MoveToImmutable());
     }
 
     private static bool RequiresGeneratorAuthority(CSharpHlsProjectNodeSnapshotV1 node) =>

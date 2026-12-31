@@ -4459,3 +4459,46 @@ SHA-256 C588 (одноимённые строки замещают предыд�
 - CpuWindowRetainCommand.cs 29F5DF3E105DEB0810856C052DA99B32FFFD1CF78140F0823F72BE131B2247D0
 - ProductionPipelineCommand.cs 12459B1D3328EFC6B77654F4D3A4BB3F63C64DD0610BF4D84F999A3F9CE3A66C
 - Program.cs B6324F6D0321C83AE1A7A9B24335D9D6B25F183D616C6A57F5A1076BD8A6F79C
+## C589 · Whole CPU · FG-05/06/13 · PreviewOnly · NotRun
+
+Core CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C589. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 908 предупреждений). Исполнение CLI и квалификация NotRun.
+
+- [ ] `pipeline preview-cpu-window --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>`. Independent C588 capture, bindings, images, BIR, trace and target pins. Обе HWIR SHA можно оставить пустыми для preview, либо передать точную пару. Проверить PreviewOnly schema, Base64 exact canonical bytes до 8 MiB каждое, raw SHA и distinct normalized topology. Оба HWIR replay сверены с независимым retirement; проверить refusal при смешанных/устаревших pins, неверной трассе, отмене, malformed capture и смене цели. Штатный retain по independently reviewed SHA должен выдать идентичные HWIR bytes. Preview не пишет checkpoint. Внешние RTL/PPA и qualification отдельны. CPU owner предоставляет capture/trace, владелец цели — target и независимую проверку HWIR, Host — custody.
+
+SHA-256 C589 (одноимённые строки замещают предыдущие).
+- CSharpHlsCompileService.CpuWindowCapture.cs F5C25BFB06B2199B6284842DEDE00D5282DD9F8BBEE687D90EABFF04B0079C32
+- CpuWindowRetainCommand.cs 86A69949527D57E321C274AA17E613218F3A3B72ACC52BC33903BF209D2CCB2C
+- ProductionPipelineCommand.cs 72EB7C545E7540B7752FFFF608D626A7A7F88A7A5B2DAF1EDDEF47D12506F08E
+- Program.cs E9DE729380D24AC2949C2958DAA1F13AA0E93ABF7D7790DD954469D643980875
+## C590 · Whole CPU · FG-01…04 · CandidateOnly · NotRun
+
+Core Roslyn/CLI. HEAD `fa2f10273d3e184d4239c7e52a4eb0bd3b57d67f`, локальный итог C589 и C590. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`). Runtime, native RTL/PPA и qualification NotRun.
+
+- [ ] C588/C589 с `Artifacts: []`, 2…64 externally pinned SEM1/SEM2 CPU frames и точная pinned Compilation. Сравнить подготовленные STA memory-boundary bytes, effect map, NOP canonical fetch-only bytes с independently supplied вариантом и повторным чтением C587. Проверить порядок fetch/low/high/store, один store, PC mod 65536, 13/4 architectural cycles, обновление памяти и lineage при normal/wrap/self-overwrite, отсутствие эффектов NOP. У независимых pins подменить source/image/BIR/map и один frame/attempt, Assembly/receiver, invalid opcode, отсутствие NOP binding. Сверить прежний отказ публичного NOP reader при пустых supplied bytes и отказ на частичный список артефактов. Владелец CPU предоставляет capture, ожидаемые эффекты и точные pins, владелец цели — профили и HWIR pins, Host — custody.
+
+SHA-256 C590 (одноимённые строки замещают предыдущие).
+- CSharpHlsCompileService.CpuWindowCapture.cs EEDE993264D4DA236E77405A481894756DB71B52A4845DE22A48F9E3F292A928
+- PinnedStep.cs C27BD26263B628645A95C14B623D8B078254BCCB630F8427155E0C7F842EBC29
+- PinnedCpuWindowArtifacts.cs 86D94CD8C59502E1B1148DA5C65E778F015A96DA5DC0C00565760C47C3606143
+## C591 · Whole CPU · FG-06/13/14 · CandidateOnly · NotRun
+
+Core Verification/CLI. HEAD `fa2f10273d3e184d4239c7e52a4eb0bd3b57d67f`, локальные C589–C591. SourceReviewed. Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`). Actual CLI invocation, Linux tool execution, runtime и qualification NotRun.
+
+- [ ] `pipeline inspect-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin>`. Capture JSON PascalCase из C583 approved Linux run, с исходными request pins (Scenario опущен или null) и raw observations для exact compiler invocations. Сверить same attempt/address, независимый SHA корпуса, clock/RTL/source/tool pins, четыре transcript и raw vector rows; одинаковый verdict на Linux и Windows без доступа к путям Linux. Проверить root, direct child cw-ext03-32hex, noncanonical path/argv, подмену стороны или invocation, повторный каталог, чужой checkpoint, malformed/oversize JSON, stale observation и mismatch. Совпадение обеих RTL retirement трасс с ожиданиями обязательно для exit 0. Повторить pending-write hold C585. Host/Linux поставляет фактический approved capture и custody, CPU/target owners — независимые ожидания и параметры. Действительность отчёта, runtime и квалификация отделены от raw replay.
+
+SHA-256 C591.
+- CSharpHlsCompileService.CpuWindowRtl.cs AE9AF0A79F2FC26B4457B10D316BBE33EB08A4F491A0EAAFE492212052827816
+- CpuWindowInspectCommand.cs C57FE7EDC1CD63ED3C4B36CA4CADF3DBA85882C91490E5695EB42465B498B78C
+- ProductionPipelineCommand.cs 8827F06F2785D2DEC7A9554761080324CCFD20652345D2EF124401D848C7E24F
+- Program.cs 4EFAD99135B1A0073000ACB915B97DE6242955565DFEBF0780A0E488ED3244BA
+- CpuWindowRtlTraceReader.cs 8E639AE63C0F0005928207F9AA3C1EC4F95D14EFB418E6F1DCDDFF3D637F6E11
+## C592 · Whole CPU · FG-13/14 · CandidateOnly · NotRun
+
+Core CLI. HEAD `fa2f10273d3e184d4239c7e52a4eb0bd3b57d67f`, локальные C589–C592. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 908 предупреждений). Фактический Linux tool run, обмен, runtime и qualification NotRun.
+
+- [ ] `CaptureRetainedCpuWindowRtlAsync` с одобренным CW-INT-14 Bridge и утверждёнными C583 pins. Согласовать точный AttemptId, manifest, две compiler invocation и источник/RTL/clock/test/tool pins. Сохранить возвращённые immutable JSON bytes и raw SHA в custody Host, передать C591 `pipeline inspect-cpu-rtl` на Linux и Windows. Проверить bounds 24 MiB и strict PascalCase, сохранение всех tool steps/samples, отсутствие Scenario и staged paths, одинаковые reconstructed retirements и финальный recheck, отказ на missing raw observation, raw Matched с отказом reader, reused run directory, потерю custody, drift байтов и отмену при записи JSON. Диагностические mismatched/blocked captures не повышают scope результата. Host/Linux поставляет утверждённый инструмент, рабочие каталоги и custody, CPU/target owners — независимо закреплённые ожидания и параметры. Доверенный exchange, независимый verdict и PPA отдельно.
+
+SHA-256 C592 (одноимённые строки замещают предыдущие).
+- CSharpHlsCompileService.CpuWindowRtlCapture.cs 1126B54077F0E1780374A0F68C9EF92C3F8A7BE4A23594F49D75F84E2647FF57
+- CpuWindowRtlCaptureCodec.cs B3A32A632B75CAC2DA2E3A6F74ED6336393D84CB8ECB64CA5C1179D8D1B60D67
+- CpuWindowInspectCommand.cs 5A1FF10DDE727EF22A711E33C61493666DD2ECAA3A02F775C0DCDF935699EE4D
