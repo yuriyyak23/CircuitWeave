@@ -561,6 +561,18 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         // Keep only the original single-switch return on its direct topology.
         // Nested switches require their own selector and cannot share that topology.
         var single = OwnedScalarExpressions.ReturnedValue(body);
+        // A pure returned expression can retain nested conditional arms in the
+        // source projection. CFG capture references would otherwise hide the
+        // proven arm ranges from a surrounding checked conversion or operator.
+        if (single is not null && single is not IConditionalOperation &&
+            !method.ReturnsByRef && !method.ReturnsByRefReadonly &&
+            SymbolEqualityComparer.Default.Equals(single.Type, method.ReturnType) &&
+            OwnedScalarExpressions.Total(single) &&
+            single.DescendantsAndSelf().OfType<IConditionalOperation>().ToArray() is { Length: > 0 } choices &&
+            choices.All(choice => !choice.IsRef &&
+                BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
+                RoslynScalarOperationFacts.IsConditionalSelector(choice.Condition, behavioral: true)))
+            return true;
         foreach (var selection in body.DescendantsAndSelf().OfType<ISwitchExpressionOperation>())
             if (!ReferenceEquals(single, selection) ||
                 !RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(selection, method.ReturnType, out _))
@@ -594,7 +606,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 properties is not { Effects: BehavioralScalarEffectKind.None, Faults: BehavioralScalarFaultSemantics.None } ||
                 properties.OperandCount != instruction.Operands.Count)
                 return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
-                    "Switch projection requires pure fault-free scalar instructions.");
+                    "Source expression projection requires pure fault-free scalar instructions.");
         }
         var boundary = BehavioralFunctionBoundaryAdapter.FromScalarExpression(scalar);
         return new(boundary with { Body = boundary.Body with
@@ -613,7 +625,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection)) continue;
             if (op is IBinaryOperation division &&
                 (RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) ||
-                 RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _))) continue;
+                 RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _) ||
+                 RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) ||
+                 RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division))) continue;
             if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation
                 or ISwitchExpressionOperation or IVariableDeclaratorOperation { Symbol.IsConst: true }
                 or IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder

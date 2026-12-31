@@ -505,7 +505,7 @@ internal static partial class OwnedConstantLookup
         }
     }
 
-    private static bool TryShiftRange(BinaryOperatorKind kind,
+    internal static bool TryShiftRange(BinaryOperatorKind kind,
         (BigInteger Min, BigInteger Max) value, (BigInteger Min, BigInteger Max) countRange,
         BehavioralScalarType type, ref int budget, CancellationToken token,
         out (BigInteger Min, BigInteger Max) range)
@@ -658,6 +658,42 @@ internal static partial class OwnedConstantLookup
         BinaryOperatorKind.Subtract => (left.Min - right.Max, left.Max - right.Min),
         _ => ProductRange(left, right)
     };
+
+    internal static bool TryTypedBitwiseRange(BinaryOperatorKind kind,
+        (BigInteger Min, BigInteger Max) left, (BigInteger Min, BigInteger Max) right,
+        BehavioralScalarType type, ref int budget, CancellationToken token,
+        out (BigInteger Min, BigInteger Max) range)
+    {
+        range = default;
+        if (kind is not (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+            type.IsBoolean || type.Width is < 1 or > 64) return false;
+        BigInteger modulus = BigInteger.One << type.Width;
+        BigInteger sign = modulus >> 1;
+        BigInteger min = type.IsSigned ? -sign : BigInteger.Zero;
+        BigInteger max = type.IsSigned ? sign - 1 : modulus - 1;
+        if (left.Min < min || left.Max > max || left.Min > left.Max ||
+            right.Min < min || right.Max > max || right.Min > right.Max) return false;
+
+        List<(BigInteger Min, BigInteger Max)> Parts((BigInteger Min, BigInteger Max) value)
+        {
+            List<(BigInteger, BigInteger)> parts = [];
+            if (value.Min < 0) parts.Add((value.Min + modulus, BigInteger.Min(value.Max, -1) + modulus));
+            if (value.Max >= 0) parts.Add((BigInteger.Max(value.Min, 0), value.Max));
+            return parts;
+        }
+
+        bool found = false;
+        foreach (var a in Parts(left))
+        foreach (var b in Parts(right))
+        {
+            if (!TryBitwiseRange(kind, a, b, type.Width, ref budget, token, out var bits)) return false;
+            if (type.IsSigned && bits.Min >= sign) bits = (bits.Min - modulus, bits.Max - modulus);
+            else if (type.IsSigned && bits.Max >= sign) return false;
+            range = found ? (BigInteger.Min(range.Min, bits.Min), BigInteger.Max(range.Max, bits.Max)) : bits;
+            found = true;
+        }
+        return found;
+    }
 
     // Prefix digit DP. The four tight flags describe equality with the lower
     // and upper endpoints of each operand. Prefixes with identical flags

@@ -1023,19 +1023,22 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     };
                     if (compoundAssignment is not null)
                     {
+                        bool checkedRangeProof = RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(
+                            compoundAssignment, block.Operations, position) ||
+                            HasIncomingRangeProof(compoundAssignment, block.Operations, position);
                         if (BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(compoundAssignment))
                         {
                             lowerer.LowerLocalUnsignedPowerOfTwoCompoundDivision(compoundAssignment);
                             continue;
                         }
-                        if (BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(compoundAssignment))
+                        if (BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(compoundAssignment, checkedRangeProof))
                         {
-                            lowerer.LowerLocalSignedPowerOfTwoCompoundDivision(compoundAssignment);
+                            lowerer.LowerLocalSignedPowerOfTwoCompoundDivision(compoundAssignment, checkedRangeProof);
                             continue;
                         }
-                        if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(compoundAssignment))
+                        if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(compoundAssignment, checkedRangeProof))
                         {
-                            lowerer.LowerLocalShift(compoundAssignment);
+                            lowerer.LowerLocalShift(compoundAssignment, checkedRangeProof);
                             continue;
                         }
                         if (BehavioralScalarExpressionLowerer.SupportsSafeConstantCompoundDivisionOrRemainder(compoundAssignment))
@@ -1053,9 +1056,6 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             lowerer.LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(compoundAssignment);
                             continue;
                         }
-                        bool checkedRangeProof = RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(
-                            compoundAssignment, block.Operations, position) ||
-                            HasIncomingRangeProof(compoundAssignment, block.Operations, position);
                         if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment, checkedRangeProof))
                         {
                             lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment, checkedRangeProof);
@@ -1066,9 +1066,11 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         bool isBitwise = compoundAssignment.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr;
                         if ((!isArithmetic && !isMultiply && !isBitwise) || compoundAssignment.OperatorMethod is not null)
                             return Refuse("Only built-in unchecked addition and subtraction compound assignments are supported.");
-                        if (isBitwise && compoundAssignment.IsChecked)
-                            return Refuse("Checked-context bitwise compound assignments are outside the shared CFG diagnostic profile.");
-                        if (compoundAssignment.IsChecked && !checkedRangeProof)
+                        bool safeCheckedBitwise = isBitwise &&
+                            RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(compoundAssignment);
+                        if (isBitwise && compoundAssignment.IsChecked && !safeCheckedBitwise)
+                            return Refuse("Checked bitwise compound assignment requires an exact built-in integral operation.");
+                        if (compoundAssignment.IsChecked && !checkedRangeProof && !safeCheckedBitwise)
                             return Refuse("Checked local update requires all incoming values and intermediate results to fit storage.");
                         if (compoundAssignment.Target is not ILocalReferenceOperation compoundTarget)
                             return Refuse("Compound arithmetic target must be an exact method-owned scalar local.");

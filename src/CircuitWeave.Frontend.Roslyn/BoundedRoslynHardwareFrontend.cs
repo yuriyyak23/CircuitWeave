@@ -1969,6 +1969,16 @@ internal sealed class BoundedScalarOperationLowerer
                 return localValue;
             case IParenthesizedOperation parenthesis:
                 return Value(parenthesis.Operand, values, owner);
+            case IBinaryOperation unitDivision when
+                RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(unitDivision) ||
+                RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(unitDivision):
+            {
+                string dividend = Value(unitDivision.LeftOperand, values, owner);
+                if (unitDivision.OperatorKind == BinaryOperatorKind.Divide) return dividend;
+                HwBitVectorType type = BoundedRoslynHardwareFrontend.ScalarType(unitDivision.Type);
+                return Emit("and", [dividend, Constant(0, type, owner, unitDivision.RightOperand)],
+                    type, owner, unitDivision);
+            }
             case IBinaryOperation division when
                 RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int exponent):
             {

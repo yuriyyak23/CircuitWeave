@@ -162,7 +162,28 @@ internal static class BehavioralScalarOperationRules
 
     public static bool TryGetBuiltInConversion(IConversionOperation conversion,
         out BehavioralScalarType source, out BehavioralScalarType destination,
-        out BehavioralConversionKind kind, bool allowCheckedRangeProof = true)
+        out BehavioralConversionKind kind)
+    {
+        source = null!;
+        destination = null!;
+        kind = default;
+        if (!TryGetIntegralConversionShape(conversion, out BehavioralScalarType sourceType,
+                out BehavioralScalarType destinationType, out BehavioralConversionKind conversionKind))
+            return false;
+        // Checked conversion can use the same bit transform only when the
+        // source domain fits the destination or a range proof establishes safety.
+        if (conversion.IsChecked && !CheckedConversionCannotOverflow(sourceType, destinationType) &&
+            !RoslynScalarOperationFacts.IsCheckedConversionRangeSafe(conversion, destinationType))
+            return false;
+        source = sourceType;
+        destination = destinationType;
+        kind = conversionKind;
+        return true;
+    }
+
+    internal static bool TryGetIntegralConversionShape(IConversionOperation conversion,
+        out BehavioralScalarType source, out BehavioralScalarType destination,
+        out BehavioralConversionKind kind)
     {
         source = null!;
         destination = null!;
@@ -174,12 +195,6 @@ internal static class BehavioralScalarOperationRules
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is not { IsBoolean: false } sourceType ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Type) is not { IsBoolean: false } destinationType ||
             !TryGetConversionKind(sourceType, destinationType, out BehavioralConversionKind conversionKind))
-            return false;
-        // Checked conversion can be represented by the same bit transform only
-        // when the source's entire signed/unsigned domain fits the destination.
-        if (conversion.IsChecked && !CheckedConversionCannotOverflow(sourceType, destinationType) &&
-            !(allowCheckedRangeProof &&
-              RoslynScalarOperationFacts.IsCheckedConversionRangeSafe(conversion, destinationType)))
             return false;
         source = sourceType;
         destination = destinationType;

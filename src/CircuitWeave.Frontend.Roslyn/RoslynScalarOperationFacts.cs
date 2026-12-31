@@ -1252,8 +1252,43 @@ internal static class RoslynScalarOperationFacts
     internal static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift) =>
         TrySignedPowerOfTwoDivisor(operation, false, out shift);
 
-    internal static bool TrySignedPowerOfTwoOrNegativeDivisor(IBinaryOperation operation, out int shift) =>
-        TrySignedPowerOfTwoDivisor(operation, true, out shift);
+    internal static bool TrySignedPowerOfTwoOrNegativeDivisor(IBinaryOperation operation, out int shift)
+    {
+        if (TrySignedPowerOfTwoDivisor(operation, true, out shift)) return true;
+        // A divisor of -1 uses the same shift/bias formula at exponent zero,
+        // but the signed minimum must be excluded for quotient and remainder.
+        return IsSignedNegativeUnitDivisionOrRemainder(operation) &&
+            TryPromotedRange(operation, allowLiteral: true) is not null;
+    }
+
+    private static bool IsSignedNegativeUnitDivisionOrRemainder(IBinaryOperation operation) =>
+        operation.OperatorKind is (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) &&
+        operation.OperatorMethod is null && !operation.IsLifted &&
+        operation.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_Int64) &&
+        SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) &&
+        SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) &&
+        operation.RightOperand.ConstantValue is { HasValue: true, Value: { } divisor } &&
+        IsNegativeOne(divisor);
+
+    internal static bool IsSignedNegativeUnitCompoundDivision(ICompoundAssignmentOperation update) =>
+        update.OperatorKind is (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) &&
+        update.OperatorMethod is null && !update.IsLifted &&
+        update.Type?.SpecialType is (SpecialType.System_Int32 or SpecialType.System_Int64) &&
+        update.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } local } &&
+        SymbolEqualityComparer.Default.Equals(local.Type, update.Type) &&
+        SymbolEqualityComparer.Default.Equals(update.Target.Type, update.Type) &&
+        SymbolEqualityComparer.Default.Equals(update.Value.Type, update.Type) &&
+        update.InConversion is { Exists: true, IsIdentity: true, IsUserDefined: false } &&
+        update.OutConversion is { Exists: true, IsIdentity: true, IsUserDefined: false } &&
+        update.Value.ConstantValue is { HasValue: true, Value: { } divisor } &&
+        IsNegativeOne(divisor);
+
+    private static bool IsRangeTrackedCompoundDivision(ICompoundAssignmentOperation update) =>
+        IsSignedNegativeUnitCompoundDivision(update) ||
+        TrySignedPowerOfTwoOrNegativeDivisor(update, out _) ||
+        TryUnsignedPowerOfTwoDivisor(update, out _) ||
+        IsSafeConstantCompoundDivisionOrRemainder(update) ||
+        IsSafeCheckedConstantCompoundDivisionOrRemainder(update);
 
     private static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, bool allowNegative, out int shift)
     {
@@ -1333,9 +1368,6 @@ internal static class RoslynScalarOperationFacts
         return true;
     }
 
-    private static bool IsSafeDivisor(BinaryOperatorKind kind, object divisor) =>
-        IsPositiveOne(divisor) || kind == BinaryOperatorKind.Remainder && IsNegativeOne(divisor);
-
     internal static bool IsSafeConstantDivisionOrRemainder(IBinaryOperation operation)
     {
         if (operation.OperatorMethod is not null || operation.IsChecked || operation.IsLifted ||
@@ -1346,7 +1378,7 @@ internal static class RoslynScalarOperationFacts
             RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
             operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } divisor })
             return false;
-        return IsSafeDivisor(operation.OperatorKind, divisor);
+        return IsPositiveOne(divisor);
     }
 
     internal static bool IsSafeCheckedConstantDivisionOrRemainder(IBinaryOperation operation)
@@ -1359,7 +1391,7 @@ internal static class RoslynScalarOperationFacts
             RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
             operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } divisor })
             return false;
-        return IsSafeDivisor(operation.OperatorKind, divisor);
+        return IsPositiveOne(divisor);
     }
 
     internal static bool IsSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation operation)
@@ -1373,7 +1405,7 @@ internal static class RoslynScalarOperationFacts
             RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
             operation.Value.ConstantValue is not { HasValue: true, Value: { } divisor })
             return false;
-        return IsSafeDivisor(operation.OperatorKind, divisor);
+        return IsPositiveOne(divisor);
     }
 
     internal static bool IsSafeCheckedConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation operation)
@@ -1387,7 +1419,7 @@ internal static class RoslynScalarOperationFacts
             RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
             operation.Value.ConstantValue is not { HasValue: true, Value: { } divisor })
             return false;
-        return IsSafeDivisor(operation.OperatorKind, divisor);
+        return IsPositiveOne(divisor);
     }
 
     // C# promotes the divisor and target before applying a compound operation. Admit
@@ -1469,6 +1501,8 @@ internal static class RoslynScalarOperationFacts
     {
         // For narrow storage this also proves the promoted Int32 operation.
         var domain = IntegralDomain(target);
+        int shiftResidues = 256;
+        int bitwiseBudget = 65_536;
         for (int i = start; i <= end; i++)
         {
             IOperation operation = UnwrapCheckedLocalUpdate(operations[i]);
@@ -1483,7 +1517,51 @@ internal static class RoslynScalarOperationFacts
             }
             else if (operation is ICompoundAssignmentOperation step)
             {
-                if (ReadsSameLocal(step.Value, local, target))
+                if (step.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr))
+                {
+                    if (ReadsSameLocal(step.Value, local, target))
+                    {
+                        if (step.OperatorKind == BinaryOperatorKind.ExclusiveOr)
+                            current = (BigInteger.Zero, BigInteger.Zero);
+                    }
+                    else
+                    {
+                        var promoted = target.Width < 32
+                            ? RoslynBehavioralScalarBuilder.ScalarType(step.Value.Type)! : target;
+                        var right = TryPromotedRange(step.Value, allowLiteral: true) ?? IntegralDomain(promoted);
+                        if (!OwnedConstantLookup.TryTypedBitwiseRange(step.OperatorKind, current, right, promoted,
+                                ref bitwiseBudget, CancellationToken.None, out current))
+                            return false;
+                        if (!step.IsChecked && target.Width < promoted.Width)
+                            current = TruncateInterval(current, target, domain);
+                    }
+                }
+                else if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(step, hasRangeProof: true))
+                {
+                    var promoted = target.Width < 32
+                        ? RoslynBehavioralScalarBuilder.ScalarType(step.Value.Type)! : target;
+                    var count = ReadsSameLocal(step.Value, local, target)
+                        ? current : TryPromotedRange(step.Value, allowLiteral: true) ?? (int.MinValue, int.MaxValue);
+                    if (!OwnedConstantLookup.TryShiftRange(step.OperatorKind, current, count, promoted,
+                            ref shiftResidues, CancellationToken.None, out current))
+                        return false;
+                    if (!step.IsChecked && target.Width < promoted.Width)
+                        current = TruncateInterval(current, target, domain);
+                }
+                else if (IsRangeTrackedCompoundDivision(step))
+                {
+                    if (IntegralConstant(step.Value) is not { } divisor || divisor.IsZero ||
+                        (divisor == -BigInteger.One && current.Min == domain.Min))
+                        return false;
+                    if (step.OperatorKind == BinaryOperatorKind.Divide)
+                    {
+                        BigInteger a = current.Min / divisor, b = current.Max / divisor;
+                        current = (BigInteger.Min(a, b), BigInteger.Max(a, b));
+                    }
+                    else
+                        current = ConstantRemainderBounds(current, BigInteger.Abs(divisor));
+                }
+                else if (ReadsSameLocal(step.Value, local, target))
                 {
                     // Both operands read the same SSA value.
                     current = step.OperatorKind switch
@@ -1503,6 +1581,16 @@ internal static class RoslynScalarOperationFacts
             if (current.Min < domain.Min || current.Max > domain.Max) return false;
         }
         return true;
+    }
+
+    private static (BigInteger Min, BigInteger Max) TruncateInterval(
+        (BigInteger Min, BigInteger Max) interval, BehavioralScalarType target,
+        (BigInteger Min, BigInteger Max) domain)
+    {
+        BigInteger bucket = (interval.Min - domain.Min) >> target.Width;
+        if (bucket != (interval.Max - domain.Min) >> target.Width) return domain;
+        BigInteger offset = bucket << target.Width;
+        return (interval.Min - offset, interval.Max - offset);
     }
 
     internal static IOperation UnwrapCheckedLocalUpdate(IOperation operation) => operation switch
@@ -1620,8 +1708,12 @@ internal static class RoslynScalarOperationFacts
             return true;
         }
         if (operation is not ICompoundAssignmentOperation update ||
-            !update.IsChecked || update.IsLifted || update.OperatorMethod is not null ||
-            update.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply) ||
+            !(IsRangeTrackedCompoundDivision(update) ||
+                BehavioralScalarExpressionLowerer.SupportsCompoundShift(update, hasRangeProof: true) ||
+                update.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+                update.IsChecked && update.OperatorKind is
+                    (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)) ||
+            update.IsLifted || update.OperatorMethod is not null ||
             update.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } local } ||
             !SymbolEqualityComparer.Default.Equals(update.Type, local.Type) ||
             RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { IsBoolean: false } target)
@@ -1634,7 +1726,8 @@ internal static class RoslynScalarOperationFacts
                 return false;
         }
         else if (target.Width is not (32 or 64) ||
-                 !SymbolEqualityComparer.Default.Equals(update.Value.Type, local.Type) ||
+                 !(SymbolEqualityComparer.Default.Equals(update.Value.Type, local.Type) ||
+                   BehavioralScalarExpressionLowerer.SupportsCompoundShift(update, hasRangeProof: true)) ||
                  update.InConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
                  update.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false })
             return false;
@@ -1665,29 +1758,107 @@ internal static class RoslynScalarOperationFacts
     {
         if (RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } target ||
             target.Width is not (32 or 64) && !(allowLiteral && target.Width is 8 or 16)) return null;
-        var domain = IntegralDomain(target);
         int remaining = 128;
+        int shiftResidues = 256;
+        int bitwiseBudget = 65_536;
         return Operand(operation, 0);
 
         (BigInteger Min, BigInteger Max)? Operand(IOperation value, int depth)
         {
             while (value is IParenthesizedOperation group) value = group.Operand;
-            if (!SymbolEqualityComparer.Default.Equals(value.Type, operation.Type)) return null;
+            if (RoslynBehavioralScalarBuilder.ScalarType(value.Type) is not { IsBoolean: false } valueType)
+                return null;
+            var domain = IntegralDomain(valueType);
             if ((depth != 0 || allowLiteral) && value.ConstantValue.HasValue)
             {
                 return IntegralConstant(value) is { } n && n >= domain.Min && n <= domain.Max ? (n, n) : null;
             }
+            if (value is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } or
+                ILocalReferenceOperation { Local.RefKind: RefKind.None })
+                return domain;
+            if (value is IConditionalOperation { IsRef: false, WhenFalse: { } no } choice &&
+                BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
+                choice.Condition.Type?.SpecialType == SpecialType.System_Boolean)
+            {
+                if (depth > 8 || --remaining < 0) return null;
+                var yesRange = Operand(choice.WhenTrue, depth + 1) ?? domain;
+                var noRange = Operand(no, depth + 1) ?? domain;
+                return (BigInteger.Min(yesRange.Min, noRange.Min), BigInteger.Max(yesRange.Max, noRange.Max));
+            }
+            if (value is ISwitchExpressionOperation selection &&
+                selection.Arms.Length is >= 2 and <= 5 &&
+                selection.Arms[^1] is { Pattern: IDiscardPatternOperation, Guard: null } &&
+                selection.Arms.All(arm => arm.Locals.IsEmpty &&
+                    SymbolEqualityComparer.Default.Equals(arm.Value.Type, selection.Type)))
+            {
+                if (depth > 8 || --remaining < 0) return null;
+                // Include every arm, even if a pattern or guard is currently
+                // known to be false. Admission separately validates patterns,
+                // selector and guard effects, and every arm's operations.
+                var result = Operand(selection.Arms[0].Value, depth + 1) ?? domain;
+                foreach (var arm in selection.Arms.Skip(1))
+                {
+                    var range = Operand(arm.Value, depth + 1) ?? domain;
+                    result = (BigInteger.Min(result.Min, range.Min), BigInteger.Max(result.Max, range.Max));
+                }
+                return result;
+            }
+            if (value is IBinaryOperation shift && BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift))
+            {
+                if (depth > 8 || --remaining < 0) return null;
+                var input = Operand(shift.LeftOperand, depth + 1) ?? domain;
+                var count = Operand(shift.RightOperand, depth + 1) ?? (int.MinValue, int.MaxValue);
+                return OwnedConstantLookup.TryShiftRange(shift.OperatorKind, input, count, valueType,
+                    ref shiftResidues, CancellationToken.None, out var shifted) ? shifted : null;
+            }
+            if (value is IBinaryOperation division &&
+                (TryUnsignedPowerOfTwoDivisor(division, out _) ||
+                 TrySignedPowerOfTwoDivisor(division, true, out _) ||
+                 IsSafeConstantDivisionOrRemainder(division) ||
+                 IsSafeCheckedConstantDivisionOrRemainder(division) ||
+                 IsSignedNegativeUnitDivisionOrRemainder(division)) &&
+                IntegralConstant(division.RightOperand) is { } divisor)
+            {
+                if (depth > 8 || --remaining < 0) return null;
+                var dividend = Operand(division.LeftOperand, depth + 1) ?? domain;
+                if (divisor == -BigInteger.One && dividend.Min == domain.Min)
+                    return null;
+                if (division.OperatorKind == BinaryOperatorKind.Divide)
+                {
+                    // BigInteger division truncates toward zero, as C# does.
+                    BigInteger a = dividend.Min / divisor, b = dividend.Max / divisor;
+                    return (BigInteger.Min(a, b), BigInteger.Max(a, b));
+                }
+                return ConstantRemainderBounds(dividend, BigInteger.Abs(divisor));
+            }
             if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
-                    OperatorKind: BinaryOperatorKind.And } mask &&
-                SymbolEqualityComparer.Default.Equals(mask.LeftOperand.Type, value.Type) &&
-                SymbolEqualityComparer.Default.Equals(mask.RightOperand.Type, value.Type) &&
-                (IntegralConstant(mask.LeftOperand) ?? IntegralConstant(mask.RightOperand)) is { } bits &&
-                bits >= BigInteger.Zero && bits <= domain.Max)
-                return depth <= 8 && --remaining >= 0 ? (BigInteger.Zero, bits) : null;
+                    OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } bitwise)
+            {
+                if (depth > 8 || --remaining < 0 ||
+                    !SymbolEqualityComparer.Default.Equals(bitwise.LeftOperand.Type, value.Type) ||
+                    !SymbolEqualityComparer.Default.Equals(bitwise.RightOperand.Type, value.Type))
+                    return null;
+                var left = Operand(bitwise.LeftOperand, depth + 1) ?? domain;
+                var right = Operand(bitwise.RightOperand, depth + 1) ?? domain;
+                return OwnedConstantLookup.TryTypedBitwiseRange(bitwise.OperatorKind, left, right, valueType,
+                    ref bitwiseBudget, CancellationToken.None, out var bits) ? bits : null;
+            }
+            if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.BitwiseNegation } unary)
+            {
+                if (depth > 8 || --remaining < 0 ||
+                    !SymbolEqualityComparer.Default.Equals(unary.Operand.Type, value.Type))
+                    return null;
+                var range = Operand(unary.Operand, depth + 1) ?? domain;
+                if (unary.OperatorKind == UnaryOperatorKind.Plus) return range;
+                BigInteger complementBase = valueType.IsSigned ? -BigInteger.One : domain.Max;
+                return (complementBase - range.Max, complementBase - range.Min);
+            }
             if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
                     OperatorKind: UnaryOperatorKind.Minus } negate)
             {
-                if (depth > 8 || --remaining < 0 || !target.IsSigned ||
+                if (depth > 8 || --remaining < 0 || !valueType.IsSigned ||
+                    !SymbolEqualityComparer.Default.Equals(negate.Operand.Type, value.Type) ||
                     Operand(negate.Operand, depth + 1) is not { } range ||
                     range.Min == domain.Min) return null;
                 return (-range.Max, -range.Min);
@@ -1695,21 +1866,47 @@ internal static class RoslynScalarOperationFacts
             if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
             {
-                if (depth > 8 || --remaining < 0 || Operand(binary.LeftOperand, depth + 1) is not { } left ||
+                if (depth > 8 || --remaining < 0 ||
+                    !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, value.Type) ||
+                    !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, value.Type) ||
+                    Operand(binary.LeftOperand, depth + 1) is not { } left ||
                     Operand(binary.RightOperand, depth + 1) is not { } right) return null;
                 // The proof itself must not wrap, including UInt64 products.
                 var (low, high) = ArithmeticBounds(binary.OperatorKind, left, right);
                 return low >= domain.Min && high <= domain.Max ? (low, high) : null;
             }
-            if (value is not IConversionOperation conversion ||
-                !BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out var source, out _, out var kind,
-                    allowCheckedRangeProof: false) ||
-                source.Width >= target.Width || source.IsSigned && !target.IsSigned ||
-                kind != (source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+            if (value is not IConversionOperation conversion || depth > 8 || --remaining < 0 ||
+                !BehavioralScalarOperationRules.TryGetIntegralConversionShape(conversion, out var source, out _, out _))
                 return null;
-            return IntegralDomain(source);
-        }
 
+            // Classify the Roslyn conversion without invoking admission again.
+            // The same proof budget covers the inner expression and all casts.
+            var sourceDomain = IntegralDomain(source);
+            var operandRange = Operand(conversion.Operand, depth + 1) ?? sourceDomain;
+            return operandRange.Min >= domain.Min && operandRange.Max <= domain.Max ? operandRange : null;
+        }
+    }
+
+    private static (BigInteger Min, BigInteger Max) ConstantRemainderBounds(
+        (BigInteger Min, BigInteger Max) dividend, BigInteger modulus)
+    {
+        if (dividend.Min >= 0) return Magnitude(dividend.Min, dividend.Max);
+        if (dividend.Max <= 0)
+        {
+            var negative = Magnitude(-dividend.Max, -dividend.Min);
+            return (-negative.Max, -negative.Min);
+        }
+        // The divisor's sign has no effect on a remainder. A crossing
+        // interval includes zero and has a separate bound on each side.
+        return (-BigInteger.Min(-dividend.Min, modulus - 1),
+            BigInteger.Min(dividend.Max, modulus - 1));
+
+        (BigInteger Min, BigInteger Max) Magnitude(BigInteger low, BigInteger high)
+        {
+            BigInteger first = BigInteger.DivRem(low, modulus, out var firstRemainder);
+            BigInteger last = BigInteger.DivRem(high, modulus, out var lastRemainder);
+            return first == last ? (firstRemainder, lastRemainder) : (BigInteger.Zero, modulus - 1);
+        }
     }
 
     private static (BigInteger Min, BigInteger Max) ArithmeticBounds(BinaryOperatorKind kind,

@@ -596,92 +596,97 @@ C31 использует [три SHA-256 из handoff](roadmap/RepairPlan/handof
 
 Planner и lowerer исходники проверены статически, но acceptance-векторы выше ещё не запускались. Не выдавать BuildConfirmed, Integrated, runtime или qualification.
 
-## Owner intake refresh · current Core HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd` · separate NotRun pools
+## Owner intake refresh · pools pinned to HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` · separate NotRun pools
 
-Редактор Codex Core. Детальные векторы остаются в существующих записях C3–C6 и FG-02/03/04/05/06/F00 выше. Разделы ниже обновляют только входы и команды этих пулов. Хеши отражают рабочие файлы на момент записи. Владелец Core QA подтвердил отсутствие focused runner и полных ожидаемых результатов для C3–C6. Ответ HB/Host на повторный запрос прерван лимитом использования. Предыдущий ответ HB/Host и ответ Studio не подтверждают наличие общего F00 runner или независимого контекста. Проверки, build и restore не запускались.
+Редактор Codex Core. Детальные векторы остаются в существующих записях C3–C6 и FG-02/03/04/05/06/F00 выше. Разделы ниже обновляют только входы и команды этих пулов. Хеши отражают рабочие файлы на момент записи. Повторный owner intake на HEAD 30c7e9d подтвердил: для C3–C6 по-прежнему нет focused runner и полных ожидаемых BIR/refusal outcomes; точная команда отсутствует. C4 дополнительно требует captured hwp-scalar-v1 roots и packed layout. Для FG-02/03/04 остаются Host same-AttemptId source/CPU/image snapshot и pins, Core same-Compilation source/spans, admitted retirement caller и FG-04 identity seam. FG-05/06 требуют accepted effectful stage, approved resource/capacity rows и согласованный banked-RAM v0.2 контракт. F00 требует общие export bytes/двойной reader runner, независимый expected context и Host lease/retain link. Тесты, build и restore не запускались.
 
 ### Pool C3 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Frontend/Behavioral. Default bits, prefix/postfix SSA/phi, bounded patterns and scalar/packed shifts. Expected BIR and typed refusals for each vector remain to be supplied.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Frontend/Behavioral. Default bits, prefix/postfix SSA/phi, bounded patterns and scalar/packed shifts. Expected BIR and typed refusals for each vector remain to be supplied.
 
-Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C3 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher or full expected BIR/refusal outcomes. The detailed requested vectors remain in the existing C3 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BCA899BC7058AA4927F20B7BF863A5359E4D1FF1F2059C5A2B275D1E1A10B777
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 180A171504CCA8F3B01A732DC1F42853E304D5D0EDC624B7EDFDC67974DC4BA7
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BF0CF34DDA7BE0A5DE598385E417484F5D3FCD018CDFE8BCA6008A485B4DA5
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs A29EF2D451AD4B4BA790632DC95A27CF606D9975F9C67EA9DC67CB52259280C5
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6B99DA8E367663CE6A9753B4D9045908A6585B11FB6B305F32E04F035D6C0644
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 557D63549E2021013745A9108FAA95E1DE5C1F44EF5C091FD802FD8BD65727BB
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 0BECF21795E93795320B1D7CD26BF428880994A5524BB23938D35E1610D40E6B
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E6B129C10B73F1A7AB15F84BF8BBDB2E63BC04A55042A7301E7C6B18B3CC0229
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs F98D2E5CCDAD62AEB8D51697A94BC04B789F18ABD4024CBD3F57613FC073E90B
 ```
 
 ### Pool C4 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Frontend/Capture. Captured hwp-scalar-v1 roots, packed layout, compound operators, logical/arithmetic shifts and pattern routes. Need complete captured fixtures and expected BIR/refusal per case.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Frontend/Capture. Captured hwp-scalar-v1 roots, packed layout, compound operators, logical/arithmetic shifts and pattern routes. Need complete captured fixtures and expected BIR/refusal per case.
 
-Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C4 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher, complete captured fixtures, or full expected BIR/refusal outcomes. Missing owner inputs include captured hwp-scalar-v1 roots and packed layout. The detailed requested vectors remain in the existing C4 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BCA899BC7058AA4927F20B7BF863A5359E4D1FF1F2059C5A2B275D1E1A10B777
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 180A171504CCA8F3B01A732DC1F42853E304D5D0EDC624B7EDFDC67974DC4BA7
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BF0CF34DDA7BE0A5DE598385E417484F5D3FCD018CDFE8BCA6008A485B4DA5
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs A29EF2D451AD4B4BA790632DC95A27CF606D9975F9C67EA9DC67CB52259280C5
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6B99DA8E367663CE6A9753B4D9045908A6585B11FB6B305F32E04F035D6C0644
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 557D63549E2021013745A9108FAA95E1DE5C1F44EF5C091FD802FD8BD65727BB
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E6B129C10B73F1A7AB15F84BF8BBDB2E63BC04A55042A7301E7C6B18B3CC0229
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs F98D2E5CCDAD62AEB8D51697A94BC04B789F18ABD4024CBD3F57613FC073E90B
 ```
 
 ### Pool C5 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Frontend/Capture. Same-Compilation static helpers, named/nested substitutions and short-circuit predicates. Need independent expected output/refusals for both traversal orders.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Frontend/Capture. Same-Compilation static helpers, named/nested substitutions and short-circuit predicates. Need independent expected output/refusals for both traversal orders.
 
-Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C5 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher or independent expected output/refusals for both traversal orders. The detailed requested vectors remain in the existing C5 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BCA899BC7058AA4927F20B7BF863A5359E4D1FF1F2059C5A2B275D1E1A10B777
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 180A171504CCA8F3B01A732DC1F42853E304D5D0EDC624B7EDFDC67974DC4BA7
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BF0CF34DDA7BE0A5DE598385E417484F5D3FCD018CDFE8BCA6008A485B4DA5
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs A29EF2D451AD4B4BA790632DC95A27CF606D9975F9C67EA9DC67CB52259280C5
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6B99DA8E367663CE6A9753B4D9045908A6585B11FB6B305F32E04F035D6C0644
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 557D63549E2021013745A9108FAA95E1DE5C1F44EF5C091FD802FD8BD65727BB
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E6B129C10B73F1A7AB15F84BF8BBDB2E63BC04A55042A7301E7C6B18B3CC0229
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs F98D2E5CCDAD62AEB8D51697A94BC04B789F18ABD4024CBD3F57613FC073E90B
 ```
 
 ### Pool C6 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Frontend. Sequential helper locals, 1/16/17 declarations, per-call symbol isolation and initializer order. Need same-Compilation fixtures and typed outcomes for unsupported forms.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Frontend. Sequential helper locals, 1/16/17 declarations, per-call symbol isolation and initializer order. Need same-Compilation fixtures and typed outcomes for unsupported forms.
 
-Focused runner/command unavailable per Core QA. The detailed requested vectors remain in the existing C6 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher, same-Compilation fixtures, or typed outcomes for unsupported forms. The detailed requested vectors remain in the existing C6 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BCA899BC7058AA4927F20B7BF863A5359E4D1FF1F2059C5A2B275D1E1A10B777
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 180A171504CCA8F3B01A732DC1F42853E304D5D0EDC624B7EDFDC67974DC4BA7
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BF0CF34DDA7BE0A5DE598385E417484F5D3FCD018CDFE8BCA6008A485B4DA5
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs A29EF2D451AD4B4BA790632DC95A27CF606D9975F9C67EA9DC67CB52259280C5
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6B99DA8E367663CE6A9753B4D9045908A6585B11FB6B305F32E04F035D6C0644
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 557D63549E2021013745A9108FAA95E1DE5C1F44EF5C091FD802FD8BD65727BB
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E6B129C10B73F1A7AB15F84BF8BBDB2E63BC04A55042A7301E7C6B18B3CC0229
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs F98D2E5CCDAD62AEB8D51697A94BC04B789F18ABD4024CBD3F57613FC073E90B
 ```
 
 ### Pool FG-02/03/04 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Semantic/Step, Host for independent custody. Need immutable same-AttemptId source/CPU/image snapshot, independent pins, same-Compilation trees/spans, admitted retirement caller and identity-preserving multi-declaration BackingMismatch seam. Core QA owner recheck at HEAD af69a84c8af542d003c7b51a0813c03bef988246 confirms these external inputs remain missing.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Semantic/Step, Host for independent custody. Need immutable same-AttemptId source/CPU/image snapshot, independent pins, same-Compilation trees/spans, admitted retirement caller and identity-preserving multi-declaration BackingMismatch seam. Core QA and HB/Host owner rechecks at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002 confirm these inputs remain missing; the six listed commands cover only their local named vectors, not the external join.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs D955E7219B82C13E7A0B4053579A6BF6DA93B0957BDDF09587A0CE9D755C5B90
@@ -708,10 +713,10 @@ Evidence limited to local canonical SHA, source-edge/snapshot refusal, null pins
 
 ### Pool FG-05/06 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Semantic/runtime/FU profile and HWIR validator/codec/consumer. FG-05 needs an accepted same-AttemptId effectful stage and approved step.next-pc resource/capacity rows. FG-06 needs validator-owned v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Semantic/runtime/FU profile and HWIR validator/codec/consumer. FG-05 needs an accepted same-AttemptId effectful stage and approved step.next-pc resource/capacity rows. FG-06 needs validator-owned v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs 8F44B401FB56FEE97971A9F30853567E42FD7733CEC9AB7495F7636C725E4393
@@ -738,10 +743,10 @@ Evidence limited to local SEM candidates, diagnostic refusal, scheduler guard mu
 
 ### Pool F00 · NotRun
 
-Редактор Codex Core. HEAD af69a84c8af542d003c7b51a0813c03bef988246. Владелец: Core Export, HB reader, Studio Contracts reader, Host/Deployment. Need identical Core export bytes through both readers, independent AttemptId/OwnerId/CustodyId and canonical/path-to-SHA expectations, plus Host lease/retain link. Reader owners reported no shared runner.
+Редактор Codex Core. HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002. Владелец: Core Export, HB reader, Studio Contracts reader, Host/Deployment. Need identical Core export bytes through both readers, independent AttemptId/OwnerId/CustodyId and canonical/path-to-SHA expectations, plus Host lease/retain link. Reader owners reported no shared runner.
 
 
-Working-tree SHA-256 at HEAD af69a84c8af542d003c7b51a0813c03bef988246:
+Working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
@@ -3917,7 +3922,101 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs
 
 ## C523 · FG-02/10 · T01/T13 · Synthetic/NotRun
 
-Редактор Codex Core. SourceReviewed на HEAD `af69a84c8af542d003c7b51a0813c03bef988246` с локальными C521–C523. Входы — RoslynScalarOperationFacts, BehavioralScalarOperationRules и RoslynScalarEffectPreflight. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+Редактор Codex Core. SourceReviewed на HEAD `af69a84c8af542d003c7b51a0813c03bef988246` с локальными C521–C523. Входы — RoslynScalarOperationFacts, BehavioralScalarOperationRules и RoslynScalarEffectPreflight. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Повторная сборка на HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002 дала 0 ошибок и 3173 предупреждения. Поведение и эквивалентность NotRun.
 
 - [ ] Через Extract для int x сверить `checked((byte)((x & 31) + 1))` при x = 0, 31, −1 и Int32.MinValue. Ожидать 1, 32, 32 и 1. Повторить с константой слева от AND, с long и с изменением знаковости при той же ширине. Сверить точные Roslyn-типы, один вычисленный операнд, битовое преобразование BIR/HWIR. Для индекса RAM отдельно проверить размер банка и порядок доступа.
 - [ ] Ожидать HWR0404 для `checked((byte)((x & 255) + 1))` и отрицательного возможного результата. Проверить отказ для перегрузки, lifted, неизвестного диапазона, переполнения до приведения и цепочки вложенных проверяемых приведений без доказательства. Сверить сохранение полного диапазона при старом безопасном расширении и прежнее сужение unchecked.
+
+### Core QA owner follow-up · HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002 · C522/C523 · NotRun
+
+RepairPlan test owner read-only rechecked the current queue. The earlier reply saying C523 was absent was incorrect. C523 is present and owned by Core QA. It has numeric source expectations and HWR0404 refusal cases, but lacks complete typed BIR/HWIR and refusal outcomes. CWINT06 Program.cs has no C523 dispatcher command. No focused command is available. The Roslyn BuildConfirmed record at af69a84 applies to compilation only. C522 also has no dispatcher command or complete expected outcome. Both remain Synthetic/NotRun.
+
+Current production working-tree SHA-256 at HEAD 30c7e9d0fb54efd17fd2b18501e726dda0e04002:
+
+```text
+
+```
+
+## C524 · FG-02/10 · T01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальным C524. Входы — RoslynScalarOperationFacts и BehavioralScalarOperationRules. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сверить `checked((byte)((short)((x & 31) + 1) + 1))` при x = 0, 31, −1 и Int32.MinValue. Ожидать 2, 33, 33 и 2. Сверить граф типов Int32 → Int16 → Int32 → Byte и порядок вычисления. Проверить знаковые и беззнаковые 64-битные промежуточные типы и операнд со встроенным unchecked приведением, которое сохраняет значение в доказанном диапазоне.
+- [ ] Сверить отказ HWR0404 для `checked((sbyte)(byte)(x & 255))` и для внешнего безопасного расширения с переполнением во внутреннем checked приведении. Проверить, что сужение unchecked с возможным переносом через границу не переносит исходный диапазон, а безопасное полнодоменное расширение сохраняет прежний допуск. Сверить лимиты глубины и числа узлов, пользовательские и lifted преобразования.
+
+## C525 · FG-02/10 · T12/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C525. Входы — RoslynScalarOperationFacts и Behavioral/OwnedConstantLookup. Используется единый расчёт диапазона сдвига, до 256 остатков за доказательство. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сверить `checked((byte)(x >>> 24))` при x = 0, Int32.MinValue и −1. Ожидать 0, 128 и 255. Повторить с −8 и 56 как эквивалентными счётчиками. Для ulong проверить `checked((byte)(x >> 56))`, для long — `checked((sbyte)(x >> 56))`. Сверить типы, маски счётчиков и арифметический или логический сдвиг в BIR и HWIR.
+- [ ] Проверить `checked((byte)((x & 15) << (n & 3)))` с диапазоном 0…120 и `checked((byte)((0x40000000u + (uint)(x & 7)) << 2))` с диапазоном 0…28 после отсечения старших битов. Сверить отказ при `x >>> 32` с произвольным знаковым x и при возможном результате выше 255. Проверить границы бюджета и прежние результаты поиска таблиц.
+
+## C526 · FG-02/10 · T11/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C526. Вход — RoslynScalarOperationFacts; допуск использует существующие признаки степени двойки. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сравнить `checked((sbyte)(x % -128))` при x = −129, −128, −127, 0, 127, 128, Int32.MinValue. Ожидать −1, 0, −127, 0, 127, 0, 0. Повторить с делителем 128. Проверить `checked((sbyte)(x / (1 << 24)))`, включая края −128 и 127, и смену знака частного с отрицательным делителем. Сверить UInt64, отрицательный Long.MinValue как делитель и сохранение вычисления делимого.
+- [ ] Сверить отказ для `checked((byte)(x % 128))` при произвольном int, для результата 128 после смены знака частного при сужении в sbyte, и для деления вне допуска. Повторить byte с беззнаковым либо доказанно неотрицательным делимым. Для остатка на модуль 8 проверить диапазоны 9…11, 7…9 и −11…−9. Ноль и пара MinValue/−1 требуют отдельной проверки существующих маршрутов, они вне C526.
+
+## C527 · FG-02/10 · T11/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C527. Вход — RoslynScalarOperationFacts; доказанное деление на −1 использует существующее знаковое lowering со степенью 0. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сверить `checked((sbyte)((x & 127) / -1))` при 0, 127, −1 и Int32.MinValue. Ожидать 0, −127, −127 и 0. Проверить signed widening из short или int в long, отрицательное делимое и вложенное деление на −1. Сверить BIR и HWIR при нулевом эффективном сдвиге, единственное вычисление делимого и точный знак результата.
+- [ ] Ожидать типизированный отказ для произвольных int/long и диапазона, включающего MinValue, в checked и unchecked. Проверить, что маска после возможного переполнения не разрешает деление, а диапазон, исключающий минимум на входе деления, разрешает. Сохранить отказ для нуля и отдельно сверить старый профиль остатка на −1 и его поведение для MinValue и операнда с эффектами (C526).
+
+## C528 · FG-02/04/10 · T11/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C528. Входы — RoslynScalarOperationFacts, BehavioralScalarExpressionLowerer, BoundedRoslynHardwareFrontend, RoslynAdmission. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x проверить `checked((x & 127) % -1)`, `checked((byte)((short)x % 1))` с допустимым внутренним приведением и signed/unsigned `x / 1`, `x % 1` в обычном и checked контексте. Сверить путь BIR и прямой HWIR, включая SSA-зависимость от делимого при остатке на единицу, и один вызов допустимого helper. Проверить локальный `x %= 1`.
+- [ ] Для произвольного знакового int/long и диапазона с возможным MinValue проверить отказ `% -1` и `%= -1` (включая unchecked). Проверить доказанный отрицательный диапазон, исключающий минимум. Сверить обновлённую границу прежних C52 и последующих проверок единичных делителей. Отдельно проверить маски адресов RAM и сохранение отказа при эффектном или недоказанном делимом.
+
+## C529 · FG-02/10 · T11/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C529. Входы — RoslynScalarOperationFacts, BehavioralScalarExpressionLowerer, RoslynBehavioralScalarControlFlowBuilder. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для byte a сверить `checked { int x = a; x /= -1; return x; }` (−255…0) и `checked { int x = a; x /= -1; x %= -1; return x; }` (0). Повторить в unchecked, с long и знаковым узким источником, с допустимым слиянием двух записей и последующими checked обновлениями. Сверить точные конверсии, прежний SSA-вход, однократное обновление и нулевой показатель сдвига в BIR/HWIR.
+- [ ] Сверить отказ для значения, которое может равняться MinValue, даже в unchecked, при третьем входящем ребре, разрыве цепочки, ref, поле, RAM, узком составном преобразовании и превышении лимита 16. Проверить, что прежний отказ на неизвестном текущем значении сохраняется, а допустимые единичные и степенные делители работают по прежним путям.
+
+## C530 · FG-02/10 · T11/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C530. Вход — RoslynScalarOperationFacts; диапазон цепочки использует существующие признаки допуска составного деления и остатка. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для byte a сверить `checked { int x = a; x %= 16; x *= 2; return x; }` (0…30), signed отрицательный диапазон и отрицательный степенной делитель. Проверить `/= 1` и `%= 1` перед последующим checked обновлением, UInt32/64, повторное деление на −1 и смешанную checked/unchecked последовательность делителей. Сверить SSA и HWIR без изменения прежнего порядка.
+- [ ] Сверить диапазон на обоих входах поддержанного if/else, отказ при недопустимом делителе, MinValue/−1, изменении символа, разрыве цепочки, переполнении последующего шага и превышении предела 16. Проверить старый автономный путь деления с неизвестным начальным диапазоном, когда делитель сам по себе безопасен.
+
+## C531 · FG-02/10 · T12/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C531. Входы — RoslynScalarOperationFacts, BehavioralScalarExpressionLowerer, RoslynBehavioralScalarControlFlowBuilder. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int a сверить `checked { byte x = (byte)(a & 15); x <<= 2; x += 1; return x; }` (1…61). Проверить динамический счётчик `n & 3`, знаковый и логический сдвиг вправо, отрицательный счётчик и ширины 16/32/64. Сверить значения SSA до и после сужения, точное расширение и маски счётчиков в HWIR.
+- [ ] Проверить unchecked сужение после сдвига, включая пересечение границы модуля и переход к полному диапазону хранилища. Сверить отказ checked narrow при возможном результате выше границы хранилища, даже если ниже есть дальнейший сдвиг. Проверить оба входа слияния, недопустимые конверсии, эффектную правую часть, третий вход, предел 16 обновлений и бюджет 256 остатков за доказательство. Проверить прежние автономные сдвиги в CFG, packed-state и RAM-профилях.
+
+## C532 · FG-02/10 · T12/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C532. Входы — RoslynScalarOperationFacts, Behavioral/OwnedConstantLookup и RoslynBehavioralScalarControlFlowBuilder. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int a сверить `checked { int x = a; x &= 15; x += 1; return x; }` (1…16) и `checked { byte x = 0; x |= a & 15; x ^= 3; x += 1; return x; }` (1…16). Проверить знаковые отрицательные OR/XOR, переход диапазона через ноль, 64-битные верхние границы, `x ^= x`, слияние ветвей и unsigned. Сверить расширение, один SSA-шаг на операцию и checked сужение.
+- [ ] Проверить отказ checked narrow при ненулевых старших битах, не входящих в тип, даже если последующий AND их убирает. Сверить unchecked-сужение, полный начальный диапазон by-value local/parameter, отказ при изменении символа и исчерпании бюджета 65536 состояний битового анализа. Сравнить прежние таблицы с использованием исходного unsigned DP и исключить перенос разрешения эффекта или неизвестной адресации RAM.
+
+## C533 · FG-02/10 · T12/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C533. Вход — RoslynScalarOperationFacts; диапазон бинарных побитовых выражений использует общий TryTypedBitwiseRange из OwnedConstantLookup. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сравнить `checked((sbyte)~((x & 63) | 64))` при x = 0, 63, −1 и Int32.MinValue. Ожидать −65, −128, −128 и −65. Проверить XOR с отрицательной константой, беззнаковое ulong побитовое отрицание, унарный плюс, динамические маски, вложенные приведения и последующие checked обновления. Сверить точные типы и ширину BIR/HWIR.
+- [ ] Проверить отказ при недоказанном диапазоне сужения, недопустимом типе/перегрузке и переполнении вложенной checked-арифметики, в том числе перед AND. Сверить поведение при исчерпании бюджета 65536 битовых состояний и лимита глубины. Проверить старый профиль масок, независимость доказательства адреса RAM и однократное вычисление операндов.
+
+## C534 · FG-02/03/10 · C01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C534. Входы — RoslynScalarOperationFacts и RoslynAdmission; для чистого выражения возврата с вложенным условным оператором используется штатная проекция исходного дерева в BIR. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для bool flag, int a,b сравнить `checked((byte)(flag ? (a & 15) : (b & 31)))` с диапазоном 0…31; проверить обе ветви, граничные значения и вложенные условные операторы. Сверить Select, типы BIR, ширину HWIR и выбранный результат. Повторить с последующей арифметикой checked и сужением, при котором каждая ветвь помещается в тип назначения.
+- [ ] Сверить отказ при недоказанном диапазоне одной ветви, несовпадении типов, ref-условном операторе, вызове или эффекте за пределами исходной проекции, а также возможном checked переполнении в любой ветви. Проверить, что простой условный return сохраняет прежний CFG, а проекция исходного выражения не использует диапазон для пропуска проверки эффекта или адреса RAM.
+
+## C535 · FG-02/03/10 · C01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `30c7e9d0fb54efd17fd2b18501e726dda0e04002` с локальными C524–C535. Вход — RoslynScalarOperationFacts; используется существующая проекция вложенного switch в BIR. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x проверить `checked((byte)(x switch { 0 => 3, 1 => 17, _ => x & 31 }))` с диапазоном 0…31. Ожидать 3, 17, 2 и 31 для x = 0, 1, 2 и −1. Сверить выбор по порядку, точные типы, Select в BIR/HWIR и вложенное checked-приведение. Проверить поддержанную охрану шаблона, отрицательные диапазоны и последующую арифметику.
+- [ ] Сверить отказ при недоказанном диапазоне одной ветви, неохваченном результате без допустимого discard, лишних ветвях, локальных переменных шаблона или эффектной охране, а также возможном checked переполнении в ветви. Проверить вложенный switch и простой прежний switch, где диапазон охватывает все допустимые ветви без их исключения.
