@@ -451,6 +451,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 returns == 1 && IsAssignedLocalSwitchMergeCfg(graph.Blocks, assignedSwitch!,
                     assignedSwitchTarget!, assignedSwitchValues!, assignedSwitchReturn!);
             bool assignedLocalBranchMerge = IsAssignedLocalBranchMerge(body, method.ReturnType, graph.Blocks);
+            bool checkedLocalArithmeticMerge = useBehavioral &&
+                RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body, out _, out _);
             bool twoLocalAssignedBranchMerge = IsTwoLocalAssignedBranchMerge(body, method.ReturnType, graph.Blocks);
             bool assignedLocalConditionalUpdate = IsAssignedLocalConditionalUpdate(body, method.ReturnType) &&
                 IsSingleAssignedLocalConditionalUpdate(graph.Blocks, body);
@@ -509,7 +511,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 !pureShortCircuitExpression && !prunedShortCircuitExpression &&
                 !scalarConditionalExpression && !scalarSwitchExpression &&
                 !scalarSwitchStatement && !assignedLocalSwitchMerge &&
-                !assignedLocalBranchMerge && !twoLocalAssignedBranchMerge && !assignedLocalConditionalUpdate &&
+                !assignedLocalBranchMerge && !checkedLocalArithmeticMerge &&
+                !twoLocalAssignedBranchMerge && !assignedLocalConditionalUpdate &&
                 !earlyReturnGuardSequence && !guardedWordDivision && !guardedSignedInt32Division && !guardedUnsignedWordDivision &&
                 !guardedWordRemainder && !guardedUnsignedWordRemainder &&
                 !boundedScalarForLoop &&

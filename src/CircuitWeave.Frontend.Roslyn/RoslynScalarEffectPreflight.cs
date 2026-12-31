@@ -221,6 +221,8 @@ public sealed class RoslynScalarEffectPreflight
             Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
         Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
+        RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body,
+            out var checkedMergeBranch, out var checkedMergeUpdate);
         void Visit(IOperation operation)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -341,7 +343,8 @@ public sealed class RoslynScalarEffectPreflight
                         SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type);
                     bool assignedLocalMerge = conditional.Syntax is IfStatementSyntax &&
                         (assignedLocalMergeConditionals.Contains(conditional) ||
-                         twoLocalAssignedBranchMergeConditionals.Contains(conditional));
+                         twoLocalAssignedBranchMergeConditionals.Contains(conditional) ||
+                         ReferenceEquals(checkedMergeBranch, conditional));
                     bool assignedLocalConditionalUpdate = conditional.Syntax is IfStatementSyntax &&
                         IsSingleAssignedLocalConditionalUpdate(conditional);
                     bool earlyReturn = earlyReturnGuards?.Any(guard =>
@@ -413,6 +416,7 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
                     if (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound)) break;
+                    if (ReferenceEquals(checkedMergeUpdate, compound)) break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
@@ -441,7 +445,7 @@ public sealed class RoslynScalarEffectPreflight
                         !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Value.Type))
                         Error("HWR0402", compound.IsChecked &&
                             compound.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
-                            ? "Checked arithmetic update requires a supported local type, an immediately preceding definition of the same local and a result proven to fit storage."
+                            ? "Checked arithmetic update requires a supported local type and a contiguous chain from a definition of that local with every result proven to fit storage."
                             : "Expected a supported local update with exact operands or supported integer promotion.", operation);
                     break;
                 case ISimpleAssignmentOperation assignment:

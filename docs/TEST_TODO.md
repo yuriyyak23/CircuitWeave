@@ -3815,3 +3815,17 @@ SourceReviewed, редактор Codex Core. HEAD `82309f11ad4e4fe646ae20a2805c8
 
 - [ ] Для byte a, b сверить `checked { short x = a; x += b; return x; }` с максимумом 510 и вычитание с минимумом −255. Для `ushort x = a; x *= b;` ожидать 65025 при a = b = 255. Для `byte x = 0; x += b;` ожидать b. Сопоставить тип прежнего значения, расширения, одну операцию Int32 и сужение в BIR и HWIR.
 - [ ] Для тех же входов отклонить умножение с записью в short, отрицательную разность с записью в ushort и сумму с записью в byte при недоказанном диапазоне. Сверить отказ при переходе через phi и изменении символа. Подтвердить, что локальное доказательство не используется для поля или RAM и не меняет порядок чтения, вызовов и записи.
+
+## C517 · FG-02/10 · T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `5aa3e43c9ba95a6ccef4981e03e76abbffbe3fe5` с локальным C517. Входы — RoslynScalarOperationFacts, RoslynScalarEffectPreflight, RoslynBehavioralScalarControlFlowBuilder и BehavioralScalarExpressionLowerer. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 3173 предупреждения). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract сверить C#, BIR и HWIR для `checked { short x = a; x += b; x -= 1; return x; }` с byte a,b. Ожидать −1 и 509 для пар (0,0) и (255,255). Проверить аналогичные цепочки для int и long с умножением. У каждого узла должны быть прежнее SSA-значение, единственное вычисление правой части, точные расширение и сужение.
+- [ ] Сверить допуск цепочки из 16 обновлений и отказ на 17-м. Проверить отказ при промежуточном переполнении до последующего уменьшения, при смене локального символа, между блоками CFG, при вставке сторонней операции, при ref-алиасе и при неизвестном диапазоне. Сверить прежний допуск одиночного обновления и прежнюю обработку полей и RAM.
+
+## C518 · FG-02/03/10 · T10/C01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `5aa3e43c9ba95a6ccef4981e03e76abbffbe3fe5` с локальными C517–C518. Входы — RoslynScalarOperationFacts, RoslynScalarEffectPreflight, RoslynAdmission и RoslynBehavioralScalarControlFlowBuilder. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract сверить C#, BIR и HWIR для `checked { short x; if (flag) { x = a; } else { x = b; } x += 1; return x; }` с byte a,b. Проверить обе ветви с различными значениями, значения 0 и 255, границы 1…256, типы входов SSA, одну операцию после слияния и сужение до short. Повторить с прямым сравнением и обновлениями 32/64 бит.
+- [ ] Дождаться отказа при переполнении хотя бы на одном входе, отсутствующей записи, присваивании другому символу, лишнем действии в ветви, вставке операции перед обновлением и недоказанном диапазоне правой части. Сверить прежние C515–C517 и запрет переноса этого доказательства на поля и RAM.

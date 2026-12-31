@@ -635,11 +635,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
     }
 
     internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound,
-        IOperation? previous = null)
+        bool hasCheckedRangeProof = false)
     {
         if (compound.OperatorMethod is not null || compound.IsLifted ||
             compound.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(compound) &&
-                (previous is null || !RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound, previous)) ||
+                !hasCheckedRangeProof ||
             !compound.InConversion.Exists || !compound.OutConversion.Exists ||
             !compound.InConversion.IsNumeric || !compound.OutConversion.IsNumeric ||
             !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Type) ||
@@ -655,9 +655,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
         return BehavioralScalarOperationRules.HasValidSignature(opcode, [promoted, promoted], promoted);
     }
 
-    internal string LowerNarrowCompoundAssignment(ICompoundAssignmentOperation compound, IOperation? previous = null)
+    internal string LowerNarrowCompoundAssignment(ICompoundAssignmentOperation compound, bool hasCheckedRangeProof = false)
     {
-        if (!SupportsNarrowCompoundAssignment(compound, previous) ||
+        if (!SupportsNarrowCompoundAssignment(compound, hasCheckedRangeProof) ||
             !BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode))
             throw new BehavioralExpressionRefusalException("Unsupported narrow compound assignment or conversion.");
         var target = RoslynBehavioralScalarBuilder.ScalarType(compound.Target.Type)!;
@@ -669,12 +669,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             BehavioralConversionKind.Truncate);
     }
 
-    internal void LowerLocalNarrowCompoundAssignment(ICompoundAssignmentOperation compound, IOperation? previous = null)
+    internal void LowerLocalNarrowCompoundAssignment(ICompoundAssignmentOperation compound, bool hasCheckedRangeProof = false)
     {
         if (compound.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } local ||
             !locals.ContainsKey(local.Local))
             throw new BehavioralExpressionRefusalException("Narrow compound assignment requires an initialized by-value local.");
-        locals[local.Local] = LowerNarrowCompoundAssignment(compound, previous);
+        locals[local.Local] = LowerNarrowCompoundAssignment(compound, hasCheckedRangeProof);
     }
 
     internal void DeclareLocal(IVariableDeclaratorOperation variable, IMethodSymbol owner)
