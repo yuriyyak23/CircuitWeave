@@ -939,7 +939,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
                     constantTables: tables);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
-                bool HasIncomingRangeProof(ICompoundAssignmentOperation update)
+                bool HasIncomingRangeProof(ICompoundAssignmentOperation update, int updatePosition)
                 {
                     if (predecessors is not [var first, var second] ||
                         SingleAssignment(first) is not { } left ||
@@ -949,7 +949,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         return false;
                     // The single assignment in each predecessor supplies the
                     // value used above to assemble the local's SSA inputs.
-                    return RoslynScalarOperationFacts.IsSafeCheckedLocalArithmeticAtMerge(update, left, right);
+                    return RoslynScalarOperationFacts.IsSafeCheckedLocalArithmeticAtMerge(
+                        update, left, right, block.Operations, updatePosition);
 
                     static ISimpleAssignmentOperation? SingleAssignment(BasicBlock predecessor) =>
                         predecessor is { BranchValue: null, ConditionalSuccessor: null, Operations: [var operation] }
@@ -1045,7 +1046,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         }
                         bool checkedRangeProof = RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(
                             compoundAssignment, block.Operations, position) ||
-                            position == 0 && HasIncomingRangeProof(compoundAssignment);
+                            HasIncomingRangeProof(compoundAssignment, position);
                         if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment, checkedRangeProof))
                         {
                             lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment, checkedRangeProof);

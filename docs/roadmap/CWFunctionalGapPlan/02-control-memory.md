@@ -34,4 +34,6 @@
 
 **Следующий результат.** Связать CFG, символы, снимок и эффекты одной попытки. Передать один проверяемый BIR в планирование с явным отказом при несовпадении источника, недоказуемых bounds или эффектах вне профиля.
 
+- Для C519 построитель CFG проверяет два входящих блока с одной записью в тот же локальный символ. Слияние SSA сохраняет оба входящих значения; для каждого шага цепочки из 1–16 смежных checked локальных `+=`, `-=`, `*=` диапазон результата доказывается отдельно для обоих значений слияния.
+
 [RoslynMemoryIndexDataflow](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs) · [TransactionBlockOrder](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBlockOrder.cs) · [RamAllocationPlan](../../../src/CircuitWeave.Frontend.Abstractions/RamAllocationPlan.cs) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)

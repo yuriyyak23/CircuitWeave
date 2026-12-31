@@ -32,4 +32,6 @@
 
 **Следующий результат.** Один typed body в общей Compilation с привязкой receiver/storage, summary чтений и записей, source spans и отказом при неизвестном target. Передать его в [управление и память](02-control-memory.md).
 
+- C519 допускает объявление локальной переменной, по одной простой записи в неё в обеих ветвях if/else, затем цепочку из 1–16 смежных checked `+=`, `-=`, `*=` над тем же точным символом и возврат этой переменной. На каждом шаге проверяются оба исходных значения SSA слияния и диапазон результата; пример для локального `short x`, которому одна из ветвей присваивает `byte`: `x += 1; x *= 2;`.
+
 [Identity](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/CoreObjectIdentity.cs) · [Проекция эффектов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateTransitionEventProjector.cs) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)

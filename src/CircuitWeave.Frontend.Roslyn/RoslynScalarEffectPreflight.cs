@@ -222,7 +222,7 @@ public sealed class RoslynScalarEffectPreflight
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
         Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
         RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body,
-            out var checkedMergeBranch, out var checkedMergeUpdate);
+            out var checkedMergeBranch, out var checkedMergeUpdates);
         void Visit(IOperation operation)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -416,7 +416,9 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
                     if (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound)) break;
-                    if (ReferenceEquals(checkedMergeUpdate, compound)) break;
+                    if (checkedMergeUpdates.Any(statement =>
+                        ReferenceEquals(statement is IExpressionStatementOperation expression
+                            ? expression.Operation : statement, compound))) break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;

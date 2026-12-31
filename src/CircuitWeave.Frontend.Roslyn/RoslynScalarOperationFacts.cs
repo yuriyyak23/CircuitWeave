@@ -1417,6 +1417,8 @@ internal static class RoslynScalarOperationFacts
         operation.IsChecked && operation.OperatorKind == UnaryOperatorKind.Minus &&
         TryPromotedRange(operation) is not null;
 
+    private const int MaxCheckedLocalUpdates = 16;
+
     // Preflight sees the lexical block. The CFG builder independently checks
     // the same chain in its basic block.
     internal static bool IsSafeCheckedLocalArithmetic(ICompoundAssignmentOperation update) =>
@@ -1426,7 +1428,6 @@ internal static class RoslynScalarOperationFacts
     internal static bool IsSafeCheckedLocalArithmetic(ICompoundAssignmentOperation update,
         ImmutableArray<IOperation> blockOperations, int position)
     {
-        const int maxUpdates = 16;
         if (position <= 0 || position >= blockOperations.Length ||
             !ReferenceEquals(Unwrap(blockOperations[position]), update) ||
             !IsCheckedLocalArithmeticShape(update, out var local, out var target))
@@ -1435,7 +1436,7 @@ internal static class RoslynScalarOperationFacts
         int definition = position - 1;
         while (definition >= 0 && Unwrap(blockOperations[definition]) is ICompoundAssignmentOperation)
         {
-            if (position - definition >= maxUpdates) return false;
+            if (position - definition >= MaxCheckedLocalUpdates) return false;
             definition--;
         }
         if (definition < 0) return false;
@@ -1451,54 +1452,113 @@ internal static class RoslynScalarOperationFacts
         if (initial is null || !SymbolEqualityComparer.Default.Equals(initial.Type, local.Type) ||
             TryPromotedRange(initial, allowLiteral: true) is not { } current) return false;
 
+        return FitsCheckedLocalChain(blockOperations, definition + 1, position, local, target, current);
+    }
+
+    private static bool FitsCheckedLocalChain(ImmutableArray<IOperation> operations, int start, int end,
+        ILocalSymbol local, BehavioralScalarType target, (BigInteger Min, BigInteger Max) current)
+    {
         // For narrow storage this also proves the promoted Int32 operation.
         var domain = IntegralDomain(target);
-        for (int i = definition + 1; i <= position; i++)
+        for (int i = start; i <= end; i++)
         {
-            if (Unwrap(blockOperations[i]) is not ICompoundAssignmentOperation step ||
+            if (Unwrap(operations[i]) is not ICompoundAssignmentOperation step ||
                 !IsCheckedLocalArithmeticShape(step, out var stepLocal, out _) ||
-                !SymbolEqualityComparer.Default.Equals(stepLocal, local) ||
-                TryPromotedRange(step.Value, allowLiteral: true) is not { } right)
+                !SymbolEqualityComparer.Default.Equals(stepLocal, local))
                 return false;
-            current = ArithmeticBounds(step.OperatorKind, current, right);
+
+            if (ReadsSameLocal(step.Value, local, target))
+            {
+                // Both operands read the same SSA value. Keep that correlation:
+                // x - x is zero and squaring an interval that crosses zero
+                // cannot yield a negative result.
+                current = step.OperatorKind switch
+                {
+                    BinaryOperatorKind.Subtract => (BigInteger.Zero, BigInteger.Zero),
+                    BinaryOperatorKind.Multiply => SquareBounds(current),
+                    _ => ArithmeticBounds(step.OperatorKind, current, current)
+                };
+            }
+            else
+            {
+                if (TryPromotedRange(step.Value, allowLiteral: true) is not { } right) return false;
+                current = ArithmeticBounds(step.OperatorKind, current, right);
+            }
             if (current.Min < domain.Min || current.Max > domain.Max) return false;
         }
         return true;
+    }
 
-        static IOperation Unwrap(IOperation operation) =>
-            operation is IExpressionStatementOperation statement ? statement.Operation : operation;
+    private static IOperation Unwrap(IOperation operation) =>
+        operation is IExpressionStatementOperation statement ? statement.Operation : operation;
+
+    private static bool ReadsSameLocal(IOperation value, ILocalSymbol local, BehavioralScalarType storage)
+    {
+        while (value is IParenthesizedOperation group) value = group.Operand;
+        if (storage.Width is 8 or 16)
+        {
+            if (value is not IConversionOperation conversion ||
+                conversion.Type?.SpecialType != SpecialType.System_Int32 ||
+                !BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out var source, out _, out var kind) ||
+                source != storage ||
+                kind != (storage.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+                return false;
+            value = conversion.Operand;
+            while (value is IParenthesizedOperation operandGroup) value = operandGroup.Operand;
+        }
+        return value is ILocalReferenceOperation reference &&
+            SymbolEqualityComparer.Default.Equals(reference.Local, local);
+    }
+
+    private static (BigInteger Min, BigInteger Max) SquareBounds((BigInteger Min, BigInteger Max) range)
+    {
+        BigInteger lowSquared = range.Min * range.Min;
+        BigInteger highSquared = range.Max * range.Max;
+        BigInteger min = range.Min.Sign <= 0 && range.Max.Sign >= 0
+            ? BigInteger.Zero : BigInteger.Min(lowSquared, highSquared);
+        return (min, BigInteger.Max(lowSquared, highSquared));
     }
 
     internal static bool TryGetCheckedLocalArithmeticMerge(IOperation? body,
-        out IConditionalOperation? conditional, out ICompoundAssignmentOperation? update)
+        out IConditionalOperation? conditional, out ImmutableArray<IOperation> updates)
     {
         conditional = null;
-        update = null;
+        updates = [];
         if (body is not IBlockOperation { Operations: [
                 IVariableDeclarationGroupOperation { Declarations: [{ Declarators: [var local] }] },
                 IConditionalOperation branch,
-                IExpressionStatementOperation { Operation: ICompoundAssignmentOperation compound },
-                IReturnOperation { ReturnedValue: ILocalReferenceOperation returned }] } ||
+                ..,
+                IReturnOperation { ReturnedValue: ILocalReferenceOperation returned }] } block ||
+            block.Operations.Length is < 4 or > MaxCheckedLocalUpdates + 3 ||
             branch.Syntax is not IfStatementSyntax ||
             !SymbolEqualityComparer.Default.Equals(local.Symbol, returned.Local) ||
             !IsConditionalSelector(branch.Condition, behavioral: true) ||
             !TryGetAssignedLocalBranchMerge(branch, out var symbol, out var yes, out var no) ||
             !SymbolEqualityComparer.Default.Equals(local.Symbol, symbol) ||
-            yes is not [var first] || no is not [var second] ||
-            !IsSafeCheckedLocalArithmeticAtMerge(compound, first, second))
+            yes is not [var first] || no is not [var second])
+            return false;
+        int lastUpdate = block.Operations.Length - 2;
+        if (Unwrap(block.Operations[lastUpdate]) is not ICompoundAssignmentOperation compound ||
+            !IsSafeCheckedLocalArithmeticAtMerge(compound, first, second, block.Operations, lastUpdate, start: 2))
             return false;
         conditional = branch;
-        update = compound;
+        updates = block.Operations.Slice(2, lastUpdate - 1);
         return true;
     }
 
     internal static bool IsSafeCheckedLocalArithmeticAtMerge(ICompoundAssignmentOperation update,
-        ISimpleAssignmentOperation first, ISimpleAssignmentOperation second)
+        ISimpleAssignmentOperation first, ISimpleAssignmentOperation second,
+        ImmutableArray<IOperation> blockOperations, int position) =>
+        IsSafeCheckedLocalArithmeticAtMerge(update, first, second, blockOperations, position, start: 0);
+
+    private static bool IsSafeCheckedLocalArithmeticAtMerge(ICompoundAssignmentOperation update,
+        ISimpleAssignmentOperation first, ISimpleAssignmentOperation second,
+        ImmutableArray<IOperation> blockOperations, int position, int start)
     {
-        if (!IsCheckedLocalArithmeticShape(update, out var local, out var target) ||
-            TryPromotedRange(update.Value, allowLiteral: true) is not { } rhs)
+        if (position < start || position >= blockOperations.Length || position - start >= MaxCheckedLocalUpdates ||
+            !ReferenceEquals(Unwrap(blockOperations[position]), update) ||
+            !IsCheckedLocalArithmeticShape(update, out var local, out var target))
             return false;
-        var domain = IntegralDomain(target);
         return Fits(first) && Fits(second);
 
         bool Fits(ISimpleAssignmentOperation assignment)
@@ -1508,8 +1568,7 @@ internal static class RoslynScalarOperationFacts
                 !SymbolEqualityComparer.Default.Equals(assignment.Value.Type, local.Type) ||
                 TryPromotedRange(assignment.Value, allowLiteral: true) is not { } incoming)
                 return false;
-            var result = ArithmeticBounds(update.OperatorKind, incoming, rhs);
-            return result.Min >= domain.Min && result.Max <= domain.Max;
+            return FitsCheckedLocalChain(blockOperations, start, position, local, target, incoming);
         }
     }
 
