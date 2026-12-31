@@ -93,8 +93,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var effects = pair.MemoryOperations.Select(m => m with { Order = m.Order + 1 }).ToList();
         var input = code.Single(i => i.Opcode == BehavioralOpcode.Argument);
         int order = Math.Max(code.Max(i => i.EffectOrder ?? 0), effects.Max(m => m.Order)) + 1;
-        code.Add(new("sta.a", BehavioralOpcode.Argument, [], a.Type, null, store, 1));
-        var readA = new BehavioralReadState(a.Id, 0, "sta.a", a.Type, store) { EffectOrder = order++ };
+        var accumulator = Origin(source.AccumulatorOrigin);
+        code.Add(new("sta.a", BehavioralOpcode.Argument, [], a.Type, null, accumulator, 1));
+        var readA = new BehavioralReadState(a.Id, 0, "sta.a", a.Type, accumulator) { EffectOrder = order++ };
         effects.Add(new BehavioralMemoryWriteOperation(order++, block.Id, region.Id,
             pair.Selectors.Single().Value, 0, 1, "sta.a")
         {

@@ -71,8 +71,12 @@ public sealed partial class CSharpHlsCompileService
     /// <summary>Reopen retained BIR and both issued HWIR candidates without source compilation.</summary>
     public static CpuWindowCheckpointSnapshot OpenScheduledCpuWindowCheckpoint(CompilerStageStore store,
         string manifestSha256, CpuWindowCheckpointPins expected, CancellationToken token = default)
+        => OpenScheduledCpuWindowCheckpoint(store, manifestSha256, expected, out _, token);
+
+    internal static CpuWindowCheckpointSnapshot OpenScheduledCpuWindowCheckpoint(CompilerStageStore store,
+        string manifestSha256, CpuWindowCheckpointPins expected, out CompilerStageGraph graph, CancellationToken token)
     {
-        var snapshot = CpuWindowCheckpointStore.Open(store, manifestSha256, expected, token);
+        var snapshot = CpuWindowCheckpointStore.OpenWithGraph(store, manifestSha256, expected, out graph, token);
         var trace = BoundedRoslynHardwareFrontend.ReplayRetainedCpuWindowBir(snapshot.Dedicated.Plan,
             snapshot.InitialImage.ToArray(), snapshot.StepSource.ToArray(),
             snapshot.Frames.Select(frame => frame.CanonicalBir).ToImmutableArray(),

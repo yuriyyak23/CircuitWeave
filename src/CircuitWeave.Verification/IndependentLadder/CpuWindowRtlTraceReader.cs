@@ -20,18 +20,31 @@ public static class CpuWindowRtlTraceReader
 
     public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         ExternalSimulationRequest request, ExternalSimulationObservation observation, CancellationToken token = default) =>
-        Read(plan, initialImage, request, observation, holdPendingWrite: false, token);
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false, boundaryHolds: false, token);
 
     public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         ExternalSimulationRequest request, ExternalSimulationObservation observation, bool holdPendingWrite,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite, boundaryHolds: false, token);
+
+    /// <summary>Read a trace whose pending bus effects and retirement edges each include disabled boundary holds.</summary>
+    public static ImmutableArray<CpuWindowFrame> ReadWithBoundaryHolds(CpuWindowPlan plan,
+        ReadOnlyMemory<byte> initialImage, ExternalSimulationRequest request,
+        ExternalSimulationObservation observation, CancellationToken token = default) =>
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false, boundaryHolds: true, token);
+
+    private static ImmutableArray<CpuWindowFrame> ReadCore(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        ExternalSimulationRequest request, ExternalSimulationObservation observation, bool holdPendingWrite,
+        bool boundaryHolds, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
         {
             Require(plan is not null && request is not null && observation is not null, "Missing input.");
             string expectation = CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames);
-            var scenario = CpuWindowRtlScenario.Build(plan, initialImage, expectation, holdPendingWrite, token);
+            var scenario = boundaryHolds
+                ? CpuWindowRtlScenario.BuildWithBoundaryHolds(plan, initialImage, expectation, token)
+                : CpuWindowRtlScenario.Build(plan, initialImage, expectation, holdPendingWrite, token);
             string planHash = ExternalSimulationDigests.PlanSha256(scenario);
             string clockHash = ExternalSimulationDigests.ClockSha256(scenario);
             Require(request.Scenario is { } supplied && supplied.Clocked &&
@@ -134,7 +147,7 @@ public static class CpuWindowRtlTraceReader
                 }
                 states[i] = values;
             }
-            return Reconstruct(plan, initialImage, scenario, states, holdPendingWrite, token);
+            return Reconstruct(plan, initialImage, scenario, states, holdPendingWrite, boundaryHolds, token);
         }
         catch (OperationCanceledException) { throw; }
         catch (VerificationRefusal) { throw; }
@@ -145,12 +158,13 @@ public static class CpuWindowRtlTraceReader
 
     private static ImmutableArray<CpuWindowFrame> Reconstruct(CpuWindowPlan plan, ReadOnlyMemory<byte> initial,
         ExternalSimulationScenario scenario, Dictionary<string, ulong>[] states, bool holdPendingWrite,
-        CancellationToken token)
+        bool boundaryHolds, CancellationToken token)
     {
         byte[] image = initial.ToArray();
         var dispatch = plan.CertifyDispatch(token);
         var memory = plan.Schedules[0]!.Problem.MemoryPorts.Single();
-        int interval = plan.Schedules[0]!.Problem.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
+        int pcLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles
+            ?? throw new VerificationRefusal("HWV1043", "Missing PC result latency.");
         var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
         int row = 4; // The disabled hold follows the enabled start edge.
         Require(scenario.Vectors[0].Inputs["reset"] == "1" && scenario.Vectors[2].Inputs["start"] == "1" &&
@@ -165,7 +179,8 @@ public static class CpuWindowRtlTraceReader
             // Arithmetic may share a cycle with a bus operation, so index only bus slots.
             var busSlots = schedule?.Certificate.Assignments.Where(a => a.OperationId is "step.fetch-opcode" or
                 "sta.read-low" or "sta.read-high" or "sta.write-accumulator").ToDictionary(a => a.StartCycle, a => a.OperationId);
-            int retire = sta ? schedule!.RetirementCycle : Math.Max(interval, memory.ReadLatencyCycles + 2);
+            int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+            int pcCapture = retire - 1;
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>();
             StaOracleWrite? write = null;
             var responses = new Dictionary<int, byte>();
@@ -179,32 +194,6 @@ public static class CpuWindowRtlTraceReader
                 Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
                     prior["ordinal"] == (ulong)i && prior["fault"] == 0 &&
                     prior["request"] == (request ? 1UL : 0UL) && prior["write"] == (store ? 1UL : 0UL), "Bus control differs.");
-                if (store && i == 0 && holdPendingWrite)
-                {
-                    int holdFirst = row + 1;
-                    int holdSecond = row + 2;
-                    Require(holdSecond < states.Length &&
-                        scenario.Vectors[holdFirst].Inputs["clk"] == "0" &&
-                        scenario.Vectors[holdSecond].Inputs["clk"] == "1" &&
-                        scenario.Vectors[holdFirst].Inputs["reset"] == "0" &&
-                        scenario.Vectors[holdSecond].Inputs["reset"] == "0" &&
-                        scenario.Vectors[holdFirst].Inputs["enable"] == "0" &&
-                        scenario.Vectors[holdSecond].Inputs["enable"] == "0" &&
-                        scenario.Vectors[holdFirst].Inputs["start"] == "0" &&
-                        scenario.Vectors[holdSecond].Inputs["start"] == "0" &&
-                        scenario.Vectors[holdFirst].Inputs["response_valid"] == "0" &&
-                        scenario.Vectors[holdSecond].Inputs["response_valid"] == "0" &&
-                        scenario.Vectors[holdFirst].Inputs["read_data"] == "00" &&
-                        scenario.Vectors[holdSecond].Inputs["read_data"] == "00" &&
-                        states[holdFirst].SequenceEqual(prior) &&
-                        states[holdSecond].SequenceEqual(prior),
-                        "Pending write changed during the disabled hold.");
-                    row += 2;
-                }
-                int next = row + 2;
-                Require(next < states.Length && scenario.Vectors[next].Inputs["clk"] == "1" &&
-                    scenario.Vectors[next].Inputs["enable"] == "1" && scenario.Vectors[next].Inputs["reset"] == "0",
-                    "Missing enabled rising edge.");
                 if (request)
                 {
                     ushort address = checked((ushort)prior["address"]);
@@ -213,7 +202,6 @@ public static class CpuWindowRtlTraceReader
                         byte data = checked((byte)prior["write_data"]);
                         Require(write is null && frame.Write == new StaOracleWrite(address, data), "Unexpected write.");
                         write = new(address, data);
-                        image[address] = data;
                     }
                     else
                     {
@@ -224,9 +212,36 @@ public static class CpuWindowRtlTraceReader
                     }
                 }
                 bool valid = responses.Remove(c, out byte response);
+                if ((store && i == 0 && holdPendingWrite) ||
+                    (boundaryHolds && (store || valid || c == retire || pcLatency == 2 && c == pcCapture)))
+                {
+                    int holdLow = row + 1;
+                    int holdHigh = row + 2;
+                    Require(holdHigh < states.Length &&
+                        scenario.Vectors[holdLow].Inputs["clk"] == "0" &&
+                        scenario.Vectors[holdHigh].Inputs["clk"] == "1" &&
+                        scenario.Vectors[holdLow].Inputs["reset"] == "0" &&
+                        scenario.Vectors[holdHigh].Inputs["reset"] == "0" &&
+                        scenario.Vectors[holdLow].Inputs["enable"] == "0" &&
+                        scenario.Vectors[holdHigh].Inputs["enable"] == "0" &&
+                        scenario.Vectors[holdLow].Inputs["start"] == "0" &&
+                        scenario.Vectors[holdHigh].Inputs["start"] == "0" &&
+                        scenario.Vectors[holdLow].Inputs["response_valid"] == (valid ? "1" : "0") &&
+                        scenario.Vectors[holdHigh].Inputs["response_valid"] == (valid ? "1" : "0") &&
+                        scenario.Vectors[holdLow].Inputs["read_data"] == (valid ? response : (byte)0).ToString("x2") &&
+                        scenario.Vectors[holdHigh].Inputs["read_data"] == (valid ? response : (byte)0).ToString("x2") &&
+                        states[holdLow].SequenceEqual(prior) && states[holdHigh].SequenceEqual(prior),
+                        "Boundary hold changed pending CPU or bus state.");
+                    row += 2;
+                }
+                int next = row + 2;
+                Require(next < states.Length && scenario.Vectors[next].Inputs["clk"] == "1" &&
+                    scenario.Vectors[next].Inputs["enable"] == "1" && scenario.Vectors[next].Inputs["reset"] == "0",
+                    "Missing enabled rising edge.");
                 var inputs = scenario.Vectors[next].Inputs;
                 Require(inputs["response_valid"] == (valid ? "1" : "0") &&
                     inputs["read_data"] == (valid ? response : (byte)0).ToString("x2"), "Response timing differs.");
+                if (store) image[write!.Address] = write.Value;
                 row = next;
             }
             var retired = states[row];

@@ -61,6 +61,11 @@ public static class CpuWindowCheckpointStore
     /// <summary>Reopen a stored pair with independent pins; replay HWIR without recompiling the source.</summary>
     public static CpuWindowCheckpointSnapshot Open(CompilerStageStore store, string manifestSha256,
         CpuWindowCheckpointPins expected, CancellationToken token = default)
+        => OpenWithGraph(store, manifestSha256, expected, out _, token);
+
+    /// <summary>Return the exact stage graph validated against the replayed pair.</summary>
+    public static CpuWindowCheckpointSnapshot OpenWithGraph(CompilerStageStore store, string manifestSha256,
+        CpuWindowCheckpointPins expected, out CompilerStageGraph graph, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(expected);
@@ -72,6 +77,7 @@ public static class CpuWindowCheckpointStore
         RequireGraph(retained.Graph, BuildGraph(replayed, token));
         token.ThrowIfCancellationRequested();
         Recheck(store, manifestSha256, token);
+        graph = retained.Graph;
 
         CpuWindowVariantSnapshot Snapshot(CpuWindowRetainedVariant side) =>
             new(side.Plan, ImmutableArray.CreateRange(side.Hwir), ImmutableArray.CreateRange(side.Rtl));
@@ -112,22 +118,28 @@ public static class CpuWindowCheckpointStore
         var graph = new CompilerStageGraph([]);
         graph = graph.Add(CompilerStep.Semantic, new
         {
-            Contract = "cw.cpu-window-checkpoint/v1", pins.AttemptId, pins.RequestSha256, pins.SnapshotSha256,
-            pins.BindingSha256, pins.InitialImageSha256
+            Contract = "cw.cpu-window-checkpoint/v2", pins.SnapshotSha256, pins.BindingSha256
         });
         graph = graph.Add(CompilerStep.Bir, new
         {
-            pins.ExpectationSha256,
+            pins.AttemptId, pins.InitialImageSha256, pins.ExpectationSha256,
             Frames = a.Frames.Select(f => new { f.Ordinal, f.CanonicalBirSha256, f.SourceSha256, f.EffectMapSha256 })
         }, CompilerStep.Semantic);
         graph = graph.Add(CompilerStep.Architecture, new { Dedicated = a.SemanticId, Shared = b.SemanticId }, CompilerStep.Bir);
+        // The joined dispatch problem has no single BIR intent. Retain the checked
+        // constituent problem pins as well, including null slots for NOP.
+        object Calendar(CpuWindowPlan plan) => new
+        {
+            Dispatch = plan.CertifyDispatch(token).Certificate,
+            Frames = plan.Schedules.Select(s => s?.Certificate.ProblemDigest)
+        };
         graph = graph.Add(CompilerStep.Schedule, new
         {
-            Dedicated = a.CertifyDispatch(token).Certificate,
-            Shared = b.CertifyDispatch(token).Certificate
+            Dedicated = Calendar(a), Shared = Calendar(b)
         }, CompilerStep.Bir);
         graph = graph.Add(CompilerStep.Hwir, new
         {
+            pins.RequestSha256,
             Dedicated = new { pins.Dedicated.Invocation, pins.Dedicated.HwirSha256 },
             Shared = new { pins.Shared.Invocation, pins.Shared.HwirSha256 }
         }, CompilerStep.Architecture, CompilerStep.Schedule);

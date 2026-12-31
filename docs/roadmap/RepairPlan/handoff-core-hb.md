@@ -3540,3 +3540,95 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C592-WHOLE-CPU v1 · ReaderReady → WriterReady
 
 Редактор Codex Core CLI. C591 reader использует CpuWindowRtlCaptureCodec с тем же лимитом 24 MiB и strict PascalCase. CaptureRetainedCpuWindowRtlAsync вызывает approved C583 bridge, сохраняет все raw steps/samples и точные request pins внутри capture одной попытки, выпускает bytes + SHA после проверки custody. C591 читает тот же DTO, raw matched не даёт qualification. Release CLI BuildConfirmed 0 ошибок, 908 предупреждений. [C592](../../TEST_TODO.md#c592--whole-cpu--fg-1314--candidateonly--notrun) хранит команду и SHA. Linux CW-INT-14, Host custody, approved CPU/target inputs и реальный обмен остаются внешними зависимостями. Actual tool execution/runtime/qualification NotRun.
+
+### CW-C593-WHOLE-CPU v2 · RW-47 / T28 · Proposed
+
+Редактор и владелец Core Roslyn/Orchestration, Codex. HEAD 3938e24567d1414000d515f31356effbb5b16b5d, исходное дерево чистое, параллельно Core Verification меняет только ClockedCpuWindowReplay.cs (порядок тактов). Заняты PinnedCpuWindow.cs и CpuWindowCheckpointStore.cs. Внутренние домены binding и ключа Semantic v2, формат manifest и DTO pins без изменений. Один snapshot, точные символы, 2…64 кадра, образ 65536 байт, прежние лимиты checkpoint. BIR закрепляет попытку, ожидания и байты, Schedule — сертификаты A/B, HWIR — полный request и обе выдачи. Retain/Open через CompilerStageStore, отказ при устаревшем графе. Нет изменений обмена HB/Studio. Для исполнения CPU предоставляет capture и ожидания, target — параметры и новые HWIR pins, Host/Linux — custody и инструменты.
+
+### CW-C593-WHOLE-CPU v2 · ReaderReady
+
+Редактор Codex Core Orchestration. Open восстанавливает ключи v2 из replayed checkpoint с независимыми pins. RequireGraph сравнивает порядок, digest и зависимости. Старый граф v1 требует повторного retain. SourceReviewed.
+
+### CW-C593-WHOLE-CPU v2 · WriterReady
+
+Редактор Codex Core. PinnedCpuWindowArtifacts.cs и PinnedCpuWindow.cs используют ResolveCpuWindowOwner для явного и выводимого BIR. Binding v2 включает ComputeInputsDigest и точные символы. CpuWindowContracts.cs проверяет STA и неизменность NOP до вычисления expectation. CpuWindowBusReplay.cs проверяет удержание выходов обоих HWIR, ClockedCpuWindowReplay.cs — монотонность тактов. Retain пишет граф v2 через прежний CompilerStageStore, Open повторно строит его из проверенных данных. Схема manifest остаётся v1. Release CLI BuildConfirmed, фактическое исполнение и обмен NotRun. См. [C593](../../TEST_TODO.md#c593--whole-cpu--rw-47--t28).
+
+### CW-C594-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI, владелец CSharpHlsCompileService.CpuWindowRtl.cs. Core Verification reader и writer владеют соответственно CpuWindowRtlTraceReader.cs и CpuWindowRtlScenario.cs. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальный C593. FG-06/12/14. Третий профиль EXT03 для обеих схем ставит один disabled edge на каждый valid response, запись и retirement. Выбор только по независимому TestPlanDigest. Сохраняются оба прежних профиля, clock contract, формат и лимиты 32768 samples и 24 MiB capture. Входы CaptureRetainedCpuWindowRtlAsync и inspect-cpu-rtl через общий reader. Без новых HB/Studio DTO. CPU и target закрепляют ожидания и pins, Host/Linux предоставляет approved Bridge и custody.
+
+### CW-C594-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. ReadWithBoundaryHolds сверяет оба отсчёта остановки и фиксирует запись после разрешённого фронта. BuildWithBoundaryHolds формирует те же границы. Выбор в CompareRetainedCpuWindowRtlCoreAsync по независимым pins обеих схем до запуска. SourceReviewed и Release BuildConfirmed. Реальный обмен и исполнение NotRun, см. [C594](../../TEST_TODO.md#c594--whole-cpu--ext03).
+
+### CW-C595-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Orchestration/CLI, HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C594. FG-00/05/06 RW-47. Заняты CpuWindowCheckpointStore.cs, CSharpHlsCompileService.CpuWindow.cs, CpuWindowInspectCommand.cs, ProductionPipelineCommand.cs, Program.cs. Локальный pipeline compare-cpu-window читает из одного stage-root два manifest с отдельными файлами pins и SHA по лимитам inspect. Режим target требует одну попытку, общий Semantic/Bir, те же эффекты и изменённое расписание, compilation — смену snapshot и ранних ключей. Вывод cw.cpu-window-comparison/v1 с ключами и инвалидированными стадиями. Без изменения manifest, HB/Studio DTO и authority. Для исполнения CPU и target предоставляют два комплекта независимых pins.
+
+### CW-C595-WHOLE-CPU v1 · ReaderReady
+
+Редактор Codex Core. OpenWithGraph возвращает проверенный граф, общий CLI reader дополнительно проверяет typed BIR. Compare использует InvalidatedBy и отдельные отказы для target и compilation. SourceReviewed.
+
+### CW-C595-WHOLE-CPU v1 · WriterReady
+
+Редактор Codex Core CLI. pipeline compare-cpu-window выдаёт проверенные ключи, зависимости, ресурсы, период, invocation и HWIR/RTL pins обеих схем каждого checkpoint после повторной сверки адресов. Release BuildConfirmed. Сравнение на фактических входах NotRun. [C595](../../TEST_TODO.md#c595--whole-cpu--rw-47).
+
+### CW-C596-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C595. FG-01/02/03/15. Заняты ProcessOpSourceBinding.cs, PinnedStep.cs и NopSourceBinding.cs. ReadNopStepV1 проверяет до трёх локальных привязок Cpu, Registers и копии UInt16 PC перед одним обновлением PC. Сохраняются формат fetch-only-bir/v1, точные символы, исходные pins, opcode 00, четыре цикла, один fetch, ноль записей памяти. Потребители уже проверяют этот переход. Без изменения контракта HB/Studio. Для исполнения CPU предоставляет закреплённые исходники и независимые ожидания, target — новые pins.
+
+### CW-C596-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Roslyn. Существующие читатели fetch-only-bir/v1 сохраняют PC + 1 и 4 цикла. ReadNopStepV1 вызывает NopSourceBinding после точной привязки Step и ProcessOp. Изменён только допуск C# для эквивалентного перехода. Общий путь для явного и выводимого BIR. SourceReviewed и Release BuildConfirmed. Сверка поведения NotRun, см. [C596](../../TEST_TODO.md#c596--whole-cpu--nop).
+
+### CW-C597-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C596. FG-01/02/04/15. Заняты StaSourceBinding.cs и PinnedSta.cs. Bind проверяет тело STA по операциям той же Compilation с локальными копиями UInt16 адреса и Byte A, одной записью и прежним PC += 3. Сохраняются исходные pins, BIR, карта эффектов и границы перехода, новый origin чтения A при локальной копии. Внешние DTO без изменений. CPU и target закрепляют входы и ожидания.
+
+### CW-C597-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Roslyn. Существующий BIR reader получает прежние адрес и sta.a. Bind и BuildStaWithEvidence проверяют один вызов и точные локальные значения. Для прямого чтения A сохранён origin store, как в HEAD. При копии origin указывает на чтение поля. Расширение UInt16 до Int32 разрешено в копии или в индексаторе. Release CLI BuildConfirmed, исполнение NotRun. [C597](../../TEST_TODO.md#c597--whole-cpu--sta).
+
+### CW-C598-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C597. FG-01/02/04/15. Владелец StaSourceBinding.cs, CoreObjectIdentity.cs и StepMemoryBirProjection.cs. До ReadImmediate разрешить не более одной локальной ссылки на переданную Memory и одной на закреплённое свойство Cpu.Registers. Только точные символы, без ref, преобразований, escape и переприсваивания. Проекция проверяет исходный формальный параметр записи. Тот же формат BIR, backing, версии 0 → 1 и pins. Без изменения контракта HB/Studio. Для исполнения CPU и target предоставляют закреплённые входы.
+
+### CW-C598-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Roslyn. RequireStaIdentity повторно связывает локальную ссылку с исходным объектом Registers. StepMemoryBirProjection сверяет формальный параметр записи с ProcessOp и сохраняет проверки backing и версии памяти. StaSourceBinding.Bind разрешает только прямые ссылки в начале линейного STA и проверяет точный аргумент ReadImmediate. SourceReviewed, Release BuildConfirmed. Выполнение NotRun. [C598](../../TEST_TODO.md#c598--whole-cpu--sta-receivers).
+
+### CW-C599-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C598. FG-01/02/03/15. Заняты StepSourceBinding.cs и CoreObjectIdentity.cs. BindProcessEdge допускает до одной копии UInt16 PC после проверок interrupt и halt и одной копии Int32 результата ProcessOp. Сохраняются короткое замыкание, порядок задержки включения прерываний, единственный вызов и точная передача результата. Прежние source pins и span вызова, BIR и DTO без изменения. Для исполнения CPU и target закрепляют входы и ожидания.
+
+### CW-C599-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Roslyn. RequireStepEdge проверяет точные параметры ProcessOp и разрешает копию PC до исходного поля Registers. BindProcessEdge сохраняет точный span вызова и проверяет возврат результата с однократной проверкой задержки прерываний. Этот путь используют STA и NOP. SourceReviewed и Release BuildConfirmed. Выполнение NotRun. [C599](../../TEST_TODO.md#c599--whole-cpu--step).
+
+### CW-C600-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C599. FG-02/03/04/15. Владелец ProcessOpSourceBinding.cs, StepSourceBinding.cs и StepMemoryBirProjection.cs — координатор Core, PinnedProcessOp.cs — редактор проекции. RequireDispatch возвращает switch и фактическую выборку byte из memory[location]. Разрешить один локальный opcode перед return switch. Те же исходные pins, span вызова и индексатора, один fetch, прежние BIR и DTO. CPU и target закрепляют входы и ожидания.
+
+### CW-C600-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Roslyn. RequireDispatch связывает точное значение локального opcode и чтение memory[location]. StepSourceBinding, STA/NOP и обе проекции используют общий результат. PinnedProcessOp и StepMemoryBirProjection берут origin из операции индексатора. Release BuildConfirmed. Реальный обмен и исполнение NotRun. [C600](../../TEST_TODO.md#c600--whole-cpu--processop).
+
+### CW-C601-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C600. FG-05/06. Заняты CpuWindowContracts.cs, CpuWindowBusReplay.cs и AdmittedStepHwirMaterializer.cs. Для Whole CPU задержка результата ADD16 остаётся 1, занятость допускается 1…32. Общее расписание, HWIR и холодное чтение используют прежние profiles и сертификаты. Для двух запросов operand address общий ресурс должен освободиться до второй выдачи. Пара A/B требует конфликт на двух экземплярах и допустимое расписание на одном. DTO, формат checkpoint и pins без изменения. CPU и target закрепляют входы и новые ожидаемые HWIR, Host/Linux предоставляет custody и EXT03.
+
+### CW-C601-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. Сертификат общего календаря проверяет занятость экземпляров. CpuWindowBusReplay сверяет занятость ADD16 для адресов операндов с закреплённым профилем. MaterializeBus допускает занятость 1…32 для окна при однотактном результате. Release CLI BuildConfirmed. Выполнение и обмен NotRun. [C601](../../TEST_TODO.md#c601--whole-cpu--fu-occupancy).
+
+### CW-C602-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI, HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C601. FG-05/06. Заняты CpuWindowInspectCommand.cs и Program.cs. Inspect и compare принимают опцию --include-calendar true. В отчёте v2 раскрывается проверенный календарь каждого варианта с тактами разрешённой работы от первой выборки, портами, зависимостями, размещением, latency, II и occupancy. Без опции возвращается прежний v1. Лимиты входов и независимые pins прежние. HB, Studio и формат checkpoint не меняются. Для прогона CPU и target закрепляют входы C601.
+
+### CW-C602-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core CLI. Inspect и compare открывают прежние закреплённые checkpoint. При --include-calendar true каждая схема в v2 получает summary и calendar. Календарь содержит профили портов, назначения и зависимости общего сертификата. earliestReuseCycle указывает конец резервирования конкретной операции. Следующая операция может начаться позже из-за других ограничений. Перед выводом повторно проверяются адреса checkpoint. Release BuildConfirmed. Выполнение NotRun. [C602](../../TEST_TODO.md#c602--whole-cpu--calendar-report).
+
+### CW-C603-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C602. FG-05/06/14. Core Scheduling владеет CpuWindowContracts.cs и CpuWindowSchedule.cs, Core Roslyn — AdmittedStepHwirMaterializer.cs, Core Verification — CpuWindowBusReplay.cs, CpuWindowRtlScenario.cs и CpuWindowRtlTraceReader.cs. PC ADD16 получает задержку результата 1 или 2 с занятостью не ниже задержки. Контроллер удерживает зарегистрированные PC и opcode, захватывает результат перед retirement. STA form-address и адреса операндов однотактные. Сохраняются ограничения периода, формат checkpoint, порты и схема EXT03. Выполнение требует независимо закреплённых входов CPU и target, для RTL также Host custody и ToolBridge.

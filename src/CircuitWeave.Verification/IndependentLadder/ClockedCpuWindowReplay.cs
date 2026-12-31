@@ -71,14 +71,15 @@ public static class ClockedCpuWindowReplay
             }
 
             // Commit only accepted bus effects to the next version of the private image.
-            int reads = 0, writes = 0;
+            int reads = 0, writes = 0, previousBusEdge = -1;
             if (bus.IsDefault || state is null || edges < 1 || edges > inputs.FetchReady.Length)
                 throw Refuse($"Frame {i} returned an invalid trace.");
             foreach (ClockedStaBusSample sample in bus)
             {
                 token.ThrowIfCancellationRequested();
-                if (sample is null || sample.Edge < 0 || sample.Edge >= edges)
-                    throw Refuse($"Frame {i} has an invalid bus sample.");
+                if (sample is null || sample.Edge < 0 || sample.Edge >= edges || sample.Edge <= previousBusEdge)
+                    throw Refuse($"Frame {i} has an invalid or out-of-order bus sample.");
+                previousBusEdge = sample.Edge;
                 if (!sample.Accepted) continue;
                 if (sample.Fetch == sample.Request)
                     throw Refuse($"Frame {i} has ambiguous bus ownership.");

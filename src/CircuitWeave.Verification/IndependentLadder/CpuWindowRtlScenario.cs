@@ -11,9 +11,18 @@ public static class CpuWindowRtlScenario
         string expectedTraceSha256, CancellationToken token = default) =>
         Build(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, token);
 
+    /// <summary>Hold every store, read response and retirement boundary for one disabled edge.</summary>
+    public static ExternalSimulationScenario BuildWithBoundaryHolds(CpuWindowPlan plan,
+        ReadOnlyMemory<byte> initialImage, string expectedTraceSha256, CancellationToken token = default) =>
+        BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, holdBoundaries: true, token);
+
     /// <summary>Optionally hold the first pending write for one disabled edge before accepting it.</summary>
     public static ExternalSimulationScenario Build(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         string expectedTraceSha256, bool holdPendingWrite, CancellationToken token)
+        => BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite, holdBoundaries: false, token);
+
+    private static ExternalSimulationScenario BuildCore(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        string expectedTraceSha256, bool holdPendingWrite, bool holdBoundaries, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         static void Require(bool ok, string why)
@@ -26,8 +35,9 @@ public static class CpuWindowRtlScenario
         var dispatch = plan.CertifyDispatch(token);
         var target = plan.Schedules[0]!.Problem;
         var memory = target.MemoryPorts.Single();
-        int interval = target.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
         int latency = memory.ReadLatencyCycles;
+        int pcLatency = target.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles
+            ?? throw new VerificationRefusal("HWV1043", "CPU window RTL scenario: missing PC result latency.");
         Require(latency is >= 0 and <= 30, "unsupported memory latency.");
         byte[] image = initialImage.ToArray();
         var vectors = new List<ExternalSimulationVector>();
@@ -54,6 +64,11 @@ public static class CpuWindowRtlScenario
             Sample(0, 0, 1, start, valid, data);
             transition();
             Sample(1, 0, 1, start, valid, data);
+        }
+        void HoldBoundary(int valid = 0, int data = 0)
+        {
+            Sample(0, 0, 0, 0, valid, data);
+            Sample(1, 0, 0, 0, valid, data);
         }
         Sample(1, 1, 0, 0, 0, 0);
         Edge(1, 0, 0, () =>
@@ -90,8 +105,8 @@ public static class CpuWindowRtlScenario
                 $"architectural effects at {i}.");
             var schedule = plan.Schedules[i];
             var slots = schedule?.Certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
-            int retire = sta ? schedule!.RetirementCycle : Math.Max(interval, latency + 2);
-            int pcIssue = sta ? slots!["step.next-pc"] : retire - 1;
+            int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+            int pcCapture = retire - 1;
             int? addressIssue = sta ? slots!["sta.form-address"] : null;
             var responses = new Dictionary<int, int>();
             for (int c = 0; c <= retire; c++, edges++)
@@ -114,12 +129,6 @@ public static class CpuWindowRtlScenario
                     {
                         Require(write is not null && address == write.Address && state["write_data"] == write.Value,
                             $"store at {i}/{c}.");
-                        if (i == 0 && holdPendingWrite)
-                        {
-                            Sample(0, 0, 0, 0, 0, 0);
-                            Sample(1, 0, 0, 0, 0, 0);
-                        }
-                        image[address] = (byte)state["write_data"];
                     }
                     else
                     {
@@ -135,6 +144,10 @@ public static class CpuWindowRtlScenario
                 bool high = sta && phase == slots!["sta.read-high"] + latency + 1;
                 Require(valid == (fetch || low || high), $"response at {i}/{c}.");
                 bool done = c == retire;
+                bool acceptingWrite = op == "sta.write-accumulator";
+                if ((acceptingWrite && i == 0 && holdPendingWrite) ||
+                    (holdBoundaries && (acceptingWrite || valid || done || pcLatency == 2 && c == pcCapture)))
+                    HoldBoundary(valid ? 1 : 0, valid ? data : 0);
                 int gap = dispatch.Gaps[i];
                 bool immediate = done && i + 1 < plan.Frames.Length && gap == 0;
                 Edge(0, valid ? 1 : 0, valid ? data : 0, () =>
@@ -143,7 +156,7 @@ public static class CpuWindowRtlScenario
                     if (low) state["low"] = data;
                     if (high) state["high"] = data;
                     if (addressIssue == c) state["address"] = write!.Address;
-                    if (pcIssue == c) state["next_pc"] = frame.NextPc;
+                    if (pcCapture == c) state["next_pc"] = frame.NextPc;
                     state["retired"] = done ? 1 : 0;
                     if (done)
                     {
@@ -163,6 +176,7 @@ public static class CpuWindowRtlScenario
                     if (readHigh) state["address"] = unchecked((ushort)(pc + 2));
                     if (immediate) state["address"] = frame.NextPc;
                 });
+                if (acceptingWrite) image[write!.Address] = write.Value;
             }
             Require(responses.Count == 0 && Sha(image) == frame.ResultImageSha256, $"result image at {i}.");
             for (int wait = dispatch.Gaps[i]; wait > 0; wait--, edges++)

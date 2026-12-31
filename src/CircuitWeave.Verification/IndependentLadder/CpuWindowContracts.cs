@@ -92,6 +92,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                 throw new VerificationRefusal("HWV1040", "A window digest is missing or noncanonical.");
             writer.Write(Convert.FromHexString(value));
         }
+        string? fetchOnlyBir = null;
         for (int i = 0; i < frames.Length; i++)
         {
             var frame = frames[i];
@@ -100,7 +101,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                 frame.Reads[0].Address != frame.ProgramCounter ||
                 i > 0 && (frames[i - 1].NextPc != frame.ProgramCounter ||
                     frames[i - 1].ResultImageSha256 != frame.InitialImageSha256 ||
-                    frame.Accumulator != frames[0].Accumulator))
+                    frame.Accumulator != frames[0].Accumulator || frame.SourceSha256 != frames[0].SourceSha256))
                 throw new VerificationRefusal("HWV1040", $"Discontinuous retirement, image or attempt at ordinal {i}.");
             writer.Write(i);
             writer.Write(frame.ProgramCounter);
@@ -115,8 +116,13 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             }
             if (frame.Write is { } write)
             {
-                if (frame.Reads.Length != 3 || frame.Reads[0].Value != 0x32)
-                    throw new VerificationRefusal("HWV1040", "A store must be preceded by three ordered STA reads.");
+                if (frame.Reads.Length != 3 || frame.Reads[0].Value != 0x32 ||
+                    frame.Reads[1].Address != unchecked((ushort)(frame.ProgramCounter + 1)) ||
+                    frame.Reads[2].Address != unchecked((ushort)(frame.ProgramCounter + 2)) ||
+                    write.Address != (frame.Reads[1].Value | frame.Reads[2].Value << 8) ||
+                    write.Value != frame.Accumulator || frame.Cycles != 13 ||
+                    frame.NextPc != unchecked((ushort)(frame.ProgramCounter + 3)))
+                    throw new VerificationRefusal("HWV1040", $"Invalid STA reads, store or retirement at ordinal {i}.");
                 writer.Write(write.Address);
                 writer.Write(write.Value);
                 WritePin(frame.EffectMapSha256);
@@ -126,6 +132,14 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                 frame.NextPc != unchecked((ushort)(frame.ProgramCounter + 1)) ||
                 frame.ResultImageSha256 != frame.InitialImageSha256)
                 throw new VerificationRefusal("HWV1040", "Only a source-bound 00 fetch may preserve the image.");
+            else
+            {
+                // Fetch-only v1 encodes the three method identities and source,
+                // never the current PC or memory version. One dispatch has one body.
+                fetchOnlyBir ??= frame.CanonicalBirSha256;
+                if (frame.CanonicalBirSha256 != fetchOnlyBir)
+                    throw new VerificationRefusal("HWV1040", $"NOP binding changed at ordinal {i}.");
+            }
             WritePin(frame.SourceSha256);
             WritePin(frame.CanonicalBirSha256);
             WritePin(frame.InitialImageSha256);
@@ -149,8 +163,8 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
         var memory = problem.MemoryPorts.Single();
         var pool = problem.Resources.SingleOrDefault(r => r.Id == address.RequiredResourceId);
         if (pool is not { Capacity: 2 } || pc.RequiredResourceId != pool.Id ||
-            address.ResultLatencyCycles != 1 || pc.ResultLatencyCycles != 1 ||
-            address.ResourceOccupancyCycles != 1 || pc.ResourceOccupancyCycles != 1 ||
+            address.ResultLatencyCycles != 1 || pc.ResultLatencyCycles is not (1 or 2) ||
+            address.ResourceOccupancyCycles is < 1 or > 32 || pc.ResourceOccupancyCycles is < 1 or > 32 ||
             entry.Certificate.Assignments.Single(a => a.OperationId == pc.Id).ResourceInstance != 1)
             throw new VerificationRefusal("HWV1042", "An approved two-lane ADD16 pool with an actual conflicting reservation is required.");
         var units = problem.Resources.Where(r => r.Id != memory.ResourceId)
@@ -178,30 +192,34 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
         var slots = entry.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         var form = slots["sta.form-address"];
         var pc = slots["step.next-pc"];
+        var pcProfile = target.Operations.Single(row => row.Id == pc.OperationId);
         if (form.ResourceId is null || pc.ResourceId is null || form.ResourceInstance != 0 ||
             pc.ResourceInstance is not (0 or 1) || pc.ResourceInstance == 1 && pc.ResourceId != form.ResourceId ||
+            pcProfile.ResultLatencyCycles is not (1 or 2) ||
+            pcProfile.ResourceOccupancyCycles < pcProfile.ResultLatencyCycles ||
+            pc.StartCycle + pcProfile.ResultLatencyCycles != entry.RetirementCycle ||
             entry.RetirementCycle > 254)
             throw new VerificationRefusal("HWV1040", "Missing or unsupported address/PC reservation.");
         bool fold = form.ResourceId == pc.ResourceId && form.ResourceInstance == pc.ResourceInstance;
         int interval = capacities[memory.ResourceId].IssueIntervalCycles;
-        int nopRetire = Math.Max(interval, memory.ReadLatencyCycles + 2);
+        int nopRetire = CpuWindowSchedule.NopRetirementCycle(entry);
+        int pcLatency = pcProfile.ResultLatencyCycles.Value;
         int addressInterval = Math.Max(capacities[form.ResourceId].IssueIntervalCycles,
             target.Operations.Single(row => row.Id == form.OperationId).ResourceOccupancyCycles);
-        int pcInterval = Math.Max(capacities[pc.ResourceId].IssueIntervalCycles,
-            target.Operations.Single(row => row.Id == pc.OperationId).ResourceOccupancyCycles);
+        int pcInterval = Math.Max(capacities[pc.ResourceId].IssueIntervalCycles, pcProfile.ResourceOccupancyCycles);
         int operandInterval = 0;
         if (OperandAddress is { } operand)
         {
             if (operand is not { Id: "sta.operand-address", ResultLatencyCycles: 1,
-                    ResourceModelKnown: true, ResourceOccupancyCycles: 1,
+                    ResourceModelKnown: true, ResourceOccupancyCycles: >= 1 and <= 32,
                     CombinationalDelayPicoseconds: >= 0 } ||
                 operand.CombinationalDelayPicoseconds > target.ClockPeriodPicoseconds ||
                 operand.RequiredResourceId is not { } resourceId ||
                 resourceId == memory.ResourceId || resourceId == form.ResourceId || resourceId == pc.ResourceId ||
                 !capacities.TryGetValue(resourceId, out var unit) || unit.Capacity != 1 ||
-                unit.IssueIntervalCycles < 1 || unit.IssueIntervalCycles > interval)
-                throw new VerificationRefusal("HWV1040", "Operand address requires a distinct single-lane, one-cycle unit with bounded II and delay.");
-            operandInterval = unit.IssueIntervalCycles;
+                unit.IssueIntervalCycles is < 1 or > 32)
+                throw new VerificationRefusal("HWV1040", "Operand address requires a distinct single-lane unit with one-cycle latency and bounded reservations.");
+            operandInterval = Math.Max(unit.IssueIntervalCycles, operand.ResourceOccupancyCycles);
             int lowSlot = slots["sta.read-low"].StartCycle - 1;
             int highSlot = slots["sta.read-high"].StartCycle - 1;
             if (lowSlot < 0 || highSlot - lowSlot < operandInterval ||
@@ -225,7 +243,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                  variant.RetirementCycle != entry.RetirementCycle))
                 throw new VerificationRefusal("HWV1040", "Every memory and functional unit needs the same target across dispatch.");
 
-            int pcSlot = store ? pc.StartCycle : nopRetire - 1;
+            int pcSlot = store ? pc.StartCycle : nopRetire - pcLatency;
             int start = Math.Max(nextFetch, Math.Max(memoryFree, pcFree - pcSlot));
             if (store) start = Math.Max(start, addressFree - form.StartCycle);
             if (store && OperandAddress is not null)

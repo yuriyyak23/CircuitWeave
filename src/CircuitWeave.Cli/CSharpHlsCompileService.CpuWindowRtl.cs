@@ -29,6 +29,8 @@ public sealed record CpuWindowRtlCapture(Guid AttemptId, string ManifestSha256,
 
 public sealed partial class CSharpHlsCompileService
 {
+    private enum CpuHoldPolicy { StartOnly, FirstWrite, AllBoundaries }
+
     /// <summary>Observe both retained controllers through the approved external simulation transport.</summary>
     public static Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlAsync(
         CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
@@ -123,21 +125,26 @@ public sealed partial class CSharpHlsCompileService
         var checkpoint = OpenScheduledCpuWindowCheckpoint(store, manifestSha256, expected, token);
         byte[] image = checkpoint.InitialImage.ToArray();
         string source = Convert.ToHexStringLower(SHA256.HashData(checkpoint.StepSource.AsSpan()));
-        (ExternalSimulationScenario Scenario, bool HoldWrite) SelectScenario(CpuWindowPlan plan, string expectedPlan)
+        (ExternalSimulationScenario Scenario, CpuHoldPolicy Policy) SelectScenario(CpuWindowPlan plan, string expectedPlan)
         {
+            if (!ExternalSimulationDigests.IsSha256(expectedPlan))
+                throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "Missing independent scenario digest.");
             var baseline = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, token);
             if (ExternalSimulationDigests.PlanSha256(baseline) == expectedPlan)
-                return (baseline, false);
+                return (baseline, CpuHoldPolicy.StartOnly);
             var withHold = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, true, token);
-            if (ExternalSimulationDigests.PlanSha256(withHold) != expectedPlan)
+            if (ExternalSimulationDigests.PlanSha256(withHold) == expectedPlan)
+                return (withHold, CpuHoldPolicy.FirstWrite);
+            var boundaries = CpuWindowRtlScenario.BuildWithBoundaryHolds(plan, image, expected.ExpectationSha256, token);
+            if (ExternalSimulationDigests.PlanSha256(boundaries) != expectedPlan)
                 throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "No supported CPU scenario matches the independent plan pin.");
-            return (withHold, true);
+            return (boundaries, CpuHoldPolicy.AllBoundaries);
         }
 
         var firstScenario = SelectScenario(checkpoint.Dedicated.Plan, dedicatedRequest.TestPlanDigest);
         var secondScenario = SelectScenario(checkpoint.Shared.Plan, sharedRequest.TestPlanDigest);
-        if (firstScenario.HoldWrite != secondScenario.HoldWrite)
-            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same pending-write hold policy.");
+        if (firstScenario.Policy != secondScenario.Policy)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same bus hold policy.");
 
         ExternalSimulationRequest Prepare(ExternalSimulationRequest request, ExternalSimulationScenario scenario,
             CpuWindowVariantPins side)
@@ -200,7 +207,10 @@ public sealed partial class CSharpHlsCompileService
                     return new(raw.Status == ExternalSimulationStatus.Mismatched
                             ? ExternalSimulationStatus.Mismatched : ExternalSimulationStatus.Blocked,
                         raw.DiagnosticCode, raw.FailureReason, raw, []);
-                var retirements = CpuWindowRtlTraceReader.Read(plan, image, request, raw, firstScenario.HoldWrite, token);
+                var retirements = firstScenario.Policy == CpuHoldPolicy.AllBoundaries
+                    ? CpuWindowRtlTraceReader.ReadWithBoundaryHolds(plan, image, request, raw, token)
+                    : CpuWindowRtlTraceReader.Read(plan, image, request, raw,
+                        firstScenario.Policy == CpuHoldPolicy.FirstWrite, token);
                 if (CpuWindowPlan.ExpectationDigest(expected.AttemptId, retirements) != expected.ExpectationSha256)
                     throw new VerificationRefusal("FG-CPU-WINDOW-RTL-TRACE", "The actual retirement stream differs from the independent expectation.");
                 return new(ExternalSimulationStatus.Matched, "FG-CPU-WINDOW-RTL-OBSERVED",

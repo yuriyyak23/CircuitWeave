@@ -251,20 +251,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var edge = ProcessOpSourceBinding.BindEvidence(compilation, processOp, sta, pins, token);
             var image = memory.Span.ToArray().Select(value => (ulong)value).ToImmutableArray();
             var boundary = BuildSta(compilation, sta, pins, image, token);
-            var declaration = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
-                processOp.DeclaringSyntaxReferences.Single().GetSyntax(token);
-            var dispatch = (Microsoft.CodeAnalysis.Operations.ISwitchExpressionOperation)
-                (compilation.GetSemanticModel(declaration.SyntaxTree)
-                    .GetOperation(declaration.ExpressionBody!.Expression, token)
-                    ?? throw new InvalidDataException("Missing ProcessOp dispatch operation."));
+            var (dispatch, opcodeRead) = ProcessOpSourceBinding.RequireDispatch(compilation, processOp, token);
+            var fetch = opcodeRead.Syntax;
             var staCall = dispatch.Arms.Select(arm => arm.Value)
                 .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
                 .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
             if (!ReferenceEquals(staCall.Syntax.SyntaxTree, edge.Invocation.Syntax.SyntaxTree) ||
                 staCall.Syntax.Span != edge.Invocation.Syntax.Span)
                 throw new InvalidDataException("FG-02 ProcessOp dispatch invocation differs from its call edge.");
-            var fetch = ((Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax)
-                declaration.ExpressionBody!.Expression).GoverningExpression;
             string path = fetch.SyntaxTree.FilePath.Replace('\\', '/');
             if (!pins.TryGetValue(path, out string? pin))
                 throw new InvalidDataException("Missing ProcessOp source pin.");

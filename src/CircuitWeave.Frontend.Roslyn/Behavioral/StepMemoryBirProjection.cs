@@ -235,14 +235,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (!ProcessOpSourceBinding.TryBindEvidence(compilation, process, sta, pins, token,
                 out var callEvidence, out var processRefusal) || callEvidence is null)
             throw new ProcessOpContextRefusalException(processRefusal);
-        var declaration = (MethodDeclarationSyntax)process.DeclaringSyntaxReferences.Single().GetSyntax(token);
-        var dispatch = compilation.GetSemanticModel(declaration.SyntaxTree)
-            .GetOperation(declaration.ExpressionBody!.Expression, token);
-        if (dispatch is not ISwitchExpressionOperation { Value: IPropertyReferenceOperation fetch } ||
-            staBinding.Store is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation store } ||
+        var (selection, fetch) = ProcessOpSourceBinding.RequireDispatch(compilation, process, token);
+        if (staBinding.Store is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation store } ||
             !SymbolEqualityComparer.Default.Equals(fetch.Property, store.Property))
             throw new InvalidDataException("Opcode fetch and STA store must use the same pinned Memory indexer.");
-        var selection = (ISwitchExpressionOperation)dispatch;
         var staArms = selection.Arms.Where(arm => arm.Guard is null &&
             arm.Pattern is IConstantPatternOperation pattern &&
             pattern.Value.ConstantValue.HasValue && Convert.ToInt32(pattern.Value.ConstantValue.Value) == 0x32).ToArray();
@@ -252,14 +248,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
             invocation.Arguments[0].Value is not IParameterReferenceOperation forwarded ||
             !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, fetchMemory.Parameter) ||
             !SymbolEqualityComparer.Default.Equals(invocation.Arguments[0].Parameter, sta.Parameters[0]) ||
-            store.Instance is not IParameterReferenceOperation storeMemory ||
-            !SymbolEqualityComparer.Default.Equals(storeMemory.Parameter, sta.Parameters[0]))
+            !SymbolEqualityComparer.Default.Equals(staBinding.StoreMemory, sta.Parameters[0]))
             throw new InvalidDataException("FG04-PROOF-CALL: STA memory argument does not match the opcode fetch receiver.");
         if (!ReferenceEquals(callEvidence.Compilation, compilation) ||
             !SymbolEqualityComparer.Default.Equals(callEvidence.ProcessOp, process) ||
             !SymbolEqualityComparer.Default.Equals(callEvidence.Sta, sta) ||
             !SymbolEqualityComparer.Default.Equals(callEvidence.MemoryParameter, fetchMemory.Parameter) ||
-            !SymbolEqualityComparer.Default.Equals(callEvidence.StaMemoryParameter, storeMemory.Parameter) ||
+            !SymbolEqualityComparer.Default.Equals(callEvidence.StaMemoryParameter, staBinding.StoreMemory) ||
             callEvidence.Invocation.Syntax.SyntaxTree != invocation.Syntax.SyntaxTree ||
             callEvidence.Invocation.Syntax.Span != invocation.Syntax.Span ||
             !sourceByPath.TryGetValue(callEvidence.Path, out var callSource) ||

@@ -20,17 +20,28 @@ internal static class CpuWindowInspectCommand
     internal static int Run(string[] args)
     {
         string[] required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256"];
+        bool compare = args[1] == "compare-cpu-window";
+        if (compare)
+            required = [.. required, "--baseline-manifest-sha256", "--baseline-pins", "--baseline-pins-sha256", "--change"];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
-            if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) ||
+            if (i + 1 >= args.Length ||
+                (!required.Contains(args[i], StringComparer.Ordinal) && args[i] != "--include-calendar") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
-                throw new InvalidDataException("Expected one value for each inspect-cpu-window option.");
+                throw new InvalidDataException("Expected one value per CPU checkpoint option.");
         }
-        if (options.Count != required.Length ||
+        bool includeCalendar = options.TryGetValue("--include-calendar", out var calendarOption);
+        if (includeCalendar && calendarOption != "true")
+            throw new InvalidDataException("Expected --include-calendar true.");
+        if (required.Any(key => !options.ContainsKey(key)) ||
             !ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--pins-sha256"]))
             throw new InvalidDataException("Expected stage root, pins file and two lowercase SHA-256 pins.");
+        if (compare && (!ExternalSimulationDigests.IsSha256(options["--baseline-manifest-sha256"]) ||
+            !ExternalSimulationDigests.IsSha256(options["--baseline-pins-sha256"]) ||
+            options["--change"] is not ("target" or "compilation")))
+            throw new InvalidDataException("Expected independent baseline pins and --change target or compilation.");
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -47,12 +58,24 @@ internal static class CpuWindowInspectCommand
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
             string address = options["--manifest-sha256"];
-            var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, expected, token);
+            var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, expected, out var graph, token);
+            if (compare)
+            {
+                string baseline = options["--baseline-manifest-sha256"];
+                var pins = ReadPins(options["--baseline-pins"], options["--baseline-pins-sha256"], token);
+                var previous = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, baseline, pins, out var prior, token);
+                var comparison = Compare(previous, prior, snapshot, graph, options["--change"], includeCalendar, token);
+                CpuWindowCheckpointStore.Recheck(store, baseline, token);
+                CpuWindowCheckpointStore.Recheck(store, address, token);
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(comparison);
+                return 0;
+            }
 
             object Describe(CpuWindowVariantSnapshot variant, CpuWindowVariantPins pins)
             {
                 var schedule = variant.Plan.CertifyDispatch(token);
-                return new
+                var report = new
                 {
                     invocation = pins.Invocation,
                     hwirSha256 = pins.HwirSha256,
@@ -63,11 +86,12 @@ internal static class CpuWindowInspectCommand
                     enabledEdges = schedule.EnabledEdges,
                     gaps = schedule.Gaps
                 };
+                return WithCalendar(report, schedule, includeCalendar, token);
             }
 
             var report = new
             {
-                schemaVersion = "cw.cpu-window-inspection/v1",
+                schemaVersion = includeCalendar ? "cw.cpu-window-inspection/v2" : "cw.cpu-window-inspection/v1",
                 status = "CandidateOnly",
                 manifestSha256 = address,
                 attemptId = expected.AttemptId,
@@ -107,6 +131,110 @@ internal static class CpuWindowInspectCommand
         {
             Console.CancelKeyPress -= Cancel;
         }
+    }
+
+    private static object WithCalendar(object report, CpuWindowSchedule schedule, bool include, CancellationToken token)
+    {
+        if (!include) return report;
+        var operations = schedule.Problem.Operations.ToDictionary(op => op.Id, StringComparer.Ordinal);
+        var resources = schedule.Problem.Resources.ToDictionary(resource => resource.Id, StringComparer.Ordinal);
+        var placements = schedule.Certificate.Assignments.Select(assignment =>
+        {
+            token.ThrowIfCancellationRequested();
+            var op = operations[assignment.OperationId];
+            int? ii = assignment.ResourceId is { } resourceId ? resources[resourceId].IssueIntervalCycles : null;
+            return new
+            {
+                operation = op.Id, resourceId = assignment.ResourceId, instance = assignment.ResourceInstance,
+                issueCycle = assignment.StartCycle, resultLatencyCycles = op.ResultLatencyCycles,
+                completionCycle = assignment.StartCycle + op.ResultLatencyCycles,
+                occupancyCycles = op.ResourceOccupancyCycles, issueIntervalCycles = ii,
+                earliestReuseCycle = ii is int interval
+                    ? (int?)checked(assignment.StartCycle + Math.Max(interval, op.ResourceOccupancyCycles)) : null,
+                combinationalDelayPicoseconds = op.CombinationalDelayPicoseconds
+            };
+        }).ToArray();
+        var calendar = new
+        {
+            cycleOrigin = "first-enabled-opcode-fetch",
+            problemSha256 = schedule.Certificate.ProblemDigest,
+            enabledEdges = schedule.EnabledEdges, gaps = schedule.Gaps,
+            memoryPorts = schedule.Problem.MemoryPorts.Select(port => new
+            {
+                resourceId = port.ResourceId, readPorts = port.ReadPorts, writePorts = port.WritePorts,
+                readLatencyCycles = port.ReadLatencyCycles, writeLatencyCycles = port.WriteLatencyCycles,
+                requiresHandshake = port.RequiresHandshake
+            }),
+            resources = schedule.Problem.Resources.Select(resource => new
+            {
+                id = resource.Id, capacity = resource.Capacity, issueIntervalCycles = resource.IssueIntervalCycles
+            }),
+            placements,
+            dependencies = schedule.Problem.Dependences.Select(d => new
+            {
+                producer = d.ProducerId, consumer = d.ConsumerId,
+                minimumSeparationCycles = d.MinimumSeparationCycles,
+                iterationDistance = d.IterationDistance, kind = d.Kind.ToString()
+            })
+        };
+        return new { summary = report, calendar };
+    }
+
+    private static string Compare(CpuWindowCheckpointSnapshot before, CompilerStageGraph prior,
+        CpuWindowCheckpointSnapshot after, CompilerStageGraph current, string change, bool includeCalendar, CancellationToken token)
+    {
+        var a = before.Handle.Pins;
+        var b = after.Handle.Pins;
+        var changed = prior.InvalidatedBy(current);
+        if (change == "target")
+        {
+            // Both readers have already matched every BIR and both hardware traces
+            // to their independent expectation. Compare architectural time, not enabled edges.
+            if (a.AttemptId != b.AttemptId || a.SnapshotSha256 != b.SnapshotSha256 ||
+                a.BindingSha256 != b.BindingSha256 || a.ExpectationSha256 != b.ExpectationSha256 ||
+                changed is not [CompilerStep.Architecture, CompilerStep.Schedule, CompilerStep.Hwir, CompilerStep.Rtl] ||
+                !before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()) ||
+                !before.StepSource.AsSpan().SequenceEqual(after.StepSource.AsSpan()) ||
+                before.Frames.Length != after.Frames.Length)
+                throw new VerificationRefusal("FG-CPU-WINDOW-TARGET", "Expected one captured trace and changed physical stages.");
+            for (int i = 0; i < before.Frames.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!before.Frames[i].CanonicalBir.AsSpan().SequenceEqual(after.Frames[i].CanonicalBir.AsSpan()) ||
+                    !before.Frames[i].EffectMap.AsSpan().SequenceEqual(after.Frames[i].EffectMap.AsSpan()))
+                    throw new VerificationRefusal("FG-CPU-WINDOW-TARGET", $"BIR or effects changed at retirement {i}.");
+            }
+        }
+        else if (a.SnapshotSha256 == b.SnapshotSha256 || a.BindingSha256 == b.BindingSha256 ||
+            !changed.Contains(CompilerStep.Semantic) || !changed.Contains(CompilerStep.Bir))
+            throw new VerificationRefusal("FG-CPU-WINDOW-COMPILATION", "Expected new compiler inputs, binding and early keys.");
+
+        object Physical(CpuWindowPlan plan, CpuWindowVariantPins pins)
+        {
+            var problem = plan.Schedules[0]!.Problem;
+            var report = new
+            {
+                invocation = pins.Invocation, hwirSha256 = pins.HwirSha256, rtlSha256 = pins.RtlSha256,
+                clockDomain = problem.ClockDomain, periodPicoseconds = problem.ClockPeriodPicoseconds,
+                resources = problem.Resources.Select(r => new { id = r.Id, capacity = r.Capacity, ii = r.IssueIntervalCycles })
+            };
+            return includeCalendar ? WithCalendar(report, plan.CertifyDispatch(token), true, token) : report;
+        }
+        object Describe(CpuWindowCheckpointSnapshot snapshot, CompilerStageGraph graph) => new
+        {
+            manifestSha256 = snapshot.Handle.ManifestSha256, attemptId = snapshot.Handle.Pins.AttemptId,
+            snapshotSha256 = snapshot.Handle.Pins.SnapshotSha256, expectationSha256 = snapshot.Handle.Pins.ExpectationSha256,
+            dedicated = Physical(snapshot.Dedicated.Plan, snapshot.Handle.Pins.Dedicated),
+            shared = Physical(snapshot.Shared.Plan, snapshot.Handle.Pins.Shared),
+            stages = graph.Keys.Select(k => new { step = k.Step.ToString(), digest = k.Digest, dependencies = k.Dependencies })
+        };
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = includeCalendar ? "cw.cpu-window-comparison/v2" : "cw.cpu-window-comparison/v1",
+            status = "CandidateOnly", change,
+            baseline = Describe(before, prior), candidate = Describe(after, current),
+            invalidated = changed.Select(step => step.ToString()), externalRtl = "NotRun", qualification = "NotRun"
+        });
     }
 
     internal static async Task<int> RunRtlAsync(string[] args)

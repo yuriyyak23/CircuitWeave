@@ -89,22 +89,39 @@ internal static class CoreObjectIdentityAnalyzer
 
     // Transport the caller's identities by exact symbol substitution. The caller
     // and callee use different formal symbols even when the object is shared.
-    internal static void RequireStepEdge(IMethodSymbol step, IInvocationOperation call)
+    internal static IFieldReferenceOperation RequireStepEdge(IMethodSymbol step, IInvocationOperation call,
+        IVariableDeclaratorOperation? savedPc)
     {
         var process = call.TargetMethod;
+        if (process.Parameters is not [var memoryFormal, var addressFormal] ||
+            call.Arguments is not [{ ArgumentKind: ArgumentKind.Explicit } memoryArgument,
+                { ArgumentKind: ArgumentKind.Explicit, Parameter: { Ordinal: 1, RefKind: RefKind.None,
+                    Type.SpecialType: SpecialType.System_UInt16 }, Value: var address } addressArgument] ||
+            !SymbolEqualityComparer.Default.Equals(memoryArgument.Parameter, memoryFormal) ||
+            !SymbolEqualityComparer.Default.Equals(addressArgument.Parameter, addressFormal))
+            throw new InvalidDataException($"CWID024 at {call.Syntax.Span}: missing UInt16 PC argument.");
+        if (savedPc is not null)
+        {
+            if (savedPc.Symbol is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_UInt16 } ||
+                savedPc.Initializer is null || address is not ILocalReferenceOperation copy ||
+                !SymbolEqualityComparer.Default.Equals(copy.Local, savedPc.Symbol))
+                throw new InvalidDataException($"CWID024 at {call.Syntax.Span}: substituted Step PC copy.");
+            address = savedPc.Initializer.Value;
+        }
         if (step.IsStatic || process.IsStatic || call.IsVirtual ||
             step.ContainingType.TypeKind != TypeKind.Class ||
             !SymbolEqualityComparer.Default.Equals(step.ContainingType, process.ContainingType) ||
             !IsThis(call.Instance, step) || !SameMemory(step, call) ||
-            call.Arguments is not [_, { Parameter: { Ordinal: 1, RefKind: RefKind.None }, Value: IFieldReferenceOperation
-                { Instance: IPropertyReferenceOperation registers } pc }] ||
+            address is not IFieldReferenceOperation { Field.Name: "ProgramCounter", Type.SpecialType: SpecialType.System_UInt16,
+                Instance: IPropertyReferenceOperation { Property.Name: "Registers" } registers } pc ||
             !IsThis(registers.Instance, step) || registers.Property.IsVirtual ||
             registers.Property.IsOverride || registers.Property.SetMethod is not null ||
             registers.Type?.TypeKind != TypeKind.Class ||
             PackedStateLocation.PropertyStorage(registers.Property) is not { IsReadOnly: true } ||
             !SymbolEqualityComparer.Default.Equals(registers.Type, pc.Field.ContainingType) ||
-            pc.Field.IsStatic || pc.Field.RefKind != RefKind.None)
+            pc.Field.IsStatic || pc.Field.IsVolatile || pc.Field.RefKind != RefKind.None)
             throw new InvalidDataException($"CWID024 at {call.Syntax.Span}: unresolved Step receiver, PC or memory identity.");
+        return pc;
     }
 
     internal static void RequireProcessEdge(IMethodSymbol process, IInvocationOperation call)
@@ -134,9 +151,10 @@ internal static class CoreObjectIdentityAnalyzer
     // Only that getter can supply a stable nested receiver in this profile.
     internal static CoreIdentityAdmission RequireStaIdentity(Compilation compilation, IMethodSymbol method,
         IPropertySymbol registers, IFieldReferenceOperation accumulator, IFieldReferenceOperation pc,
-        IParameterReferenceOperation readMemory, IOperation? writeMemory, CancellationToken token)
+        IParameterReferenceOperation readMemory, IOperation? writeMemory, CancellationToken token,
+        ILocalSymbol? registersAlias = null)
     {
-        var facts = Analyze(compilation, method, registers, token);
+        var facts = Analyze(compilation, method, registers, token, registersAlias);
         if (facts.Refusals.FirstOrDefault() is { } refusal)
             throw new InvalidDataException($"{refusal.Code} at {refusal.SpanStart}+{refusal.SpanLength}: {refusal.Reason}");
 
@@ -169,17 +187,17 @@ internal static class CoreObjectIdentityAnalyzer
 
         bool UsesPinnedRegisters(IFieldReferenceOperation field) =>
             field.Field.RefKind == RefKind.None &&
-            field.Instance is IPropertyReferenceOperation
-                { Instance: IParameterReferenceOperation cpu } property &&
-            SymbolEqualityComparer.Default.Equals(property.Property, registers) &&
-            SymbolEqualityComparer.Default.Equals(cpu.Parameter, method.Parameters[1]);
+            (field.Instance is ILocalReferenceOperation alias && SymbolEqualityComparer.Default.Equals(alias.Local, registersAlias) ||
+             field.Instance is IPropertyReferenceOperation { Instance: IParameterReferenceOperation cpu } property &&
+             SymbolEqualityComparer.Default.Equals(property.Property, registers) &&
+             SymbolEqualityComparer.Default.Equals(cpu.Parameter, method.Parameters[1]));
 
         return new CoreIdentityAdmission(facts, cpus[0].Id,
             receiver.Id, memory.Id, a.Id, counter.Id, pc.Syntax.SpanStart, pc.Syntax.Span.Length);
     }
 
     private static CoreObjectIdentityAnalysis Analyze(Compilation compilation, IMethodSymbol root,
-        IPropertySymbol? pinnedRegisters, CancellationToken cancellationToken)
+        IPropertySymbol? pinnedRegisters, CancellationToken cancellationToken, ILocalSymbol? registersAlias = null)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(root);
@@ -259,6 +277,24 @@ internal static class CoreObjectIdentityAnalyzer
             return new(objects, storage, proofs, refusals);
         }
 
+        // Only the STA binder supplies an alias after proving the closed statement
+        // sequence. Recheck its declaration on this model and reuse the owner's ID.
+        if (registersAlias is not null)
+        {
+            var initializer = (operation as IMethodBodyOperation)?.BlockBody?.Operations.Take(2)
+                .OfType<IVariableDeclarationGroupOperation>()
+                .SelectMany(group => group.Declarations).SelectMany(declaration => declaration.Declarators)
+                .SingleOrDefault(item => SymbolEqualityComparer.Default.Equals(item.Symbol, registersAlias))?.Initializer;
+            if (registersAlias.RefKind != RefKind.None ||
+                initializer?.Value is not IPropertyReferenceOperation { Instance: IParameterReferenceOperation cpu } property ||
+                !SymbolEqualityComparer.Default.Equals(registersAlias.Type, property.Type) ||
+                !SymbolEqualityComparer.Default.Equals(cpu.Parameter, root.Parameters[1]) ||
+                !SymbolEqualityComparer.Default.Equals(property.Property, pinnedRegisters) ||
+                Resolve(property) is not { Kind: CoreObjectKind.Registers } receiver)
+                Refuse("CWID023", "The STA register alias has no pinned receiver.", operation);
+            else
+                bindings.Add(registersAlias, receiver);
+        }
         new CoreIdentityWalker(cancellationToken, Kind, Add, allocations, bindings,
             Refuse, RecordStorage).Visit(operation);
         if (objects.Count == 0)

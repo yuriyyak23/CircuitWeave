@@ -96,6 +96,8 @@ public static class CpuWindowBusReplay
         var reservations = dispatch.Reservations.Where(row => row.ResourceId == target.ResourceId)
             .ToDictionary(row => row.IssueCycle);
         var arithmetic = dispatch.Reservations.Where(row => row.ResourceId != target.ResourceId)
+            .ToDictionary(row => checked(row.CompletionCycle - 1));
+        var pcIssues = dispatch.Reservations.Where(row => row.OperationId.EndsWith(".step.next-pc", StringComparison.Ordinal))
             .ToDictionary(row => row.IssueCycle);
         int edge = 0;
         var observations = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
@@ -111,6 +113,16 @@ public static class CpuWindowBusReplay
         signals["start"] = 1;
         state = graph.Evaluate(state, signals, enabled: true, reset: false, token);
         signals["start"] = 0;
+
+        // A disabled edge advances neither the physical calendar nor the RAM.
+        // Present the same inputs again on the enabled edge, including valid data.
+        void RequireHold(int frame, int cycle)
+        {
+            var held = graph.Evaluate(state, signals, enabled: false, reset: false, token);
+            if (state.Any(output => !held.TryGetValue(output.Key, out ulong value) || value != output.Value))
+                throw Refuse($"Frame {frame} changed across a disabled edge at {cycle}.");
+            state = held;
+        }
 
         for (int i = 0; i < plan.Frames.Length; i++)
         {
@@ -140,7 +152,8 @@ public static class CpuWindowBusReplay
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>(sta ? 3 : 1);
             StaOracleWrite? write = null;
             var responses = new Dictionary<int, byte>();
-            int retirement = sta ? plan.Schedules[i]!.RetirementCycle : Math.Max(interval, target.ReadLatencyCycles + 2);
+            int retirement = sta ? plan.Schedules[i]!.RetirementCycle :
+                CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             for (int c = 0; c <= retirement; c++, edge++)
             {
                 token.ThrowIfCancellationRequested();
@@ -148,6 +161,10 @@ public static class CpuWindowBusReplay
                     state["ordinal"] != (ulong)i || state["fault"] != 0 ||
                     state["gap"] != 0 || state["retired"] != (i > 0 && c == 0 && gaps[i - 1] == 0 ? 1UL : 0UL))
                     throw Refuse($"Frame {i} has unexpected control before edge {c}.");
+                if (pcIssues.TryGetValue(edge, out var pcIssue) &&
+                    (pcIssue.OperationId != FormattableString.Invariant($"i{i}.step.next-pc") ||
+                     state["pc"] != pc || state["opcode"] != opcode))
+                    throw Refuse($"Frame {i} PC FU operands differ at issue edge {edge}.");
                 string? op = null;
                 if (sta) calendars[i]!.TryGetValue(c, out op);
                 else if (c == 0) op = "step.fetch-opcode";
@@ -160,15 +177,10 @@ public static class CpuWindowBusReplay
                 bool isWrite = op == "sta.write-accumulator";
                 if (state["request"] != (request ? 1UL : 0UL) || state["write"] != (isWrite ? 1UL : 0UL))
                     throw Refuse($"Frame {i} request or direction differs at edge {c}.");
-                if (i == 0 && isWrite)
+                if (isWrite)
                 {
-                    // The shared enable gates both the controller and RAM acceptance.
-                    // The disabled edge consumes neither the reservation nor the write.
                     signals["response_valid"] = signals["read_data"] = 0;
-                    var held = graph.Evaluate(state, signals, enabled: false, reset: false, token);
-                    if (state.Any(output => !held.TryGetValue(output.Key, out ulong value) || value != output.Value))
-                        throw Refuse($"The pending store changed across a disabled edge at {c}.");
-                    state = held;
+                    RequireHold(i, c);
                 }
                 if (request)
                 {
@@ -197,6 +209,7 @@ public static class CpuWindowBusReplay
                 bool response = responses.Remove(c, out byte responseData);
                 signals["response_valid"] = response ? 1UL : 0UL;
                 signals["read_data"] = response ? responseData : 0UL;
+                if (!isWrite && (response || c == retirement)) RequireHold(i, c);
                 ulong previousNextPc = state["next_pc"];
                 state = graph.Evaluate(state, signals, enabled: true, reset: false, token);
                 if (arithmetic.Remove(edge, out var unit))
@@ -207,7 +220,8 @@ public static class CpuWindowBusReplay
                     {
                         if (!sta || plan.OperandAddress is not { } addressUnit ||
                             unit.ResourceId != addressUnit.RequiredResourceId || unit.ResourceInstance != 0 ||
-                            unit.OccupancyCycles != 1 || state["request"] != 1 || state["write"] != 0 ||
+                            unit.OccupancyCycles != addressUnit.ResourceOccupancyCycles ||
+                            state["request"] != 1 || state["write"] != 0 ||
                             state["address"] != unchecked((ushort)(pc + operandOffset)) ||
                             state["next_pc"] != previousNextPc)
                             throw Refuse($"The operand-address FU capture differs at edge {edge}.");
@@ -219,6 +233,9 @@ public static class CpuWindowBusReplay
                             throw Refuse($"The address FU capture differs at edge {edge}.");
                     }
                     else if (unit.OperationId != FormattableString.Invariant($"i{i}.step.next-pc") ||
+                        unit.CompletionCycle != unit.IssueCycle + target.Operations.Single(op =>
+                            op.Id == "step.next-pc").ResultLatencyCycles ||
+                        target.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles is not (1 or 2) ||
                         state["next_pc"] != expected.NextPc)
                         throw Refuse($"The PC FU capture differs at edge {edge}.");
                 }

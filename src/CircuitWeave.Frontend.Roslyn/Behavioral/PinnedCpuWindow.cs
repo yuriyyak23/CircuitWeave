@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
-using System.Text;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
@@ -64,15 +63,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             if (CpuWindowPlan.ExpectationDigest(attemptId, expectations) != expectedTraceSha256)
                 return Refuse("The expected retirement stream differs from the external trace pin.");
-            var owners = inputs.CompileSourceNodes(token).Where(n => n.Compilation.AssemblyName == step.Assembly &&
-                n.PinnedTrees.ContainsKey(step.Path)).Take(2).ToArray();
-            if (owners is not [var owner])
-                return Refuse("The dispatcher needs one exact source compilation.");
-            var files = inputs.SourceFilePins().ToDictionary(file => file.Path, StringComparer.Ordinal);
-            if (!ReferenceEquals(inputs.CompileSourceNodes(token).Single(node =>
-                    node.Compilation.AssemblyName == step.Assembly && node.PinnedTrees.ContainsKey(step.Path)).Compilation,
-                    owner.Compilation))
-                return Refuse("The CPU window must retain one pinned compilation.");
+            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token);
             var symbols = new RoslynHardwareSymbolResolver();
             var stepMethod = symbols.ResolveWithEvidence(owner.Compilation, step);
             var processMethod = symbols.ResolveWithEvidence(owner.Compilation, processOp);
@@ -88,20 +79,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ushort pc = expectations[0].ProgramCounter;
             byte accumulator = expectations[0].Accumulator;
             using var lineage = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            lineage.AppendData("cw.cpu-window/v1"u8);
-            lineage.AppendData(Convert.FromHexString(expectedTraceSha256));
+            // Bind the compilation and the exact reachable methods once. The BIR
+            // stage owns the ordered trace, and physical plans own all calendars.
+            lineage.AppendData("cw.cpu-window/binding/v2"u8);
+            lineage.AppendData(Convert.FromHexString(inputs.ComputeInputsDigest(toolchain)));
             lineage.AppendData(Convert.FromHexString(stepMethod.SymbolDigest));
             lineage.AppendData(Convert.FromHexString(processMethod.SymbolDigest));
             lineage.AppendData(Convert.FromHexString(staMethod.SymbolDigest));
-            foreach (var file in files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
-            {
-                lineage.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(file.Path)));
-                lineage.AppendData(Convert.FromHexString(file.Sha256));
-            }
+            string? nopDigest = null;
 
             // The input to each fetch is the last committed version. A write advances the
             // version even for identical data and even when it aliases code just fetched.
-            int version = 0;
             for (int ordinal = 0; ordinal < expectations.Length; ordinal++)
             {
                 token.ThrowIfCancellationRequested();
@@ -118,7 +106,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 byte opcode = image[pc];
                 if (frame.Reads[0].Value != opcode)
                     return Refuse($"Read-after-write fetch differs at retirement {ordinal}.");
-                lineage.AppendData([(byte)ordinal, (byte)version, opcode]);
                 switch (opcode)
                 {
                     case 0x32:
@@ -163,10 +150,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         entry ??= scheduled;
                         schedules.Add(scheduled.Schedule);
                         admittedReads.Add(stage.Retirement.Reads.Select(read => read.Value).ToArray());
-                        lineage.AppendData(Convert.FromHexString(scheduled.Schedule.Certificate.ProblemDigest));
                         image = stage.Retirement.NextMemory.ToArray();
                         pc = stage.Retirement.NextPc;
-                        version++;
                         break;
                     }
                     case 0x00:
@@ -190,8 +175,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             return Refuse(read.Refusal?.Reason ?? "The normal NOP body and dispatch were not proven on the Step owner.");
                         // No exported reader capability authorizes this transition. The private
                         // semantic call above rechecked the actual receiver, PC field and return.
-                        var method = symbols.ResolveWithEvidence(owner.Compilation, nop);
-                        lineage.AppendData(Convert.FromHexString(method.SymbolDigest));
+                        nopDigest ??= symbols.ResolveWithEvidence(owner.Compilation, nop).SymbolDigest;
                         pc = unchecked((ushort)(pc + proof.ProgramCounterDelta));
                         if (frame.NextPc != pc)
                             return Refuse("The pinned NOP commit disagrees with the source-bound PC increment.");
@@ -206,6 +190,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
             if (first is null || entry is null)
                 return Refuse("The window requires a pinned STA entry.");
+            if (nopDigest is not null) lineage.AppendData(Convert.FromHexString(nopDigest));
             string binding = Convert.ToHexStringLower(lineage.GetHashAndReset());
             var program = new CpuWindowPlan(attemptId, binding, expectations, schedules.MoveToImmutable())
             { OperandAddress = target.OperandAddress };

@@ -303,31 +303,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             StepSourceBinding.BindProcessEdge(compilation, step, process, out var stepPc, token);
             _ = ProcessOpSourceBinding.BindNopCandidate(compilation, process, nop,
                 captured.ToDictionary(pair => pair.Key, pair => pair.Value.Sha256, StringComparer.Ordinal), token);
-            if (nop.DeclaringSyntaxReferences is not [var nopSite] ||
-                nopSite.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax nopSyntax ||
-                nopSyntax.Body?.Statements is not [var incrementStatement, var returnStatement])
-                return Refuse("FG03-NOP-BODY", "The pinned NOP body is not the supported two-statement form.");
-            var nopModel = compilation.GetSemanticModel(nopSyntax.SyntaxTree);
-            if (nopModel.GetOperation(incrementStatement, token) is not IExpressionStatementOperation
-                {
-                    Operation: IIncrementOrDecrementOperation
-                    {
-                        Kind: OperationKind.Increment, IsChecked: false, OperatorMethod: null,
-                        Target: IFieldReferenceOperation
-                        {
-                            Instance: IPropertyReferenceOperation { Instance: IParameterReferenceOperation cpu } registers
-                        } pc
-                    }
-                } ||
-                stepPc.Instance is not IPropertyReferenceOperation stepRegisters ||
-                !SymbolEqualityComparer.Default.Equals(cpu.Parameter, nop.Parameters[1]) ||
-                !SymbolEqualityComparer.Default.Equals(registers.Property, stepRegisters.Property) ||
-                !SymbolEqualityComparer.Default.Equals(pc.Field, stepPc.Field) ||
-                !SymbolEqualityComparer.Default.Equals(pc.Field.ContainingAssembly, compilation.Assembly) ||
-                pc.Field.DeclaringSyntaxReferences is not [var fieldSite] ||
-                !owners[0].PinnedTrees.ContainsKey(fieldSite.SyntaxTree.FilePath.Replace('\\', '/')) ||
-                nopModel.GetOperation(returnStatement, token) is not IReturnOperation
-                { ReturnedValue.ConstantValue: { HasValue: true, Value: 4 } })
+            if (!NopSourceBinding.ProvesIncrement(compilation, nop, stepPc, owners[0].PinnedTrees, token))
                 return Refuse("FG03-NOP-BODY", "NOP must increment the pinned Step PC on the forwarded CPU and return four cycles.");
             string stepId = step.GetDocumentationCommentId() ?? string.Empty;
             string processId = process.GetDocumentationCommentId() ?? string.Empty;

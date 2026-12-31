@@ -7,6 +7,17 @@ namespace CircuitWeave.Verification.IndependentLadder;
 public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCertificate Certificate,
     ImmutableArray<int> Gaps, int EnabledEdges, ImmutableArray<ScheduleResourceCalendarEntry> Reservations)
 {
+    /// <summary>First NOP retirement slot after fetch and the reserved PC update.</summary>
+    public static int NopRetirementCycle(StepStaScheduleV1 entry)
+    {
+        var memory = entry.Problem.MemoryPorts.Single();
+        int interval = entry.Problem.Resources.Single(row => row.Id == memory.ResourceId).IssueIntervalCycles;
+        int? latency = entry.Problem.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles;
+        if (latency is not (1 or 2))
+            throw new VerificationRefusal("HWV1042", "NOP requires a one- or two-cycle PC result.");
+        return Math.Max(interval, checked(memory.ReadLatencyCycles + 1 + latency.Value));
+    }
+
     internal static CpuWindowSchedule Compose(CpuWindowPlan plan, ImmutableArray<int> gaps, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -14,7 +25,7 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
         var target = entry.Problem;
         var memory = target.MemoryPorts.Single();
         int interval = target.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
-        int nopRetire = Math.Max(interval, memory.ReadLatencyCycles + 2);
+        int nopRetire = NopRetirementCycle(entry);
         var operations = ImmutableArray.CreateBuilder<ScheduleOperationProfile>();
         var dependencies = ImmutableArray.CreateBuilder<ScheduleDependence>();
         var placements = ImmutableArray.CreateBuilder<ScheduleAssignment>();
@@ -89,10 +100,11 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                 operations.Add(increment with { Id = pc });
                 operations.Add(commit with { Id = retire });
                 dependencies.Add(new(fetch, pc, memory.ReadLatencyCycles + 1, 0, ScheduleDependenceKind.Control));
-                dependencies.Add(new(pc, retire, 1, 0, ScheduleDependenceKind.Control));
+                int latency = increment.ResultLatencyCycles!.Value;
+                dependencies.Add(new(pc, retire, latency, 0, ScheduleDependenceKind.Control));
                 placements.Add(new(fetch, start, memory.ResourceId, 0));
                 int lane = entry.Certificate.Assignments.Single(a => a.OperationId == "step.next-pc").ResourceInstance!.Value;
-                placements.Add(new(pc, start + nopRetire - 1, increment.RequiredResourceId, lane));
+                placements.Add(new(pc, start + nopRetire - latency, increment.RequiredResourceId, lane));
                 placements.Add(new(retire, start + nopRetire, null, null));
             }
             previousCommit = retire;

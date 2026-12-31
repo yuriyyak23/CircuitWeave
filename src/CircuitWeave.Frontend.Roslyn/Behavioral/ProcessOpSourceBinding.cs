@@ -35,9 +35,7 @@ internal sealed class ProcessOpCallEdgeEvidence
         if (!SymbolEqualityComparer.Default.Equals(target, expectedSta))
             throw new InvalidDataException("FG-02 ProcessOp call edge target mismatch.");
         var site = method.DeclaringSyntaxReferences.Single();
-        var syntax = (MethodDeclarationSyntax)site.GetSyntax(token);
-        var selection = (ISwitchExpressionOperation)(compilation.GetSemanticModel(site.SyntaxTree)
-            .GetOperation(syntax.ExpressionBody!.Expression, token) ?? throw new InvalidDataException("FG-02 missing dispatch."));
+        var selection = ProcessOpSourceBinding.RequireDispatch(compilation, method, token).Selection;
         var calls = selection.Arms.Where(a => a.Pattern is IConstantPatternOperation p &&
             p.Value.ConstantValue is { HasValue: true, Value: 0x32 or (byte)0x32 }).ToArray();
         if (calls.Length != 1 || calls[0].Value is not IInvocationOperation call ||
@@ -75,7 +73,7 @@ internal static class ProcessOpSourceBinding
         IMethodSymbol expectedNop, IReadOnlyDictionary<string, string> pins, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var selection = RequireProcessSwitch(compilation, method, token);
+        var selection = RequireDispatch(compilation, method, token).Selection;
         if (expectedNop.GetDocumentationCommentId() != "M:emu8080.Core.Ops.NOP(emu8080.Core.Memory,emu8080.Core.Cpu)" ||
             !SymbolEqualityComparer.Default.Equals(expectedNop.ContainingAssembly, compilation.Assembly) ||
             expectedNop.DeclaringSyntaxReferences is not [var nopSite] || !compilation.SyntaxTrees.Contains(nopSite.SyntaxTree) ||
@@ -86,12 +84,15 @@ internal static class ProcessOpSourceBinding
                 string.Equals(t.FilePath.Replace('\\', '/'), nopPath, StringComparison.Ordinal)) != 1 ||
             !pins.TryGetValue(nopPath, out var nopPin) || nopPin is not { Length: 64 } || !nopPin.All(Uri.IsHexDigit))
             throw new InvalidDataException("FG-02 NOP target source pin is missing, invalid or ambiguous.");
-        if (nopSite.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody: null, Body: { Statements.Count: 2 } body } ||
-            body.Statements[0] is not ExpressionStatementSyntax || body.Statements[1] is not ReturnStatementSyntax)
+        if (nopSite.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody: null, Body: { Statements.Count: >= 2 and <= 5 } body } ||
+            body.Statements.Take(body.Statements.Count - 2).Any(s => s is not LocalDeclarationStatementSyntax) ||
+            body.Statements[^2] is not ExpressionStatementSyntax || body.Statements[^1] is not ReturnStatementSyntax)
             throw new InvalidDataException("FG-02 NOP target body is not the pinned bounded method form.");
         var arms = selection.Arms.Where(a => a.Pattern is IConstantPatternOperation p &&
             p.Value.ConstantValue is { HasValue: true, Value: 0 or (byte)0 }).ToArray();
-        if (arms.Length != 1 || arms[0].Guard is not null || arms[0].Value is not IInvocationOperation call ||
+        if (arms.Length != 1 || selection.Arms.TakeWhile(a => a != arms[0]).Any(a =>
+                a.Guard is not null || a.Pattern is not IConstantPatternOperation) ||
+            arms[0].Guard is not null || arms[0].Value is not IInvocationOperation call ||
             !SymbolEqualityComparer.Default.Equals(call.TargetMethod, expectedNop) || call.Instance is not null ||
             expectedNop.Parameters.Length != 2 || call.Arguments is not [
                 { Parameter.Ordinal: 0, Value: IParameterReferenceOperation memory },
@@ -122,7 +123,7 @@ internal static class ProcessOpSourceBinding
         {
             if (method.DeclaringSyntaxReferences is not [var site] || !compilation.SyntaxTrees.Contains(site.SyntaxTree))
                 return false;
-            if (site.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody.Expression: var expression })
+            if (site.GetSyntax(token) is not MethodDeclarationSyntax syntax || SwitchValue(syntax) is not { } expression)
             { refusal = ProcessOpBindRefusal.UnsupportedBody; return false; }
             if (compilation.GetSemanticModel(site.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation selection)
             { refusal = ProcessOpBindRefusal.MissingSwitch; return false; }
@@ -176,7 +177,7 @@ internal static class ProcessOpSourceBinding
 
     internal static IMethodSymbol Bind(Compilation compilation, IMethodSymbol method, CancellationToken token)
     {
-        var selection = RequireProcessSwitch(compilation, method, token);
+        var selection = RequireDispatch(compilation, method, token).Selection;
         var memory = method.Parameters[0];
 
         foreach (var arm in selection.Arms)
@@ -205,7 +206,19 @@ internal static class ProcessOpSourceBinding
         throw new InvalidDataException("ProcessOp 0x32 must invoke the owned Ops.STA(memory, this).");
     }
 
-    private static ISwitchExpressionOperation RequireProcessSwitch(Compilation compilation, IMethodSymbol method, CancellationToken token)
+    private static ExpressionSyntax? SwitchValue(MethodDeclarationSyntax syntax) => syntax switch
+    {
+        { Body: null, ExpressionBody.Expression: var expression } => expression,
+        { ExpressionBody: null, Body.Statements: [ReturnStatementSyntax result] } => result.Expression,
+        { ExpressionBody: null, Body.Statements: [LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 },
+            ReturnStatementSyntax result] } => result.Expression,
+        _ => null
+    };
+
+    // Both projection and admission need the actual indexer span, even when
+    // the governing expression of the switch is just a reference to a byte.
+    internal static (ISwitchExpressionOperation Selection, IPropertyReferenceOperation Fetch)
+        RequireDispatch(Compilation compilation, IMethodSymbol method, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
@@ -219,23 +232,43 @@ internal static class ProcessOpSourceBinding
             !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly) ||
             method.Parameters is not [{ RefKind: RefKind.None } memory, { RefKind: RefKind.None } location] ||
             method.DeclaringSyntaxReferences is not [var site] ||
-            site.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody.Expression: var expression } ||
-            compilation.GetSemanticModel(site.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation
+            !compilation.SyntaxTrees.Contains(site.SyntaxTree) ||
+            site.GetSyntax(token) is not MethodDeclarationSyntax syntax || SwitchValue(syntax) is not { } expression)
+            throw new InvalidDataException("Expected the pinned Cpu.ProcessOp memory switch.");
+
+        var model = compilation.GetSemanticModel(site.SyntaxTree);
+        if (!SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
+            model.GetOperation(expression, token) is not ISwitchExpressionOperation selection ||
+            selection.Type?.SpecialType != SpecialType.System_Int32)
+            throw new InvalidDataException("ProcessOp must return the exact Int32 switch result.");
+
+        IOperation source = selection.Value;
+        if (syntax.Body?.Statements is [var declaration, _])
+        {
+            if (model.GetOperation(declaration, token) is not IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Byte } local,
+                    Initializer.Value: { } initializer }] }] } ||
+                source is not ILocalReferenceOperation reference ||
+                !SymbolEqualityComparer.Default.Equals(reference.Local, local))
+                throw new InvalidDataException("ProcessOp must switch on its single by-value opcode fetch.");
+            source = initializer;
+        }
+        if (source is not IPropertyReferenceOperation
             {
-                Value: IPropertyReferenceOperation
-                {
-                    Property: { IsIndexer: true, Type.SpecialType: SpecialType.System_Byte },
-                    Instance: IParameterReferenceOperation receiver,
-                    Arguments: [{ Value: IConversionOperation { Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false }, OperatorMethod: null, IsImplicit: true, Type.SpecialType: SpecialType.System_Int32,
-                        Operand: IParameterReferenceOperation address
-                    } }]
-                } fetch
-            } selection ||
+                Property: { IsIndexer: true, Type.SpecialType: SpecialType.System_Byte,
+                    ReturnsByRef: false, ReturnsByRefReadonly: false,
+                    GetMethod: { IsVirtual: false, IsOverride: false, IsAbstract: false } },
+                Instance: IParameterReferenceOperation receiver,
+                Arguments: [{ ArgumentKind: ArgumentKind.Explicit, Parameter: { Ordinal: 0, RefKind: RefKind.None },
+                    Value: IConversionOperation { Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
+                    OperatorMethod: null, IsImplicit: true, Type.SpecialType: SpecialType.System_Int32,
+                    Operand: IParameterReferenceOperation address } }]
+            } fetch ||
             !SymbolEqualityComparer.Default.Equals(fetch.Property.ContainingType, memory.Type) ||
             !SymbolEqualityComparer.Default.Equals(receiver.Parameter, memory) ||
             !SymbolEqualityComparer.Default.Equals(address.Parameter, location))
             throw new InvalidDataException("Expected the pinned Cpu.ProcessOp memory switch.");
 
-        return selection;
+        return (selection, fetch);
     }
 }

@@ -27,14 +27,21 @@ internal static class AdmittedStepHwirMaterializer
         var slots = plan.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         var addressUnit = slots["sta.form-address"];
         var pcUnit = slots["step.next-pc"];
+        var pcProfile = plan.Problem.Operations.Single(op => op.Id == pcUnit.OperationId);
+        int pcLatency = pcProfile.ResultLatencyCycles ?? 0;
         bool commonPool = addressUnit.ResourceId == pcUnit.ResourceId;
         bool share = commonPool && pcUnit.ResourceInstance == 0;
         if (commonPool && window is null || addressUnit.ResourceInstance != 0 ||
             pcUnit.ResourceInstance is not (0 or 1) || !commonPool && pcUnit.ResourceInstance != 0 ||
             plan.Problem.Operations.Any(op =>
                 (op.Id is "sta.form-address" or "step.next-pc") &&
-                (op.ResultLatencyCycles != 1 || op.ResourceOccupancyCycles != 1)))
+                (op.ResourceOccupancyCycles is < 1 or > 32 ||
+                    window is null && op.ResourceOccupancyCycles != 1)))
             throw new InvalidDataException("The selected CPU controller cannot honor the address or PC reservation.");
+        if (plan.Problem.Operations.Single(op => op.Id == addressUnit.OperationId).ResultLatencyCycles != 1 ||
+            pcLatency is not (1 or 2) || pcLatency > pcProfile.ResourceOccupancyCycles ||
+            window is null && pcLatency != 1)
+            throw new InvalidDataException("The selected CPU controller cannot honor the address or PC completion.");
 
         const string clock = "clk";
         string moduleId = window is null ? "cw_admitted_step" : "cw_cpu_window";
@@ -123,15 +130,16 @@ internal static class AdmittedStepHwirMaterializer
         string fault = Or("cw_q_fault", And(checkResponse, invalid));
         string valid = Not(fault);
         string done = At(plan.RetirementCycle + 1);
-        string pcSlot = At(pcUnit.StartCycle + 1);
+        // PC and opcode are already registered and stable from issue until
+        // retirement. Capture the combinational result on the certified edge.
+        string pcSlot = At(pcUnit.StartCycle + pcLatency);
         string delta = Constant(3, word);
         string duration = Constant(stage.Retirement.Cycles, octet);
         string? restart = null;
         string? ordinal = null;
         if (window is not null)
         {
-            int memoryInterval = plan.Problem.Resources.Single(row => row.Id == memory.ResourceId).IssueIntervalCycles;
-            int nopRetire = Math.Max(memoryInterval, memory.ReadLatencyCycles + 2);
+            int nopRetire = CpuWindowSchedule.NopRetirementCycle(plan);
             Drive("opcode", octet, Select(And(valid, fetch), "read_data", "cw_q_opcode", octet));
             string nop = Op("eq", bit, "cw_q_opcode", zeroByte);
             done = Select(nop, At(nopRetire + 1), done, bit);
@@ -212,7 +220,7 @@ internal static class AdmittedStepHwirMaterializer
             // A separate ADD16 is reserved for the two PC-relative operand reads.
             // Unsigned word addition wraps exactly as the source ushort conversion.
             if (operand.Id != "sta.operand-address" || operand.ResultLatencyCycles != 1 ||
-                operand.ResourceOccupancyCycles != 1 || !operand.ResourceModelKnown ||
+                operand.ResourceOccupancyCycles is < 1 or > 32 || !operand.ResourceModelKnown ||
                 operand.RequiredResourceId is null || operand.RequiredResourceId == memory.ResourceId ||
                 operand.RequiredResourceId == addressUnit.ResourceId || operand.RequiredResourceId == pcUnit.ResourceId ||
                 plan.Problem.Resources.SingleOrDefault(r => r.Id == operand.RequiredResourceId) is not { Capacity: 1 })
@@ -233,7 +241,7 @@ internal static class AdmittedStepHwirMaterializer
         Drive("address", word, Select(launch, "cw_q_pc", busAddress, word));
 
         // A shared instance may be unavailable across the store. Hold PC until its certified issue.
-        if (pcUnit.StartCycle + 1 != plan.RetirementCycle || pcUnit.StartCycle < Slot(3) + 1 ||
+        if (pcUnit.StartCycle + pcLatency != plan.RetirementCycle || pcUnit.StartCycle < Slot(3) + 1 ||
             (!share && pcUnit.StartCycle != Slot(3) + 1))
             throw new InvalidDataException("The selected PC reservation is outside the serial Step bus profile.");
         Drive("pc", word, Select(retire, "cw_q_next_pc", "cw_q_pc", word), stage.ProgramCounter);

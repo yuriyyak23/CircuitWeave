@@ -49,33 +49,92 @@ internal static class StepSourceBinding
         IMethodSymbol process, out IFieldReferenceOperation programCounter, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var template = (MethodDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(StepText)!;
+        var guards = template.Body!.Statements;
         if (method.GetDocumentationCommentId() != "M:emu8080.Core.Cpu.Step(emu8080.Core.Memory)" ||
             method.ReturnType.SpecialType != SpecialType.System_Int32 ||
             method.DeclaringSyntaxReferences is not [var site] ||
-            site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
-            !SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(StepText)))
+            site.GetSyntax(token) is not MethodDeclarationSyntax { Body: { } body } syntax ||
+            !SyntaxFactory.AreEquivalent(syntax.WithBody(template.Body), template) ||
+            body.Statements.Count is < 5 or > 7 ||
+            !SyntaxFactory.AreEquivalent(body.Statements[0], guards[0]) ||
+            !SyntaxFactory.AreEquivalent(body.Statements[1], guards[1]))
             throw new InvalidDataException("Expected the pinned Cpu.Step guards, dispatch and retirement.");
 
         var model = compilation.GetSemanticModel(syntax.SyntaxTree);
-        if (syntax.Body?.Statements is not [_, _, LocalDeclarationStatementSyntax declaration, _, ReturnStatementSyntax result] ||
-            model.GetOperation(declaration, token) is not IVariableDeclarationGroupOperation
-            {
-                Declarations: [{ Declarators: [var variable] }]
-            } ||
-            variable.Initializer?.Value is not IInvocationOperation call ||
-            !SymbolEqualityComparer.Default.Equals(call.TargetMethod, process) ||
-            call.Instance is not IInstanceReferenceOperation ||
-            call.Arguments is not [
-                { Value: IParameterReferenceOperation memory },
-                { Value: IFieldReferenceOperation { Field.Name: "ProgramCounter", Type.SpecialType: SpecialType.System_UInt16,
-                    Instance: IPropertyReferenceOperation { Property.Name: "Registers", Instance: IInstanceReferenceOperation } } pc }] ||
-            !SymbolEqualityComparer.Default.Equals(memory.Parameter, method.Parameters[0]) ||
-            model.GetOperation(result, token) is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
-            !SymbolEqualityComparer.Default.Equals(variable.Symbol, returned.Local))
-            throw new InvalidDataException("Step must return the unchanged result of ProcessOp(memory, Registers.ProgramCounter).");
+        var statements = body.Statements;
+        // Identical guard text can bind to overloaded operators in another
+        // capture. Only built-in Boolean short circuiting has the required order.
+        bool BuiltInGuard(StatementSyntax statement, bool shortCircuit)
+        {
+            if (statement is not IfStatementSyntax conditional ||
+                model.GetOperation(conditional, token) is not IConditionalOperation
+                    { Condition: { Type.SpecialType: SpecialType.System_Boolean } condition })
+                return false;
+            if (shortCircuit && condition is not IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.ConditionalAnd, IsLifted: false, OperatorMethod: null })
+                return false;
+            return !condition.DescendantsAndSelf().Any(op => op is
+                IBinaryOperation { OperatorMethod: not null } or IUnaryOperation { OperatorMethod: not null } or
+                IIncrementOrDecrementOperation { OperatorMethod: not null } or
+                IConversionOperation { Conversion.IsUserDefined: true } or IDynamicInvocationOperation);
+        }
+        if (!BuiltInGuard(statements[0], true) || !BuiltInGuard(statements[1], false))
+            throw new InvalidDataException("Step requires built-in interrupt and halt conditions.");
+        // A new local must never shadow a field used by the unchanged guard text.
+        var guardNames = new[] { guards[0], guards[1], guards[3] }
+            .SelectMany(g => g.DescendantTokens()).Where(t => t.IsKind(SyntaxKind.IdentifierToken))
+            .Select(t => t.ValueText).ToHashSet(StringComparer.Ordinal);
+        IVariableDeclaratorOperation ReadLocal(int position)
+        {
+            if (position >= statements.Count - 1 ||
+                statements[position] is not LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 } declaration ||
+                model.GetOperation(declaration, token) is not IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol.RefKind: RefKind.None, Initializer: not null } local] }] } ||
+                guardNames.Contains(local.Symbol.Name))
+                throw new InvalidDataException("Step requires a single by-value local without guard shadowing.");
+            return local;
+        }
 
-        CoreObjectIdentityAnalyzer.RequireStepEdge(method, call);
-        programCounter = pc;
+        int cursor = 2;
+        var cycles = ReadLocal(cursor++);
+        IVariableDeclaratorOperation? savedPc = null;
+        if (cycles.Symbol.Type.SpecialType == SpecialType.System_UInt16)
+        {
+            savedPc = cycles;
+            cycles = ReadLocal(cursor++);
+        }
+        if (cycles.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            cycles.Initializer!.Value is not IInvocationOperation call ||
+            !SymbolEqualityComparer.Default.Equals(call.TargetMethod, process) ||
+            process.ReturnType.SpecialType != SpecialType.System_Int32 || process.ReturnsByRef || process.ReturnsByRefReadonly)
+            throw new InvalidDataException("Step must capture the exact ProcessOp result.");
+        programCounter = CoreObjectIdentityAnalyzer.RequireStepEdge(method, call, savedPc);
+
+        // A single value copy may straddle the delayed interrupt update. The
+        // short-circuit expression itself must occur exactly once after dispatch.
+        bool delaySeen = false, copied = false;
+        while (cursor < statements.Count - 1)
+        {
+            if (!delaySeen && SyntaxFactory.AreEquivalent(statements[cursor], guards[3]) &&
+                BuiltInGuard(statements[cursor], true))
+            {
+                delaySeen = true;
+                cursor++;
+                continue;
+            }
+            var copy = ReadLocal(cursor++);
+            if (copied || copy.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+                copy.Initializer!.Value is not ILocalReferenceOperation source ||
+                !SymbolEqualityComparer.Default.Equals(source.Local, cycles.Symbol))
+                throw new InvalidDataException("Step may only copy the unchanged ProcessOp result.");
+            cycles = copy;
+            copied = true;
+        }
+        if (!delaySeen || statements[^1] is not ReturnStatementSyntax result ||
+            model.GetOperation(result, token) is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+            !SymbolEqualityComparer.Default.Equals(cycles.Symbol, returned.Local))
+            throw new InvalidDataException("Step must return the unchanged result after the interrupt delay update.");
         if (process.DeclaredAccessibility != Accessibility.Private || process.IsVirtual || process.IsOverride || process.IsAbstract ||
             !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
             process.DeclaringSyntaxReferences is not [var processSite] ||
@@ -94,20 +153,9 @@ internal static class StepSourceBinding
     private static StepSourceCandidateEvidence BindStaDispatch(Compilation compilation, IMethodSymbol process,
         IMethodSymbol sta, StepProcessCallEvidence edge, CancellationToken token)
     {
-        if (process.DeclaredAccessibility != Accessibility.Private ||
-            process.Parameters is not [var image, var location] ||
-            location.Type.SpecialType != SpecialType.System_UInt16 ||
-            process.DeclaringSyntaxReferences is not [var dispatch] ||
-            dispatch.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody.Expression: var expression } ||
-            compilation.GetSemanticModel(expression.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation
-            {
-                Value: IPropertyReferenceOperation { Property.IsIndexer: true, Instance: IParameterReferenceOperation receiver,
-                    Arguments: [{ Value: IConversionOperation { OperatorMethod: null, Conversion.Exists: true,
-                        Operand: IParameterReferenceOperation address } }] }
-            } selection ||
-            !SymbolEqualityComparer.Default.Equals(receiver.Parameter, image) ||
-            !SymbolEqualityComparer.Default.Equals(address.Parameter, location) ||
-            sta.GetDocumentationCommentId() != "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)")
+        var selection = ProcessOpSourceBinding.RequireDispatch(compilation, process, token).Selection;
+        var image = process.Parameters[0];
+        if (sta.GetDocumentationCommentId() != "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)")
             throw new InvalidDataException("Expected the pinned ProcessOp memory dispatch.");
 
         foreach (var arm in selection.Arms)

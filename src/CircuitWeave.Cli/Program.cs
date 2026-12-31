@@ -731,7 +731,8 @@ public static class Program
                   csharp-hls validate-retained-handoff --handoff <retained-handoff.json> [--output <new validation-report.json>]
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
-                  pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin>
+                  pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> [--include-calendar true]
+                  pipeline compare-cpu-window --stage-root <absolute-directory> --manifest-sha256 <pin> --pins <absolute-json> --pins-sha256 <pin> --baseline-manifest-sha256 <pin> --baseline-pins <absolute-json> --baseline-pins-sha256 <pin> --change <target|compilation> [--include-calendar true]
                   pipeline inspect-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin>
                   pipeline retain-cpu-window --stage-root <absolute-directory> --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>
                   pipeline preview-cpu-window --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>

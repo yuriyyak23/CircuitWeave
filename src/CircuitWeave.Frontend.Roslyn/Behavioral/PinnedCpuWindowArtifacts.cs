@@ -8,6 +8,32 @@ namespace CircuitWeave.Frontend.Roslyn;
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private (RoslynProjectCompilationNode Owner, Dictionary<string, StepMemorySourceFilePin> Files)
+        ResolveCpuWindowOwner(HardwareBindingSource step, HardwareBindingSource processOp,
+            HardwareBindingSource sta, HardwareBindingSource? nop, CancellationToken token)
+    {
+        static VerificationRefusal Refuse(string reason) => new("FG01-CPU-WINDOW-ARTIFACTS", reason);
+        var bindings = nop is null ? new[] { step, processOp, sta } : new[] { step, processOp, sta, nop };
+        if (bindings.Any(binding => binding is null || string.IsNullOrWhiteSpace(binding.Path) ||
+                binding.Assembly != step.Assembly ||
+                binding.Repository != step.Repository || binding.Commit != step.Commit))
+            throw Refuse("All instruction bindings must identify one repository revision and assembly.");
+
+        var owners = inputs.CompileSourceNodes(token).Where(node =>
+            node.Compilation.AssemblyName == step.Assembly &&
+            node.PinnedTrees.ContainsKey(step.Path.Replace('\\', '/')))
+            .Take(2).ToArray();
+        if (owners.Length != 1)
+            throw Refuse("The requested source bindings do not have one exact frozen compilation owner.");
+        var owner = owners[0];
+        var files = inputs.SourceFilePins().ToDictionary(file => file.Path.Replace('\\', '/'), StringComparer.Ordinal);
+        if (bindings.Any(binding => !files.TryGetValue(binding.Path.Replace('\\', '/'), out var file) ||
+                !owner.PinnedTrees.TryGetValue(binding.Path.Replace('\\', '/'), out var treeSha) ||
+                !string.Equals(file.Sha256, treeSha, StringComparison.OrdinalIgnoreCase)))
+            throw Refuse("A source binding is not pinned to exact captured file bytes in the owner compilation.");
+        return (owner, files);
+    }
+
     /// <summary>Derives a bounded artifact set by replaying caller-pinned expectations through one captured source compilation.</summary>
     public ImmutableArray<CpuWindowArtifact> DerivePinnedCpuWindowArtifacts(Guid attemptId,
         HardwareBindingSource step, HardwareBindingSource processOp, HardwareBindingSource sta,
@@ -29,25 +55,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     expectedTraceSha256, StringComparison.Ordinal))
                 throw Refuse("The ordered retirement expectations differ from their external digest.");
 
-            var bindings = nop is null ? new[] { step, processOp, sta } : new[] { step, processOp, sta, nop };
-            if (bindings.Any(binding => binding is null || string.IsNullOrWhiteSpace(binding.Path) ||
-                    binding.Assembly != step.Assembly ||
-                    binding.Repository != step.Repository || binding.Commit != step.Commit))
-                throw Refuse("All instruction bindings must identify one repository revision and assembly.");
-
-            var owners = inputs.CompileSourceNodes(token).Where(node =>
-                node.Compilation.AssemblyName == step.Assembly &&
-                bindings.All(binding => node.PinnedTrees.ContainsKey(binding.Path.Replace('\\', '/'))))
-                .Take(2).ToArray();
-            if (owners.Length != 1)
-                throw Refuse("The requested source bindings do not have one exact frozen compilation owner.");
-            var owner = owners[0];
-            var files = inputs.SourceFilePins().ToDictionary(file => file.Path.Replace('\\', '/'), StringComparer.Ordinal);
-            if (bindings.Any(binding => !files.TryGetValue(binding.Path.Replace('\\', '/'), out var file) ||
-                    !owner.PinnedTrees.TryGetValue(binding.Path.Replace('\\', '/'), out var treeSha) ||
-                    !string.Equals(file.Sha256, treeSha, StringComparison.OrdinalIgnoreCase)))
-                throw Refuse("A source binding is not pinned to exact captured file bytes in the owner compilation.");
-
+            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token);
             var stepFile = files[step.Path.Replace('\\', '/')];
             var processFile = files[processOp.Path.Replace('\\', '/')];
             var resolver = new RoslynHardwareSymbolResolver();

@@ -10,7 +10,8 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class StaSourceBinding
 {
     internal static (IMethodSymbol Immediate, IOperation Store, IOperation Update,
-        IOperation Return, string Digest, CoreIdentityAdmission Identity, IFieldSymbol Backing) Bind(Compilation compilation, IMethodSymbol method,
+        IOperation Return, string Digest, CoreIdentityAdmission Identity, IFieldSymbol Backing,
+        IOperation AccumulatorOrigin, IParameterSymbol StoreMemory) Bind(Compilation compilation, IMethodSymbol method,
         IReadOnlyDictionary<string, string> pins, CancellationToken token)
     {
         static InvalidDataException Invalid(string message) => new(message);
@@ -20,34 +21,76 @@ internal static class StaSourceBinding
         token.ThrowIfCancellationRequested();
         const string staId = "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)";
         const string immediateId = "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)";
-        const string staText = "public static int STA(Memory memory, Cpu cpu) { var res = cpu.Registers.ReadImmediate(memory); memory[res] = cpu.Registers.A; cpu.Registers.ProgramCounter += 3; return 13; }";
+        const string staHeader = "public static int STA(Memory memory, Cpu cpu) { }";
         const string setterText = "public byte this[int index] { get => _bytes[index]; set => _bytes[index] = value; }";
         if (method.GetDocumentationCommentId() != staId || !method.IsStatic ||
             method.IsGenericMethod || method.IsVararg || method.IsExtern || method.ReturnsByRef ||
             method.Parameters.Length != 2 || method.Parameters.Any(p => p.RefKind != RefKind.None) ||
             method.DeclaringSyntaxReferences is not [var site] ||
-            site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
-            !SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(staText)) ||
-            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token) is not IMethodBodyOperation body)
+            site.GetSyntax(token) is not MethodDeclarationSyntax { Body: not null } syntax ||
+            !SyntaxFactory.AreEquivalent(syntax.WithBody(SyntaxFactory.Block()), SyntaxFactory.ParseMemberDeclaration(staHeader)) ||
+            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token) is not
+                IMethodBodyOperation { BlockBody: { } block })
             throw Invalid("Expected the pinned exact static STA method.");
         string path = Normalize(syntax.SyntaxTree.FilePath);
         if (!pins.TryGetValue(path, out string? pin) || !IsSha256(pin))
             throw Invalid("STA source pin is absent.");
-        IInvocationOperation[] calls = body.DescendantsAndSelf().OfType<IInvocationOperation>().ToArray();
-        IInvocationOperation immediateCall = calls.SingleOrDefault(call =>
-            call.TargetMethod.GetDocumentationCommentId() == immediateId) ??
-            throw Invalid("STA must call exact Registers.ReadImmediate(Memory).");
+        var statements = block.Operations;
+        var same = SymbolEqualityComparer.Default;
+        // Only declarations dominating the entire straight-line transition.
+        // No local-to-local chains, conversions, ref bindings or alternate owners.
+        ILocalSymbol? memoryAlias = null, registersAlias = null;
+        IParameterReferenceOperation? memorySource = null;
+        IPropertyReferenceOperation? registersSource = null;
+        int first = 0;
+        while (first < Math.Min(2, statements.Length) && statements[first] is IVariableDeclarationGroupOperation
+            { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } receiver, Initializer.Value: { } initializer }] }] } &&
+            receiver.Type.TypeKind == TypeKind.Class && same.Equals(receiver.Type, initializer.Type))
+        {
+            if (memoryAlias is null && initializer is IParameterReferenceOperation parameter &&
+                same.Equals(parameter.Parameter, method.Parameters[0]))
+                (memoryAlias, memorySource) = (receiver, parameter);
+            else if (registersAlias is null && initializer is IPropertyReferenceOperation
+                { Property.Name: "Registers", Instance: IParameterReferenceOperation owner } property &&
+                same.Equals(owner.Parameter, method.Parameters[1]))
+                (registersAlias, registersSource) = (receiver, property);
+            else throw Invalid("STA receiver must alias the original memory or CPU registers.");
+            first++;
+        }
+        IOperation? ResolveMemory(IOperation? value) =>
+            value is ILocalReferenceOperation local && same.Equals(local.Local, memoryAlias) ? memorySource : value;
+        if (statements.Length - first is < 4 or > 6 ||
+            statements[first] is not IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_UInt16 } address,
+                    Initializer.Value: IInvocationOperation immediateCall }] }] } ||
+            immediateCall.TargetMethod.GetDocumentationCommentId() != immediateId ||
+            immediateCall.Type?.SpecialType != SpecialType.System_UInt16 ||
+            statements[^3] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation
+                { IsRef: false, Target: IPropertyReferenceOperation { Property.IsIndexer: true } index } store } ||
+            statements[^2] is not IExpressionStatementOperation { Operation: ICompoundAssignmentOperation update } ||
+            statements[^1] is not IReturnOperation { ReturnedValue.ConstantValue: { HasValue: true, Value: 13 } } result)
+            throw Invalid("STA requires one immediate read, an ordered byte store, a PC update and return 13.");
         IMethodSymbol immediate = immediateCall.TargetMethod;
+        var receiverSource = immediateCall.Instance;
+        if (registersAlias is not null)
+        {
+            if (receiverSource is not ILocalReferenceOperation local || !same.Equals(local.Local, registersAlias))
+                throw Invalid("STA must read the immediate through its bound register alias.");
+            receiverSource = registersSource;
+        }
         if (immediateCall.IsVirtual)
             throw Invalid($"CWID031 at {immediateCall.Syntax.Span}: virtual STA receiver dispatch is unresolved.");
         if (!SymbolEqualityComparer.Default.Equals(immediate.ContainingAssembly, compilation.Assembly) ||
             immediate.IsStatic || immediate.DeclaringSyntaxReferences.Length != 1 ||
-            immediateCall.Arguments is not [{ Value: IParameterReferenceOperation memoryArg }] ||
-            memoryArg.Parameter.Ordinal != 0 ||
-            immediateCall.Instance is not IPropertyReferenceOperation { Property.Name: "Registers",
+            immediate.Parameters is not [{ RefKind: RefKind.None } formal] ||
+            immediateCall.Arguments is not [{ ArgumentKind: ArgumentKind.Explicit } argument] ||
+            !same.Equals(argument.Parameter, formal) ||
+            ResolveMemory(argument.Value) is not IParameterReferenceOperation memoryArg ||
+            !same.Equals(memoryArg.Parameter, method.Parameters[0]) ||
+            receiverSource is not IPropertyReferenceOperation { Property.Name: "Registers",
                 Instance: IParameterReferenceOperation { Parameter.Ordinal: 1 } cpu })
             throw Invalid("STA immediate call does not bind the exact CPU receiver and memory argument.");
-        IPropertySymbol registers = ((IPropertyReferenceOperation)immediateCall.Instance).Property;
+        IPropertySymbol registers = ((IPropertyReferenceOperation)receiverSource).Property;
         if (registers.SetMethod is not null || registers.GetMethod is null ||
             !SymbolEqualityComparer.Default.Equals(registers.ContainingType, cpu.Parameter.Type) ||
             !SymbolEqualityComparer.Default.Equals(registers.ContainingAssembly, compilation.Assembly) ||
@@ -56,12 +99,40 @@ internal static class StaSourceBinding
             !pins.TryGetValue(Normalize(getterSite.SyntaxTree.FilePath), out string? registersPin) ||
             !IsSha256(registersPin))
             throw Invalid("Cpu.Registers source or getter is not pinned.");
-        IPropertyReferenceOperation[] indexes = body.DescendantsAndSelf().OfType<IPropertyReferenceOperation>()
-            .Where(item => item.Property.IsIndexer).ToArray();
-        IPropertyReferenceOperation index = indexes.SingleOrDefault(item =>
-            item.Instance is IParameterReferenceOperation { Parameter.Ordinal: 0 } &&
-            item.Parent is ISimpleAssignmentOperation { Target: var target } && ReferenceEquals(target, item)) ??
-            throw Invalid("STA must write through the exact Memory indexer.");
+        // The UInt16 -> Int32 index widening may occur at the copy or at
+        // the indexer. No other conversion or intervening effect is allowed.
+        static ILocalSymbol? IndexSource(IOperation value) => value switch
+        {
+            ILocalReferenceOperation local => local.Local,
+            IConversionOperation { IsImplicit: true, OperatorMethod: null, Conversion.IsNumeric: true,
+                Type.SpecialType: SpecialType.System_Int32,
+                Operand: ILocalReferenceOperation { Type.SpecialType: SpecialType.System_UInt16 } source } => source.Local,
+            _ => null
+        };
+        ILocalSymbol? copiedAddress = null, copiedByte = null;
+        IOperation byteSource = store.Value;
+        for (int i = first + 1; i < statements.Length - 3; i++)
+        {
+            if (statements[i] is not IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } local, Initializer.Value: { } value }] }] } ||
+                !same.Equals(local.Type, value.Type))
+                throw Invalid("STA accepts only single by-value local copies.");
+            if (copiedAddress is null && same.Equals(IndexSource(value), address))
+                copiedAddress = local;
+            else if (copiedByte is null && value is IFieldReferenceOperation)
+            {
+                copiedByte = local;
+                byteSource = value;
+            }
+            else throw Invalid("STA local is not a copy of the immediate address or accumulator.");
+        }
+        if (ResolveMemory(index.Instance) is not IParameterReferenceOperation storeMemory ||
+            !same.Equals(storeMemory.Parameter, method.Parameters[0]) ||
+            (memoryAlias is not null && argument.Value is not ILocalReferenceOperation && index.Instance is not ILocalReferenceOperation) ||
+            index.Arguments is not [{ Value: { Type.SpecialType: SpecialType.System_Int32 } operand }] ||
+            !same.Equals(IndexSource(operand), copiedAddress ?? address) ||
+            copiedByte is not null && (store.Value is not ILocalReferenceOperation data || !same.Equals(data.Local, copiedByte)))
+            throw Invalid("STA must store the captured byte at the exact zero-extended immediate address.");
         IPropertySymbol indexer = index.Property;
         if (!SymbolEqualityComparer.Default.Equals(indexer.ContainingType, method.Parameters[0].Type) ||
             !SymbolEqualityComparer.Default.Equals(indexer.ContainingAssembly, compilation.Assembly) ||
@@ -85,37 +156,29 @@ internal static class StaSourceBinding
                 Value: IParameterReferenceOperation { Parameter.Ordinal: 1 }
             } || !SymbolEqualityComparer.Default.Equals(backing.ContainingType, indexer.ContainingType))
             throw Invalid("STA must store into the same Memory._bytes backing read by ReadAddress.");
-        ISimpleAssignmentOperation store = (ISimpleAssignmentOperation)index.Parent!;
-        IFieldReferenceOperation accumulator = body.DescendantsAndSelf().OfType<IFieldReferenceOperation>()
-            .SingleOrDefault(field => field.Field.Name == "A" &&
-                field.Instance is IPropertyReferenceOperation { Property.Name: "Registers" }) ??
-            throw Invalid("STA accumulator receiver is not Cpu.Registers.");
-        if (accumulator.Field.Type.SpecialType != SpecialType.System_Byte || accumulator.Field.IsStatic || accumulator.Field.IsVolatile ||
+        if (byteSource is not IFieldReferenceOperation { Field.Name: "A" } accumulator ||
+            accumulator.Field.Type.SpecialType != SpecialType.System_Byte || accumulator.Field.IsStatic || accumulator.Field.IsVolatile ||
             !SymbolEqualityComparer.Default.Equals(accumulator.Field.ContainingType, immediate.ContainingType) ||
             !pins.TryGetValue(Normalize(accumulator.Field.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath), out string? cpuPin) ||
             !IsSha256(cpuPin))
             throw Invalid("STA accumulator field is not pinned.");
-        ICompoundAssignmentOperation update = body.DescendantsAndSelf().OfType<ICompoundAssignmentOperation>()
-            .SingleOrDefault(operation => operation.OperatorKind == BinaryOperatorKind.Add &&
-                operation.Target is IFieldReferenceOperation { Field.Name: "ProgramCounter",
-                    Instance: IPropertyReferenceOperation { Property.Name: "Registers" } } &&
-                operation.Value.ConstantValue is { HasValue: true, Value: 3 }) ??
-            throw Invalid("STA must add three to Cpu.Registers.ProgramCounter.");
-        if (update.Target is not IFieldReferenceOperation pc ||
+        if (update.OperatorKind != BinaryOperatorKind.Add ||
+            update.Value.ConstantValue is not { HasValue: true, Value: 3 } ||
+            update.Target is not IFieldReferenceOperation { Field.Name: "ProgramCounter", Field.IsVolatile: false } pc ||
             !SymbolEqualityComparer.Default.Equals(pc.Field.ContainingType, immediate.ContainingType) ||
             update.Target.Type?.SpecialType != SpecialType.System_UInt16 ||
             update.InConversion.IsUserDefined || update.OutConversion.IsUserDefined ||
             update.IsChecked || update.IsLifted || update.OperatorMethod is not null)
             throw Invalid("STA PC update must use the exact unchecked UInt16 addition.");
-        IReturnOperation result = body.DescendantsAndSelf().OfType<IReturnOperation>()
-            .SingleOrDefault(item => item.ReturnedValue?.ConstantValue is { HasValue: true, Value: 13 }) ??
-            throw Invalid("STA must return the exact 13 T-state constant.");
         CoreIdentityAdmission identity = CoreObjectIdentityAnalyzer.RequireStaIdentity(compilation, method, registers, accumulator, pc,
-            memoryArg, index.Instance, token);
+            memoryArg, storeMemory, token, registersAlias);
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join("|", new[] { pin, registersPin, memoryPin, cpuPin }.Select(value => value.ToLowerInvariant())))));
 
-        return (immediate, store, update, result, digest, identity, backing);
+        // Keep the canonical direct-store origin for existing pinned BIR. Only
+        // a separate A initializer introduces a distinct source location.
+        return (immediate, store, update, result, digest, identity, backing, copiedByte is null ? store : accumulator,
+            storeMemory.Parameter);
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');
