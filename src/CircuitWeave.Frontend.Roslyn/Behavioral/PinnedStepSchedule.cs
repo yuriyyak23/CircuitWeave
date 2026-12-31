@@ -165,7 +165,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ScheduleMemoryPortConstraint memoryTiming, int issueIntervalCycles, int maximumWaitCycles,
         string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
         ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
-        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default)
+        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default, bool overlapNextPc = false)
     {
         ArgumentNullException.ThrowIfNull(stage);
         token.ThrowIfCancellationRequested();
@@ -195,7 +195,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             stage.Artifacts.InputImageBytes.AsSpan(), stage.Boundary, stage.Mapping, stage.Retirement,
             stage.StepExactSymbol, stage.StepSymbolDigest,
             stage.StepSourceDigest, memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain,
-            periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, token);
+            periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, token, overlapNextPc);
     }
 
     private static ScheduledStepCandidate CreateScheduledStep(Guid attemptId, ushort programCounter, byte accumulator,
@@ -204,7 +204,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         string exactSymbol, string symbolDigest, string sourceDigest, ScheduleMemoryPortConstraint memoryTiming,
         int issueIntervalCycles, int maximumWaitCycles, string clockDomain, long periodPicoseconds,
         long memoryDelayPicoseconds, ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
-        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token)
+        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token, bool overlapNextPc = false)
     {
         if (memoryTiming is null || address is null || nextPc is null || units.IsDefaultOrEmpty ||
             units.Any(row => row is null))
@@ -256,8 +256,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
         RequireCapacity(address, units, address.Id);
         RequireCapacity(nextPc, units, nextPc.Id);
-        var schedule = StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
-            clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
+        var schedule = overlapNextPc
+            ? StepStaScheduleV1.CreateOverlapped(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
+                clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units)
+            : StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
+                clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
         ScheduleCertificateCheck calendarCheck = schedule.CheckTargetCalendar(intent, memoryTiming,
             issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds, memoryDelayPicoseconds,
             address, nextPc, units);

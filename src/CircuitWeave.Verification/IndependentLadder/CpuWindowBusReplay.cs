@@ -199,6 +199,8 @@ public static class CpuWindowBusReplay
             bool checkedUnsolicitedResponse = false;
             int retirement = sta ? plan.Schedules[i]!.RetirementCycle :
                 CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+            bool overlap = sta && plan.Schedules[i]!.IsNextPcOverlapped();
+            bool storeAccepted = false;
             for (int c = 0; c <= retirement; c++, edge++)
             {
                 token.ThrowIfCancellationRequested();
@@ -264,6 +266,10 @@ public static class CpuWindowBusReplay
                     CheckResponseRefusal(i, c, 1, 0, checkDisabledEdge: false);
                     checkedUnsolicitedResponse = true;
                 }
+                if (overlap && c == retirement - 1 && (!isWrite || storeAccepted))
+                    throw Refuse($"Frame {i} lacks the overlapped store at edge {c}.");
+                if (overlap && c == retirement && (!storeAccepted || state["next_pc"] != expected.NextPc))
+                    throw Refuse($"Frame {i} retired without an accepted store and captured PC.");
                 if (!isWrite && (response || c == retirement)) RequireHold(i, c);
                 ulong previousNextPc = state["next_pc"];
                 ulong previousAddress = state["address"];
@@ -336,6 +342,14 @@ public static class CpuWindowBusReplay
                     else
                         pcCaptured = true;
                 }
+                if (overlap && c == retirement - 1)
+                {
+                    if (!pcCaptured || state["pc"] != pc || state["ordinal"] != (ulong)i || state["retired"] != 0)
+                        throw Refuse($"Frame {i} committed architectural state before the overlapped store completed.");
+                    storeAccepted = true;
+                }
+                else if (isWrite)
+                    storeAccepted = true;
                 if (!pcCaptured && state["next_pc"] != previousNextPc)
                     throw Refuse($"The PC result changed without a reservation at edge {edge}.");
             }

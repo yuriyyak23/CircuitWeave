@@ -380,7 +380,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     {
         internal RamAllocationPlanner.PreparedSharing Sharing { get; } = new();
         internal RamAllocationPlanner.PreparedDemand Demand { get; } = new();
-        internal RamMemorySchedule.Prepared PortSchedule { get; } = new(Layouts, Bound);
+        internal RamMemorySchedule.Prepared PortSchedule { get; } = new(Layouts, Bound,
+            (phase, earlier, later) => TransactionBlockOrder.AreWriteGuardsDisjoint(Bound.Phases, Orders, phase, earlier, later));
         internal ImmutableDictionary<string, RamLoopBound> Headers { get; } =
             Bound.AllLoops().ToImmutableDictionary(loop => loop.Header, StringComparer.Ordinal);
         internal Lazy<RamMemorySsaView> MemorySsa { get; } = new(() => new(Bound.BirSha256,
@@ -421,6 +422,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         public RamLoopBound LoopBound => Program.Bound;
         public string BirSha256 => LoopBound.BirSha256;
         public int MaximumEnabledEdges => LoopBound.MaximumEnabledEdges;
+        public bool AreWriteGuardsDisjoint(int phase, int earlierOrder, int laterOrder) =>
+            TransactionBlockOrder.AreWriteGuardsDisjoint(Program.Bound.Phases, Program.Orders, phase, earlierOrder, laterOrder);
 
         public bool TryReadLastValue(string block, string value, out ulong bits)
         {

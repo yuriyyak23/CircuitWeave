@@ -89,7 +89,7 @@ internal static class CpuWindowCheckpointReader
             CpuWindowTopology.RequireDistinct(ValidateDesign(dedicated.Hwir, token), ValidateDesign(shared.Hwir, token),
                 token, dedicated.Plan.OperandAddress is not null, delayedAddressIssue,
                 dedicated.Plan.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
-                dedicated.Plan.UsesEarlyOperandAddress());
+                dedicated.Plan.UsesEarlyOperandAddress(), entry.IsNextPcOverlapped());
 
             byte[] memory = image.ToArray();
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);

@@ -241,8 +241,12 @@ internal static partial class CpuWindowInspectCommand
         => PinnedFileOptions(args, true, captureNames);
 
     private static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint, params string[] captureNames)
+        => PinnedFileOptions(args, checkpoint, captureNames, Array.Empty<string>());
+
+    private static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint,
+        string[] captureNames, params string[] requiredOptions)
     {
-        string[] required = [.. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
+        string[] required = [.. requiredOptions, .. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
         if (checkpoint) required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256", .. required];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)

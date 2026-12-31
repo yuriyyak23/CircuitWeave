@@ -342,6 +342,9 @@ public static class RamStructuralComparison
             plan.BirSha256 != bir || !plan.MatchesLoop(loop) || !plan.TryReservations(out _) ||
             certificate.SharedUnits.IsDefault)
             throw new InvalidDataException("Invalid RAM comparison inputs.");
+        if (plan.MemorySchedule is { } schedule && schedule.Accesses.Where(row => row.OutputVersion.HasValue)
+                .GroupBy(row => (row.Phase, row.Bank, row.Lane)).Any(group => group.Count() > 1))
+            throw new InvalidDataException("FG11-WRITE-LANE-PROOF: Shared RAM write lanes require reopening the pinned BIR.");
         CanonicalHwirSerializer codec = new CanonicalHwirSerializer();
         HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes.ToArray()), token);
         if (!validation.Accepted || validation.Validated is not { TransactionFsm: { } transaction } design ||

@@ -108,7 +108,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             readCycles.Length < 2 || phaseCalendars.Length != readCycles.Length) return false;
         Dictionary<int, string> regions = new Dictionary<int, string>();
         Dictionary<(int Phase, int Bank), int> nextRead = new Dictionary<(int Phase, int Bank), int>();
-        Dictionary<(int Phase, int Bank), int> writes = new Dictionary<(int Phase, int Bank), int>();
+        Dictionary<(int Phase, int Bank), (int Lane, int Cycle, HashSet<string> Guards)> writes = new();
         int phase = 0, order = -1;
         foreach (RamScheduledMemoryAccess? access in Accesses)
         {
@@ -126,7 +126,31 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             ResourceDescriptor descriptor = new ResourceDescriptor(resourceId,
                 read ? ResourceKind.MemoryReadPort : ResourceKind.MemoryWritePort,
                 ResourceTimeDomain.EnabledCycles, $"bank:{access.Bank}:{access.Region}", capacity);
-            if (!ports.TryReserve(binding, descriptor, access.Cycle, out _)) return false;
+            bool sharedWrite = false;
+            if (!read)
+            {
+                var key = (access.Phase, access.Bank);
+                if (writes.TryGetValue(key, out var previousWrite))
+                {
+                    if (access.Lane == previousWrite.Lane)
+                    {
+                        if (access.Cycle != previousWrite.Cycle || string.IsNullOrWhiteSpace(access.Guard) ||
+                            previousWrite.Guards.Count == 0 || !previousWrite.Guards.Add(access.Guard)) return false;
+                        sharedWrite = true;
+                    }
+                    else if (access.Lane != previousWrite.Lane + 1) return false;
+                }
+                else if (access.Lane != 0) return false;
+                if (!sharedWrite)
+                {
+                    HashSet<string> guards = new(StringComparer.Ordinal);
+                    if (!string.IsNullOrWhiteSpace(access.Guard)) guards.Add(access.Guard);
+                    writes[key] = (access.Lane, access.Cycle, guards);
+                }
+            }
+            // A repeated lane is a single physical reservation. Its exclusion
+            // proof is recomputed from BIR during projection and cold replay.
+            if (!sharedWrite && !ports.TryReserve(binding, descriptor, access.Cycle, out _)) return false;
             phase = access.Phase;
             order = access.Order;
             if (!regions.TryAdd(access.Bank, access.Region) && regions[access.Bank] != access.Region) return false;
@@ -136,12 +160,6 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 if (access.Lane != 0 || access.Cycle < nextRead.GetValueOrDefault(key)) return false;
                 nextRead[key] = binding.ReadyCycle(access.Cycle);
                 readCycles[phase] = Math.Max(readCycles[phase], nextRead[key]);
-            }
-            else
-            {
-                (int phase, int Bank) key = (phase, access.Bank);
-                if (access.Lane != writes.GetValueOrDefault(key)) return false;
-                writes[key] = access.Lane + 1;
             }
         }
         if (regions.Values.Distinct(StringComparer.Ordinal).Count() != regions.Count) return false;
@@ -168,13 +186,21 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
 
     public static RamMemorySchedule Create(RamMemoryPortPolicy policy, ImmutableArray<RamBankLayout> banks,
         RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units = default) =>
-        new Prepared(banks, loop).Bind(policy, units, token);
+        Create(policy, banks, loop, token, units, null);
+
+    public static RamMemorySchedule Create(RamMemoryPortPolicy policy, ImmutableArray<RamBankLayout> banks,
+        RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units,
+        Func<int, int, int, bool>? writesDisjoint) =>
+        new Prepared(banks, loop, writesDisjoint).Bind(policy, units, token);
 
     /// <summary>One immutable BIR scope. Only hazard edges survive across physical selections.
     /// The lane, read readiness, atomic write demand and commit cycles are always rebound.</summary>
-    public sealed class Prepared(ImmutableArray<RamBankLayout> banks, RamLoopBound loop)
+    public sealed class Prepared(ImmutableArray<RamBankLayout> banks, RamLoopBound loop,
+        Func<int, int, int, bool>? writesDisjoint)
     {
         private ImmutableArray<RamMemoryDependency> dependencies;
+
+        public Prepared(ImmutableArray<RamBankLayout> banks, RamLoopBound loop) : this(banks, loop, null) { }
 
         public RamMemorySchedule Bind(RamMemoryPortPolicy policy, ImmutableArray<RamSharedUnit> units,
             CancellationToken token) => Bind(policy, units, token, null);
@@ -183,7 +209,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             CancellationToken token, Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits)
         {
             token.ThrowIfCancellationRequested();
-            ImmutableArray<RamScheduledMemoryAccess> accesses = AllocateAccesses(policy, banks, loop, token, units, reserveUnits);
+            ImmutableArray<RamScheduledMemoryAccess> accesses = AllocateAccesses(policy, banks, loop, token, units,
+                reserveUnits, writesDisjoint);
             // DeriveDependencies depends only on stable bank, phase, source order,
             // read/write kind and CFG. AllocateAccesses preserves that order.
             ImmutableArray<RamMemoryDependency> edges = ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, default, default);
@@ -200,7 +227,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     private static ImmutableArray<RamScheduledMemoryAccess> AllocateAccesses(RamMemoryPortPolicy policy,
         ImmutableArray<RamBankLayout> banks, RamLoopBound loop, CancellationToken token,
         ImmutableArray<RamSharedUnit> units,
-        Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits)
+        Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits,
+        Func<int, int, int, bool>? writesDisjoint)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
             banks.Where((b, i) => b is null || b.Ordinal != i || string.IsNullOrWhiteSpace(b.BackingRegion)).Any() ||
@@ -248,14 +276,30 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     access.RequiredReadOrders.Any(order => !readOrders.Contains((access.Phase, order))))
                     throw new InvalidDataException("Memory dependency is not a preceding read in the same phase.");
             }
-        // All writes to one bank in a phase commit together. Their lane demand
-        // is known before placing a single read or reserving any functional unit.
+        // All writes to one bank in a phase commit together. Only an overflow
+        // needs proof-based packing. Groups remain contiguous in source order
+        // so physical lane priority preserves last-enabled-wins semantics.
+        Dictionary<(int Phase, int Bank, int Order), int> packedLanes = new();
         foreach (((int phase, int bank), int count) in demand.OrderBy(x => x.Key.Phase).ThenBy(x => x.Key.Bank))
             if (count > policy.WritePorts)
-                throw new RamCapacityUnavailableException($"Bank {bank}, phase {phase} needs more atomic write lanes.")
+            {
+                List<RamBankAccess> group = [];
+                int lane = 0;
+                foreach (RamBankAccess write in banks[bank].Accesses.Where(a => a.Phase == phase && a.IsWrite).OrderBy(a => a.Order))
                 {
-                    AtomicWriteDemand = new(bank, phase, count, policy.WritePorts)
+                    token.ThrowIfCancellationRequested();
+                    bool fits = group.Count == 0 || !string.IsNullOrWhiteSpace(write.GuardValueId) && group.All(prior =>
+                        !string.IsNullOrWhiteSpace(prior.GuardValueId) && prior.GuardValueId != write.GuardValueId &&
+                        writesDisjoint is not null && writesDisjoint(phase, prior.Order, write.Order));
+                    if (!fits) { lane++; group.Clear(); }
+                    packedLanes.Add((phase, bank, write.Order), lane);
+                    group.Add(write);
+                }
+                if (lane >= policy.WritePorts) throw new RamCapacityUnavailableException($"Bank {bank}, phase {phase} needs more atomic write lanes.")
+                {
+                    AtomicWriteDemand = new(bank, phase, lane + 1, policy.WritePorts)
                 };
+            }
         ImmutableArray<RamScheduledMemoryAccess>.Builder rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>(accessCount);
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
@@ -308,16 +352,28 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             }
             int commit = RamAllocationPlan.CommitWhenReady(phase, allReadsReady, units);
             reserveUnits?.Invoke(phase, allReadsReady, calendar);
+            Dictionary<(int Bank, int Lane), int> reservedWrites = new();
             for (int i = first; i < rows.Count; i++)
             {
                 RamScheduledMemoryAccess write = rows[i];
                 if (!write.OutputVersion.HasValue) continue;
+                if (packedLanes.TryGetValue((phase, write.Bank, write.Order), out int packedLane) &&
+                    reservedWrites.TryGetValue((write.Bank, packedLane), out int existingLane))
+                {
+                    rows[i] = write with { Cycle = commit, Lane = existingLane };
+                    continue;
+                }
                 string resourceId = "write/" + write.Region;
                 FunctionalUnitReservation port = new FunctionalUnitReservation(resourceId, policy.WritePorts, 0, 0, 1, 1, null);
                 ResourceDescriptor descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryWritePort,
                     ResourceTimeDomain.EnabledCycles, $"bank:{write.Bank}:{write.Region}", policy.WritePorts);
                 if (!calendar.TryPlace(port, descriptor, commit, commit, token, out _, out int lane))
                     throw new InvalidDataException("Atomic write calendar differs from the admitted bank demand.");
+                if (packedLanes.TryGetValue((phase, write.Bank, write.Order), out packedLane))
+                {
+                    if (lane != packedLane) throw new InvalidDataException("Packed RAM write lane priority differs from the calendar.");
+                    reservedWrites.Add((write.Bank, packedLane), lane);
+                }
                 rows[i] = write with { Cycle = commit, Lane = lane };
             }
         }

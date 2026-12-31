@@ -32,6 +32,13 @@ public static class CpuWindowTopology
     public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
         CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
         (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues, bool earlyOperandAddress)
+        => RequireDistinct(dedicated, shared, token, sharedOperandAddress, delayedAddressIssueCycle,
+            delayedOperandIssues, earlyOperandAddress, false);
+
+    /// <summary>Check a dedicated PC result captured before architectural retirement.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
+        (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues, bool earlyOperandAddress, bool overlappedPc)
     {
         ArgumentNullException.ThrowIfNull(dedicated);
         ArgumentNullException.ThrowIfNull(shared);
@@ -109,6 +116,43 @@ public static class CpuWindowTopology
         int pcMux = Unique(ga.Muxes.Where(id => IsMux(id) && expressions[id].C == pcHold &&
             IsAdd(expressions[id].B) && expressions[expressions[id].B].A == pc), "dedicated PC selector");
         int pcAdd = expressions[pcMux].B;
+        if (overlappedPc)
+        {
+            // Only the dedicated controller captures a speculative pure result.
+            // Both the STA and NOP capture must be one edge before retirement.
+            int capture = expressions[pcMux].A;
+            int retire = ga.Roots["cw_q_retired"];
+            int valid = Intern(new("op", bit, "not", ga.Roots["cw_q_fault"]));
+            if (!Is(capture, "op", bit, "and") || expressions[capture].A != valid ||
+                !Is(retire, "op", bit, "and") || expressions[retire].A != valid)
+                Fail("Overlapped PC capture and retirement must both be fault gated.");
+            int architecturalPc = ga.Roots["cw_q_pc"];
+            if (!IsMux(architecturalPc) || expressions[architecturalPc].A != retire ||
+                expressions[architecturalPc].B != pcHold || expressions[architecturalPc].C != pc)
+                Fail("Architectural PC must change only at retirement.");
+            int captureSelect = expressions[capture].B, retireSelect = expressions[retire].B;
+            int nop = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+                Intern(new("const", octet, "00000000"))));
+            if (!Is(captureSelect, "mux", bit, "") || !Is(retireSelect, "mux", bit, "") ||
+                expressions[captureSelect].A != nop || expressions[retireSelect].A != nop)
+                Fail("Overlapped PC must retain separate NOP and STA phases.");
+            int PhaseValue(int id)
+            {
+                if (!Is(id, "op", bit, "eq") || expressions[id].A != Leaf("cw_q_phase", octet) ||
+                    expressions[expressions[id].B] is not { Kind: "const", Type: var type, Detail: var bits } ||
+                    type != octet || bits.Length != 8 || bits.Any(c => c is not ('0' or '1')))
+                    throw new InvalidDataException("CPU window topology: expected a PC phase comparison.");
+                return Convert.ToInt32(bits, 2);
+            }
+            int nopCapture = PhaseValue(expressions[captureSelect].B);
+            int staCapture = PhaseValue(expressions[captureSelect].C);
+            if (staCapture <= 1 || nopCapture + 1 != PhaseValue(expressions[retireSelect].B) ||
+                staCapture + 1 != PhaseValue(expressions[retireSelect].C) || nopCapture == staCapture)
+                Fail("Overlapped PC capture must precede each retirement by one edge.");
+            int write = Intern(new("op", bit, "and", valid, AddressPhase(staCapture - 1)));
+            if (ga.Roots["cw_q_write"] != write)
+                Fail("Overlapped STA PC capture must coincide with the accepted write.");
+        }
         int delta = expressions[pcAdd].B;
         if (!IsMux(delta) || !Is(expressions[delta].A, "op", bit, "eq") ||
             !Is(expressions[delta].B, "const", word, "0000000000000001") ||

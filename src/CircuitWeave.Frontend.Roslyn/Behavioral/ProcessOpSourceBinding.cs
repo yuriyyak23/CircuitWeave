@@ -62,6 +62,22 @@ internal static class ProcessOpSourceBinding
     internal sealed record NopCallEdgeCandidate(Compilation Compilation, IMethodSymbol ProcessOp,
         IMethodSymbol Target, IInvocationOperation Invocation, string Path, string SourceSha256);
 
+    internal static IInvocationOperation BindCmaCall(Compilation compilation, IMethodSymbol process,
+        IMethodSymbol cma, IReadOnlyDictionary<string, string> pins, CancellationToken token)
+    {
+        var call = RequireDispatch(compilation, process, token).RequireCall(0x2F);
+        if (cma.GetDocumentationCommentId() != "M:emu8080.Core.Ops.CMA(emu8080.Core.Memory,emu8080.Core.Cpu)" ||
+            !SymbolEqualityComparer.Default.Equals(cma, call.TargetMethod) || !cma.IsStatic ||
+            cma.DeclaringSyntaxReferences is not [var site] || !compilation.SyntaxTrees.Contains(site.SyntaxTree) ||
+            !pins.TryGetValue(site.SyntaxTree.FilePath.Replace('\\', '/'), out var pin) ||
+            pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit) ||
+            process.DeclaringSyntaxReferences is not [var processSite] ||
+            !pins.TryGetValue(processSite.SyntaxTree.FilePath.Replace('\\', '/'), out var processPin) ||
+            processPin is not { Length: 64 } || !processPin.All(Uri.IsHexDigit))
+            throw new InvalidDataException("FG-02 CMA dispatch target or source pin differs.");
+        return call;
+    }
+
     internal static NopCallEdgeCandidate BindNopCandidate(Compilation compilation, IMethodSymbol method,
         IMethodSymbol expectedNop, IReadOnlyDictionary<string, string> pins, CancellationToken token)
     {
@@ -179,7 +195,7 @@ internal static class ProcessOpSourceBinding
         internal ProcessOpBindRefusal Select(byte opcode, out IInvocationOperation? call)
         {
             call = null;
-            if (opcode is not (0x00 or 0x32)) return ProcessOpBindRefusal.UnsupportedBody;
+            if (opcode is not (0x00 or 0x2F or 0x32)) return ProcessOpBindRefusal.UnsupportedBody;
             IOperation? result = null;
             if (selection is ISwitchExpressionOperation expression)
             {
@@ -220,9 +236,12 @@ internal static class ProcessOpSourceBinding
 
             if (result is null) return ProcessOpBindRefusal.MissingOpcode32Branch;
             if (result is not IInvocationOperation invocation || invocation.Instance is not null ||
-                invocation.TargetMethod.GetDocumentationCommentId() != (opcode == 0x32
-                    ? "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)"
-                    : "M:emu8080.Core.Ops.NOP(emu8080.Core.Memory,emu8080.Core.Cpu)") ||
+                invocation.TargetMethod.GetDocumentationCommentId() != (opcode switch
+                {
+                    0x32 => "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)",
+                    0x2F => "M:emu8080.Core.Ops.CMA(emu8080.Core.Memory,emu8080.Core.Cpu)",
+                    _ => "M:emu8080.Core.Ops.NOP(emu8080.Core.Memory,emu8080.Core.Cpu)"
+                }) ||
                 !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingAssembly, process.ContainingAssembly))
                 return ProcessOpBindRefusal.WrongTarget;
             try

@@ -36,6 +36,9 @@ public sealed partial class CSharpHlsCompileService
         HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
         byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts);
 
+    private sealed record CpuCaptureSources(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
+        HardwareBindingSource Step, HardwareBindingSource[] Callees);
+
     /// <summary>Connect the ordinary pinned C# request reader to the bounded CPU pair and its stage store.</summary>
     public static Task<CpuWindowCheckpointHandle> CompareAndRetainCapturedCpuWindowPairAsync(
         CompilerStageStore store, ReadOnlyMemory<byte> requestBytes, string expectedRequestSha256,
@@ -107,13 +110,33 @@ public sealed partial class CSharpHlsCompileService
             CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) != input.ExpectationSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Expected exact request and snapshot pins and one bounded CPU trace and artifact set.");
 
+        var (frontend, toolchain, step, callees) = BindCpuCaptureSources(requestBytes, expectedRequestSha256,
+            input.SnapshotSha256, input.Step, token,
+            input.Nop is null ? [input.ProcessOp, input.Sta] : [input.ProcessOp, input.Sta, input.Nop]);
+        var processOp = callees[0];
+        var sta = callees[1];
+        var nop = callees.ElementAtOrDefault(2);
+        byte[] image = input.InitialImage.ToArray();
+        if (input.Artifacts.IsEmpty)
+        {
+            var derived = frontend.DerivePinnedCpuWindowArtifacts(input.AttemptId, step, processOp, sta, nop,
+                image, input.Frames, input.ExpectationSha256, token);
+            return new(frontend, toolchain, step, processOp, sta, nop, image, derived);
+        }
+
+        return BindCpuWindowArtifacts(input, frontend, toolchain, step, processOp, sta, nop, image, token);
+    }
+
+    private static CpuCaptureSources BindCpuCaptureSources(ReadOnlyMemory<byte> requestBytes, string expectedRequestSha256,
+        string snapshotSha256, HardwareBindingSource stepSource, CancellationToken token, params HardwareBindingSource?[] callees)
+    {
         var parsed = CSharpHlsRequestReaderV2.ReadForProduction(requestBytes.Span, expectedRequestSha256,
             out var transition, token);
         if (parsed is not { Status: "Ready", Inputs: { } inputs, Request: { } request, SelectedRoot: { } root } ||
             transition is not null || parsed.PackedTransition is not null || parsed.RamTransition is not null)
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-REQUEST",
                 $"Expected an ordinary pinned C# request with an exact Step root ({parsed.Code}).");
-        if (parsed.SnapshotDigest != input.SnapshotSha256 ||
+        if (parsed.SnapshotDigest != snapshotSha256 ||
             request.Toolchain.RoslynVersion != typeof(CSharpCompilation).Assembly.GetName().Version?.ToString())
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-SNAPSHOT", "The compiler snapshot pin or loaded Roslyn version differs.");
         if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations ||
@@ -127,7 +150,7 @@ public sealed partial class CSharpHlsCompileService
         var toolchain = new HwToolchainIdentity(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
             request.ProfileId, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
         var companion = CSharpHlsCompanionResolverV1.Resolve(Convert.FromBase64String(request.Companion.Base64),
-            input.SnapshotSha256, request.SourceIdentity.Repository, request.SourceIdentity.Commit, inputs, toolchain, token);
+            snapshotSha256, request.SourceIdentity.Repository, request.SourceIdentity.Commit, inputs, toolchain, token);
         var selected = companion.Bindings.SingleOrDefault(binding => binding.BindingId == root.RootId)?.Source;
         HardwareBindingSource FreezeBinding(HardwareBindingSource? binding)
         {
@@ -140,26 +163,20 @@ public sealed partial class CSharpHlsCompileService
             return binding with { ParameterTypes = binding.ParameterTypes.ToImmutableArray() };
         }
 
-        var step = FreezeBinding(input.Step);
+        var step = FreezeBinding(stepSource);
         if (selected is null || step.Path != selected.Path || step.Type != selected.Type || step.Member != selected.Member ||
             step.MemberKind != selected.MemberKind || step.GenericArity != selected.GenericArity ||
             step.ReturnType != selected.ReturnType || step.SourceDigest != selected.SourceDigest ||
             step.SymbolDigest != selected.SymbolDigest ||
             !step.ParameterTypes.SequenceEqual(selected.ParameterTypes, StringComparer.Ordinal))
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BINDING", "The independent Step binding differs from the selected exact companion.");
-        var processOp = FreezeBinding(input.ProcessOp);
-        var sta = FreezeBinding(input.Sta);
-        var nop = input.Nop is null ? null : FreezeBinding(input.Nop);
+        return new(new BoundedRoslynHardwareFrontend(inputs), toolchain, step, callees.Select(FreezeBinding).ToArray());
+    }
 
-        var frontend = new BoundedRoslynHardwareFrontend(inputs);
-        byte[] image = input.InitialImage.ToArray();
-        if (input.Artifacts.IsEmpty)
-        {
-            var derived = frontend.DerivePinnedCpuWindowArtifacts(input.AttemptId, step, processOp, sta, nop,
-                image, input.Frames, input.ExpectationSha256, token);
-            return new(frontend, toolchain, step, processOp, sta, nop, image, derived);
-        }
-
+    private static BoundCpuWindowCapture BindCpuWindowArtifacts(CpuWindowCapturedInput input,
+        BoundedRoslynHardwareFrontend frontend, HwToolchainIdentity toolchain, HardwareBindingSource step,
+        HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop, byte[] image, CancellationToken token)
+    {
         var artifacts = ImmutableArray.CreateBuilder<CpuWindowArtifact>(input.Artifacts.Length);
         if (input.Artifacts[0]?.StorePins is not { } entry || entry.SourceBytes.Length is < 1 or > 16 * 1024 * 1024)
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Expected bounded Step source bytes with the first STA frame.");

@@ -85,7 +85,8 @@ internal static class StepSourceBinding
                 IConversionOperation { Conversion.IsUserDefined: true } or IDynamicInvocationOperation);
         }
         if (!BuiltInGuard(statements[0], true) || !BuiltInGuard(statements[1], false))
-            throw new InvalidDataException("Step requires built-in interrupt and halt conditions.");
+            throw new InvalidDataException("FG03-CONTROL-STORAGE: Step requires built-in interrupt and halt conditions.");
+        StepControlStateBinding.Require(compilation, model, method, statements[0], statements[1], token);
         // A new local must never shadow a field used by the unchanged guard text.
         var guardNames = new[] { guards[0], guards[1], guards[3] }
             .SelectMany(g => g.DescendantTokens()).Where(t => t.IsKind(SyntaxKind.IdentifierToken))
@@ -121,9 +122,11 @@ internal static class StepSourceBinding
         bool delaySeen = false, copied = false;
         while (cursor < statements.Count - 1)
         {
-            if (!delaySeen && SyntaxFactory.AreEquivalent(statements[cursor], guards[3]) &&
-                BuiltInGuard(statements[cursor], true))
+            if (!delaySeen && SyntaxFactory.AreEquivalent(statements[cursor], guards[3]))
             {
+                if (!BuiltInGuard(statements[cursor], true))
+                    throw new InvalidDataException("FG03-CONTROL-STORAGE: Step requires a built-in delay guard.");
+                StepControlStateBinding.RequireDelay(model, method, statements[0], statements[cursor], token);
                 delaySeen = true;
                 cursor++;
                 continue;

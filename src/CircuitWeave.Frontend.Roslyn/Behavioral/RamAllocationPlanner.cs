@@ -110,10 +110,16 @@ internal static class RamAllocationPlanner
             RamAllocationPlan result = new RamAllocationPlan(pin, opcode, phases, banks, channels);
             if (policy is null) return result;
             token.ThrowIfCancellationRequested();
-            RamMemorySchedule.Prepared prepared = program?.PortSchedule ?? new RamMemorySchedule.Prepared(
-                BehavioralStateSnapshotTransitionInterpreter.BankLayouts(
-                    boundary, phases, TransactionMemoryVersions.Check(boundary, token), token),
-                TransactionLoopBound.Derive(boundary, pin, null));
+            RamMemorySchedule.Prepared prepared;
+            if (program is not null) prepared = program.PortSchedule;
+            else
+            {
+                Dictionary<string, TransactionBlockOrder> orders = TransactionMemoryVersions.Check(boundary, token);
+                prepared = new RamMemorySchedule.Prepared(
+                    BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, phases, orders, token),
+                    TransactionLoopBound.Derive(boundary, pin, null),
+                    (phase, earlier, later) => TransactionBlockOrder.AreWriteGuardsDisjoint(phases, orders, phase, earlier, later));
+            }
             RamMemorySchedule schedule = result.BindMemoryPorts(prepared, policy, token, exploring && retained is null);
             if (retained is not null && !schedule.SameSchedule(retained.MemorySchedule)) throw Invalid();
             return result with { MemorySchedule = schedule };

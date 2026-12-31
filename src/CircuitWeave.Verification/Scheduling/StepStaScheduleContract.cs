@@ -8,6 +8,11 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
 {
     public const int ExpectedRetirementCycle = 13;
 
+    /// <summary>Identify the schedule with a temporary PC result computed before the store retires.</summary>
+    public bool IsNextPcOverlapped() => Problem is not null && !Problem.Dependences.IsDefault &&
+        Problem.Dependences.Any(edge => edge is { ProducerId: "sta.write-accumulator", ConsumerId: "step.retire",
+            Kind: ScheduleDependenceKind.Control, IterationDistance: 0, MinimumSeparationCycles: >= 1 });
+
     /// <summary>
     /// Reopens a serial candidate against the caller's target, including the FU
     /// rows in problem-digest order. CheckMemoryCalendar alone checks memory
@@ -84,17 +89,24 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
             if (address is null || pc is null || fetch?.CombinationalDelayPicoseconds is not long delay)
                 return new(false, "Serial schedule lacks explicit operation profiles.");
             var units = Problem.Resources.Where(r => r.Id != target.ResourceId).ToImmutableArray();
-            expected = CreateSerial(expectedIntent, target, issueIntervalCycles.Value,
-                maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
-                delay, address, pc, units);
-            // Reopen schedules made before the second instance could be selected.
-            if (!MatchesCandidate(expected) && expected.Certificate.Assignments.Any(assignment =>
-                    assignment.OperationId == "step.next-pc" && assignment.ResourceInstance == 1) &&
-                Certificate.Assignments.Any(assignment => assignment.OperationId == "step.next-pc" &&
-                    assignment.ResourceInstance == 0))
-                expected = CreateSerialCore(expectedIntent, target, issueIntervalCycles.Value,
+            if (IsNextPcOverlapped())
+                expected = CreateOverlapped(expectedIntent, target, issueIntervalCycles.Value,
                     maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
-                    delay, address, pc, units, firstInstanceOnly: true);
+                    delay, address, pc, units);
+            else
+            {
+                expected = CreateSerial(expectedIntent, target, issueIntervalCycles.Value,
+                    maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
+                    delay, address, pc, units);
+                // Reopen schedules made before the second instance could be selected.
+                if (!MatchesCandidate(expected) && expected.Certificate.Assignments.Any(assignment =>
+                        assignment.OperationId == "step.next-pc" && assignment.ResourceInstance == 1) &&
+                    Certificate.Assignments.Any(assignment => assignment.OperationId == "step.next-pc" &&
+                        assignment.ResourceInstance == 0))
+                    expected = CreateSerialCore(expectedIntent, target, issueIntervalCycles.Value,
+                        maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
+                        delay, address, pc, units, firstInstanceOnly: true);
+            }
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
         {
@@ -139,11 +151,21 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         CreateSerialCore(intent, memory, issueIntervalCycles, maximumWaitCycles, clockDomain,
             periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, firstInstanceOnly: false);
 
+    /// <summary>Schedule PC calculation on the second ADD lane while the address lane is occupied.
+    /// The store and architectural retirement remain ordered. The early PC result is temporary.</summary>
+    public static StepStaScheduleV1 CreateOverlapped(ScheduleBirIntent intent,
+        ScheduleMemoryPortConstraint memory, int issueIntervalCycles, int maximumWaitCycles,
+        string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
+        ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
+        ImmutableArray<ScheduleResourceCapacity> units) =>
+        CreateSerialCore(intent, memory, issueIntervalCycles, maximumWaitCycles, clockDomain,
+            periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, firstInstanceOnly: false, overlapped: true);
+
     private static StepStaScheduleV1 CreateSerialCore(ScheduleBirIntent intent,
         ScheduleMemoryPortConstraint memory, int issueIntervalCycles, int maximumWaitCycles,
         string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
         ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
-        ImmutableArray<ScheduleResourceCapacity> units, bool firstInstanceOnly)
+        ImmutableArray<ScheduleResourceCapacity> units, bool firstInstanceOnly, bool overlapped = false)
     {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(memory);
@@ -167,7 +189,25 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         int store = Math.Max(high + issueIntervalCycles, assemble + address.ResultLatencyCycles.Value);
         int pc = store + 1;
         int pcInstance = 0;
-        if (address.RequiredResourceId == nextPc.RequiredResourceId)
+        if (overlapped)
+        {
+            var matchingUnits = units.Where(u => u?.Id == address.RequiredResourceId).Take(2).ToArray();
+            var unit = matchingUnits.Length == 1 ? matchingUnits[0] : null;
+            if (address.RequiredResourceId != nextPc.RequiredResourceId || unit is not { Capacity: 2, IssueIntervalCycles: >= 1 and <= 32 } ||
+                address.ResultLatencyCycles is not (1 or 2) ||
+                address.ResourceOccupancyCycles is < 1 or > 32 || nextPc.ResourceOccupancyCycles is < 1 or > 32 ||
+                nextPc.ResultLatencyCycles is not (1 or 2) ||
+                address.ResourceOccupancyCycles < address.ResultLatencyCycles ||
+                nextPc.ResourceOccupancyCycles < nextPc.ResultLatencyCycles)
+                throw new InvalidDataException("Overlapped PC requires two distinct lanes of one ADD pool and bounded timing.");
+            pc = checked(store + 1 - nextPc.ResultLatencyCycles.Value);
+            int addressFree = checked(assemble + Math.Max(unit.IssueIntervalCycles, address.ResourceOccupancyCycles));
+            int pcFree = checked(pc + Math.Max(unit.IssueIntervalCycles, nextPc.ResourceOccupancyCycles));
+            if (pc < transfer || pc >= addressFree || pcFree <= assemble)
+                throw new InvalidDataException("The PC issue must follow opcode readiness and overlap the address reservation.");
+            pcInstance = 1;
+        }
+        else if (address.RequiredResourceId == nextPc.RequiredResourceId)
         {
             var unit = units.FirstOrDefault(u => u?.Id == address.RequiredResourceId);
             if (unit is null || unit.Capacity < 1 || unit.IssueIntervalCycles is < 1 or > 32 ||
@@ -189,7 +229,8 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
             [Read("step.fetch-opcode"), Read("sta.read-low"), Read("sta.read-high"), address,
                 new("sta.write-accumulator", 0, memoryDelayPicoseconds, true, memory.ResourceId, 1),
                 nextPc, new("step.retire", 0, 0, true, null, 0)],
-            Dependencies(transfer, issueIntervalCycles, address.ResultLatencyCycles.Value, nextPc.ResultLatencyCycles.Value),
+            Dependencies(transfer, issueIntervalCycles, address.ResultLatencyCycles.Value,
+                nextPc.ResultLatencyCycles.Value, overlapped),
             units.Add(new(memory.ResourceId, 1, issueIntervalCycles)))
         { BirIntent = intent, MemoryPorts = [memory] };
         return Certify(problem,
@@ -203,7 +244,7 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
     }
 
     private static ImmutableArray<ScheduleDependence> Dependencies(int transfer, int interval,
-        int addressLatency, int retirementDelay) =>
+        int addressLatency, int retirementDelay, bool overlapped = false) =>
         [
             new("step.fetch-opcode", "sta.read-low", transfer, 0, ScheduleDependenceKind.Control),
             new("step.fetch-opcode", "sta.read-low", interval, 0, ScheduleDependenceKind.EffectOrder),
@@ -212,7 +253,13 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
             new("sta.read-high", "sta.form-address", transfer, 0, ScheduleDependenceKind.Value),
             new("sta.read-high", "sta.write-accumulator", interval, 0, ScheduleDependenceKind.EffectOrder),
             new("sta.form-address", "sta.write-accumulator", addressLatency, 0, ScheduleDependenceKind.Value),
-            new("sta.write-accumulator", "step.next-pc", 1, 0, ScheduleDependenceKind.EffectOrder),
+            .. (overlapped
+                ? new ScheduleDependence[]
+                {
+                    new("step.fetch-opcode", "step.next-pc", transfer, 0, ScheduleDependenceKind.Control),
+                    new("sta.write-accumulator", "step.retire", 1, 0, ScheduleDependenceKind.Control)
+                }
+                : [new("sta.write-accumulator", "step.next-pc", 1, 0, ScheduleDependenceKind.EffectOrder)]),
             new("step.next-pc", "step.retire", retirementDelay, 0, ScheduleDependenceKind.Control)
         ];
     /// <summary>Builds a diagnostic candidate with illustrative timing and a caller-supplied intent.</summary>

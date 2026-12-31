@@ -3740,3 +3740,55 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C616-WHOLE-CPU v1 · Core reader and writer
 
 Редактор Codex Core Scheduling/HWIR. Preview/retain выводят ранний operand ADD16 только для точного RAM календаря и отдельного ресурса. Холодный reader повторно проверяет topology и обе HWIR трассы, EXT03 сверяет отсутствие захвата на NOP и удержание состояния. Формат checkpoint прежний. SourceReviewed, CLI BuildConfirmed на HEAD 379f89265a87163e57cb650929e3c8525fbb2676 с C616. CandidateOnly. Обмен, исполнение и квалификация NotRun. [C616](../../TEST_TODO.md#c616--whole-cpu--early-operand-address).
+
+### CW-C617-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI/Roslyn. FG-00/01/03/14. HEAD 379f89265a87163e57cb650929e3c8525fbb2676 плюс C616 scheduling/HWIR. Заняты CpuWindowRuntimeInspect, Program и StepSourceBinding/StepControlStateBinding. Reader принимает прежний неизменённый cw.cpu-window-retention/v2 до 16 КиБ с отдельным pin, сверяет manifest, весь checkpoint pins, attempt/request/snapshot/binding, state/trace и ожидаемые retirement. Опциональный прямой вызов inspect-cpu-runtime с парой --retention-report/--retention-report-sha256. Кандидат и внешний writer прежние. Для владения receipt нужен Host, сквозной runtime требует CPU, target и утверждённые Linux/EDA.
+
+### CW-C617-WHOLE-CPU v1 · ReaderReady
+
+Редактор Codex Core CLI/Roslyn. Reader принимает исходные bytes retention/v2 с отдельным pin и выдаёт CandidateOnly runtime inspection/v3 после сверки попытки, manifest, обоих вариантов и независимо закреплённых state/trace. Retain writer уже выдаёт используемый v2, схема checkpoint прежняя. Step доказывает прямые control storage и receiver перед BIR. SourceReviewed, CLI BuildConfirmed на HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617. Для Integrated требуется точный обмен с CPU/Host и утверждённые инструменты для RTL/PPA. [C617](../../TEST_TODO.md#c617--whole-cpu--control-storage-and-retention-report).
+
+### CW-C618-RAM-WRITE-LANES v1 · Proposed
+
+Редактор Codex Core RAM. FG-07/11. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617 CLI/Roslyn и документация. Владелец модели Frontend.Abstractions RamMemorySchedule/IRamTransactionState. Заняты Shared/RamGuardExclusion, Roslyn TransactionBlockOrder, TransactionProgram, RamAllocationPlanner, RamScheduleProjection, TransactionFsmMaterializer, Orchestration RamExecutionState. Используем действующий ram-structural-v3 с r1wN и ram-compilation-v2 для холодной компиляции. Схема прежняя. Только при переполнении банка группируем смежные по source order записи этой фазы с попарно доказанной несовместимостью guard на один lane. Неизвестный proof или различие только адресов не допускают общий lane. Рёбра hazard и версии сохраняются. Лимиты 512 доступов, 32 фазы, 4 write lanes, точные pins BIR/plan/HWIR. Cold reconstruction получает proof из закреплённого BIR, HWIR reader повторяет gated mux. Последний потребитель EXT/EDA требует независимый target и инструменты.
+
+### CW-C618-RAM-WRITE-LANES v1 · Core reader and writer
+
+Редактор Codex Core RAM. Пересборка из закреплённого BIR восстанавливает исключение guards и подтверждает HWIR mux. Planner создаёт один reservation на общий lane и сохраняет отдельные intent и hazard graph. Detached сравнение без BIR выдаёт FG11-WRITE-LANE-PROOF. SourceReviewed и CLI BuildConfirmed на HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C618. Исполнение и обмен NotRun. [C618](../../TEST_TODO.md#c618--fg-0711--guarded-ram-write-lanes).
+
+### CW-C619-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Scheduling/HWIR. FG-05/06/12/14. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C618. Заняты StepStaScheduleContract, Pinned{StepSchedule,CpuWindow}, AdmittedStepHwirMaterializer, CpuWindowTopology и CpuWindowBusReplay. Опциональный true OverlapNextPc в закреплённом CPU target. Dedicated PC резервируется на lane 1, результат временный до принятия записи и retirement, shared lane 0 использует serial. Точные прежние байты для профилей без нового параметра, схема checkpoint прежняя. Reader восстанавливает точный граф и календарь, отказ при отсутствии конфликтующего двухканального резерва. Штатные пути preview/retain, inspect и EXT03. Отдельно проверяем стабильность спекулятивного PC+1 на NOP при C616. Для сквозного исполнения нужны независимые входы CPU, цели и Host/Linux.
+
+### CW-C619-WHOLE-CPU v1 · Core reader and writer
+
+Редактор Codex Core Scheduling/HWIR. Preview/retain принимают OverlapNextPc с действительным перекрытием в пуле из двух ADD16. Shared сохраняет serial. Холодный reader восстанавливает сертификаты и проверяет capture, store и отдельный retirement, EXT03 сверяет тот же порядок. CandidateOnly. C616 с ранним operand требует обновлённых HWIR pins после исправления стабильности PC+1 на NOP. SourceReviewed и CLI BuildConfirmed на HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C619. Исполнение, обмен и квалификация NotRun. [C619](../../TEST_TODO.md#c619--whole-cpu--overlapped-pc).
+
+### CW-C620-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI/Verification. FG-00/12/14. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C619. Заняты CSharpHlsCompileService.CpuWindowRtl, CpuWindowRtlPreparation, CpuWindowInspectCommand, ProductionPipelineCommand и Program. Read-only pipeline prepare-cpu-rtl принимает pinned checkpoint, manifest, pins и явный профиль EXT03. Выдаёт PreviewOnly v1 с обоими неизменяемыми планами (до 32768 samples на схему), точными plan/clock SHA, source SHA и invocation/HWIR/RTL pins. Импорт и подготовка используют один router профилей. Для исполнения Host отдельно закрепляет утверждённые plan/clock и tool pins, custody и Linux workspace. ABI, checkpoint и профили RTL прежние. Studio не затрагивается.
+
+### CW-C620-WHOLE-CPU v1 · Core preparation path
+
+Редактор Codex Core CLI/Verification. Read-only prepare-cpu-rtl выдаёт JSON PreviewOnly для просмотра канонических планов EXT03 из одного проверенного checkpoint. Общий выбор профилей подключён к импорту и Host capture. Исполнение, approval и квалификация отдельные. SourceReviewed и CLI BuildConfirmed на HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C620. Дальнейший обмен зависит от утверждённых Host/CPU/target pins, custody и Linux инструментов. [C620](../../TEST_TODO.md#c620--whole-cpu--rtl-plan-preparation).
+
+### CW-C621-CPU-CMA v1 · Proposed
+
+Редактор Codex Core Roslyn/CLI. FG-01/02/03/04/15. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C620. Заняты ProcessOpSourceBinding, CmaSourceBinding, CmaStepBir, PinnedCmaStep, CpuWindowCapture/CPU CMA CLI routing и docs. Отдельный preview-cpu-cma принимает обычный capture compiler request с exact Step companion и отдельно закреплённый normal-entry snapshot/ожидаемый один Step. Точный opcode 0x2F, byte complement с Int32 promotion/unchecked truncate, wrapping UInt16 PC, четыре цикла, одна выборка, ноль записей памяти, две версии состояния. Канонический BIR v2 существующего codec и generic snapshot runtime, отказ на неподдержанную семантику или stale pins. Whole CPU STA/NOP pair сохраняет свой профиль. Результат PreviewOnly, без RTL/лимитов цели. Для включения CMA в окно нужны отдельные независимые CPU expectations, carry A, scheduler/hardware и Host.
+
+### CW-C621-CPU-CMA v1 · Core source path
+
+Редактор Codex Core CLI/Roslyn. Preview принимает точный Step capture и отдельное ожидание одного CMA, строит canonical BIR v3 с одной выборкой и двумя commit состояния, повторно открывает его через codec, вызывает generic snapshot interpreter и сверяет итог с ожиданием. SourceReviewed, CLI BuildConfirmed. Выполнение, обмен и квалификация NotRun. Для продолжения к A/B требуются независимые CPU expectations, carry A, scheduler/HWIR и Host. [C621](../../TEST_TODO.md#c621--cpu--typed-cma-preview).
+
+### CW-C622-CPU-MIXED v1 · Proposed
+
+Редактор Codex Core CLI/Roslyn. FG-01/03/04/15. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C621 и текущие локальные правки. Владельцы: Core Roslyn semantic entry (dispatch), Core CLI capture wrapper (capture), Core CLI routing (parent). Отдельный preview смешанного bounded окна STA/CMA/NOP использует один закреплённый capture и последовательное состояние PC/A/image. Независимые ожидания и request/snapshot/source/BIR pins проверяются до выдачи PreviewOnly; граница 2–64 retirement, 65536 bytes, normal-entry, отказ при unsupported opcode или discontinuity. Existing STA/NOP checkpoint и RTL ABI остаются на прежнем профиле до согласованного расширения reader и scheduling/HWIR. Для A/B необходимы CPU owner expectations, target pins, Host custody и Linux tools. Studio не затрагивается.
+
+### CW-C622-CPU-MIXED v1 · Core source path
+
+Редактор Codex Core CLI/Roslyn. `pipeline preview-cpu-mixed` читает отдельно закреплённые request и CPU input, открывает одну Compilation, применяет reader STA/NOP и typed CMA BIR, переносит PC/A/image и сверяет ожидаемую полную архитектурную запись каждого retirement. PreviewOnly. SourceReviewed и CLI BuildConfirmed на HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C622 (0 ошибок, 2111 предупреждений), первая ошибка CS0246 исправлена. После случайного перезаписывания незакоммиченного CmaSourceBinding.cs proof проверен и усилен, прежний hash заменён. Исполнение, обмен и квалификация NotRun. Для сквозного A/B нужны reader/checkpoint, точный target CMA FU, CPU expectations, Host custody и Linux tools. [C622](../../TEST_TODO.md#c622--cpu--mixed-semantic-window).
+
+### CW-C623-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. FG-03/04/05/06/15. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c с локальными C617–C622, включая mixed preview. Core Verification владеет CpuWindowContracts и CpuWindowSchedule. Core Roslyn владеет CmaStepBir и холодным повтором. Опциональные NextAccumulator только на 2F и CmaComplement для отдельного NOT8 FU. STA/NOP digest v1, mixed digest v2 закрепляет A после каждой команды, 2–64 кадра, первый STA. Latency 1/2, occupancy и II до 32, один lane. Прямой вызов CertifyDispatch, без активации writer и checkpoint. Для подключения материального потребителя нужны HWIR, RTL и checkpoint reader с проверкой CMA BIR, а для исполнения внешние ожидания CPU, target pins, Host custody и Linux tools.

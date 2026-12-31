@@ -39,11 +39,15 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot, List<(ushort Address, byte Value)> reads,
         List<(ushort Address, byte Value)> writes) => EvaluateCore(function, snapshot, [], null, reads, writes);
 
+    internal static BehavioralStateSnapshotEvaluationResult EvaluateCma(BehavioralFunctionBoundary function,
+        IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot) =>
+        EvaluateCore(function, snapshot, [], null, null, cma: true);
+
     private static BehavioralStateSnapshotEvaluationResult EvaluateCore(BehavioralFunctionBoundary function,
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot, IReadOnlyList<ulong> dataArguments,
         IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot,
         List<(ushort Address, byte Value)>? immediateReads,
-        List<(ushort Address, byte Value)>? staWrites = null)
+        List<(ushort Address, byte Value)>? staWrites = null, bool cma = false)
     {
         BehavioralStateSnapshotEvaluationResult Refuse(string reason) => new(false, reason, null, null);
 
@@ -54,7 +58,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             function.StateCommits is null || function.StateTargets.Count > 16 ||
             function.StateTargets.Count == 0 && function.MemoryTargets.Count == 0 ||
             function.Parameters.Count != dataArguments.Count + function.StateTargets.Count ||
-            BehavioralStateTransitionEventProjector.ProjectCore(function, immediateReads is not null && staWrites is null, staWrites is not null) is not { Accepted: true } projection)
+            BehavioralStateTransitionEventProjector.ProjectCore(function, immediateReads is not null && staWrites is null, staWrites is not null, cma) is not { Accepted: true } projection)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
 
         if (memorySnapshot is not null &&

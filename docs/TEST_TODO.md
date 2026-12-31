@@ -4816,3 +4816,114 @@ SHA-256 C616.
 - CpuWindowRtlTraceReader.cs 74644A8AC7CEF9C50E6AE1580164A8F6761C5FA769122A1CE5D2420F47F026A9
 - CpuWindowSchedule.cs F31DF97DBDFB61F5B282890B0EA8C71D230F7EECC80F0BB12FE2C4C38BC2A370
 - CpuWindowTopology.cs 32A6954C148B718098844A196F899DD6311D76A25CCBAFEF2990299D9F5AB15F
+
+## C617 · Whole CPU · Control storage and retention report
+
+FG-00/01/03/14. Codex Core CLI/Roslyn. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 4535 предупреждений). Предыдущая попытка завершилась CS2012 на занятом CircuitWeave.HWIR.dll, повтор после завершения csc прошёл. Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] Core Verification, после C550–C554. Сохранить исходный stdout retain-cpu-window с runtime evidence, закрепить точные байты внешним SHA и открыть тот же checkpoint с `pipeline inspect-cpu-runtime --retention-report <path> --retention-report-sha256 <pin>`. Сверить CandidateOnly v3, обе HWIR трассы, число циклов, порядок эффектов и итоговый образ. Повторить с RTL capture и без него. Без report повторить прежние v1/v2 выходы.
+- [ ] Менять отдельно байты отчёта, вложенный status/schema, manifest, каждый вариант pins, attempt/request/snapshot, state/trace digest и cycles/count. Для state/trace проверить семантически одинаковые bytes с новой пробельной разметкой при старом отчёте. Некорректный pinned отчёт должен давать FG-CPU-WINDOW-RETENTION-REPORT. Одна опция из пары, дубликат, неизвестное поле и лишние bytes не дают CandidateOnly v3.
+- [ ] Прежний normal Step с readonly Bus и очередью, bool auto getters или полями и Int32 field delay. Проверить обе формы ProcessOp C614 и сохранение эффектов STA/NOP. Подменить геттер с тем же текстом Step, включая C# field-backed getter, виртуальный или внешний getter, volatile/static field, хранилище delay с setter, другой receiver либо пользовательский TryDequeue. Ожидать отказ source binding FG03-CONTROL-STORAGE до выдачи BIR. Нормальный вход по-прежнему требует живые Bus/queue и независимое подтверждение состояния. Исполнение IRQ/HALT и ненулевой задержки остаётся открытым.
+- Следующий независимый участок Core Scheduling FG-07/11. RamMemorySchedule.AllocateAccesses начисляет обе условные записи одному write lane как одновременные. Нужно согласовать same-phase proof RamInductionAddress.GuardsDisjoint с реальным write mux и cold reader, сохраняя эффект при совпадении адресов и порядок carried зависимостей.
+
+SHA-256 C617.
+- CpuWindowRetentionReport.cs 89F37458D384028278A250C8EFB0351AA984654D022FB2703717BEDAC51FE1CE
+- CpuWindowRuntimeInspect.cs B337E7C8E63E268EDA790C26DF5AF555F0D7DACC3C3455F06C72A9A435F9B7C7
+- Program.cs 07436885AC006361D849BBE2F40DF678E09B9F6D94BF91E8BB1D9564FB8D08F5
+- StepControlStateBinding.cs B6B3064A8EEDFE7F941A3AB1BF1578692485B7CC0404077FE4533DF977638C2C
+- StepSourceBinding.cs 66BF2D8ED4020E2AD1929F87D89D496C894F4A6B226956D91B697B479E8115E9
+
+## C618 · FG-07/11 · Guarded RAM write lanes
+
+FG-07/11. Codex Core RAM. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C618. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 3670 предупреждений в заключительной сборке). Первый прогон обнаружил CS0136 на имени локальной переменной, исправлено. Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] Core Verification, после C550–C554. Ввести закреплённый циклический RAM-вход с точным helper того же владельца. В одном вызове helper исполняет `if (choose) bank[i] = x; else bank[i] = y;`, чтобы TransactionHelperComposer создал две записи общей фазы под `choose` и `!choose`. Штатный вход `csharp-hls produce --result-format ram-structural-v4 --architecture ram-variants --architecture-unit v1-r1w1/v1-r1w2 --stop-after hwir` с существующими pins capture и stage store. Проверить обе ветви, один физический write lane при r1w1, отдельные логические эффекты, общий BIR и совпадающие адреса, данные, версии и память обеих схем. Повторить с разными адресами и с безопасным чтением между записями. На r1w2 ожидать прежний plan/HWIR.
+- [ ] Проверить неподтверждённое исключение, пересекающиеся условия, различие только адресов и Array.Copy с пересекающимися guards. На недостижимой ёмкости ожидать atomicWriteLanesExceeded, а при доступном большем числе lanes сверить последнее активное обновление и переход итерации. Подменить guard, порядок, lane или цикл в сохранённом плане. Ожидать отказ пересчёта по pinned BIR даже при обновлении внешнего SHA недоверенного плана.
+- [ ] Холодное открытие из stage store через ram-compilation-v2, полная проверка scheduled mux и RAW/WAR/WAW обоих вариантов. Опубликованный структурный пакет без BIR должен дать FG11-WRITE-LANE-PROOF для общего write lane. Для исполнения RTL нужны независимые ожидания владельца задачи, pins цели и утверждённые Linux/EDA.
+
+SHA-256 C618.
+- IRamTransactionState.cs D5BD0BF557777CD0B41580CAD1736C98FDCDBC733F174E3098E5E28141F82623
+- RamMemorySchedule.cs 8D31028EC55FE166AC39A802FEB7A744FB812C04B30DCE800655B7B567790431
+- BehavioralStateSnapshotTransitionInterpreter.Transaction.cs 739FBC3B08A6ACC252E38101F954B2C704A403E8750B6162AA157BBE32047863
+- RamAllocationPlanner.cs 98363403A54676190C008AD24E72BAB1C11EA35919A0C41236291FDE2C292253
+- RamScheduleProjection.cs A6646E1DD0AD10E6A964AE9946D452095A3106C4B77C8A3A3BC0A501DE3A9C4F
+- TransactionBlockOrder.cs F3644C19D55974D0EB828D40567DF68DFFC4EC377C4862C6DCB432041650120B
+- TransactionFsmMaterializer.cs 2DC8CEF0495D71AA738F12757B44397C5347E14D7D2B640365556B46B2988266
+- RamExecutionState.cs 3D4DED3832BC25EC66031564FFD459D8243D70BB760D9D339F17F8ED32BB6BAA
+- RamExploration.cs DD3BDE680812353BB338FE2388663D54CF0FB56A41BA49F2EE6224F9014C651E
+- RamGuardExclusion.cs 2A69E4678338D7B8B9B8910E97A7079EF7A33FF727713F797002D91B687C0DE3
+
+## C619 · Whole CPU · Overlapped PC
+
+FG-05/06/12/14. Codex Core Scheduling/HWIR. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C619. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 2778 предупреждений в заключительной сборке). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554. Preview/retain с теми же C# и BIR и разными target pins. Для OverlapNextPc=true выбрать RAM latency 0/II 2, общий ADD16 pool ёмкостью 2 и II 1, form address latency 1/occupancy 3, PC latency 2/occupancy 2. Сверить dedicated issue PC 5, временный capture одновременно с store 6, retire 7. Shared issue PC 8, retire 10. У обеих схем проверить одинаковые bus effects, PC, циклы ISA, retirement и версии образа. Повторить с C602 calendar, холодным чтением и compare target. Старая конфигурация без флага сохраняет ранние ключи и прежний serial календарь.
+- [ ] Для нового профиля проверить отказ при одном lane, отсутствии фактического overlap, неполной занятости, подмене edges fetch→PC/store→retire или capture phase, чужих HWIR pins. Остановить обе схемы на store, на ответе high и на retirement. На dedicated удержать next_pc на отключённом фронте store, затем на принятии store проверить только временное обновление, на следующем enabled edge ровно один retirement. Проверить self-overwrite и fault до принятия записи.
+- [ ] C616 correction. При раннем вычислении операнда STA и NOP проверить offset 1 на обоих фронтах. Захват адреса и выдача команды RAM допускаются только для STA. Старые HWIR pins для раннего C616 отклоняются. Повторить preview и получить новые независимые pins обеих схем для retain. Контракт Host и Linux/EDA требует отдельных подтверждений.
+
+SHA-256 C619.
+- StepStaScheduleContract.cs 21F73AF083CCB1B5E0BDADF5D6033D2E3305ECAD8AA6EC199A29F64BAB94A106
+- CpuWindowBusReplay.cs F851597CDAD5C28B64539E9BEB503AC172228ADD67D1747845D6844C6D4900E2
+- CpuWindowRtlScenario.cs 5870A3C8C9132436D3303E8DC493C048807E6D65B9CB729C800C711E6D74AE0F
+- CpuWindowRtlTraceReader.cs E8656C0258ABEB8A723D456FCB89588379951DEFE39F88A3AE1AD73FDEACAB02
+- CpuWindowTopology.cs 27FA684AA77B39A2E067922AFAAC40A6912F51B56B186A9500A7BD835DD867FB
+- AdmittedStepHwirMaterializer.cs AAA80B66E5868D63DEF5DAF5D9E498750EC35067D4D3B270FDE45E0C0E520F18
+- PinnedCpuWindow.cs DFBC682B16AD62F9AD5824C6A9859EDE338FBC9AAD5CADDAAB482275072BA812
+- PinnedStepSchedule.cs BADCE90203A9CCEAB52864FC736388239E71AEEB16B10D511A976843091E151C
+- CpuWindowCheckpointReader.cs 89664BAD931DD2F7842C1B97A036FD2EF36257B80728BD18934ACFDF0D8D7F52
+
+## C620 · Whole CPU · RTL plan preparation
+
+FG-00/12/14. Codex Core CLI/Verification. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C620. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 910 предупреждений). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554. Холодное открытие закреплённого C619 checkpoint через `pipeline prepare-cpu-rtl` с каждым из start-only, first-write, all-boundaries, missing-high-response. Для обеих схем проверить SHA канонических ASCII JSON plans и clock contract, invocation/HWIR/RTL pins, исходник, общее ожидание, top cw_cpu_window, число векторов и разные календари. Сверить детерминированность байтов и CandidateOnly workflow со статусом ReviewOnly/PreviewOnly, без запуска инструментов и нового checkpoint.
+- [ ] Host отдельно утверждает точные план, тактирование и Icarus pins для двух Linux рабочих каталогов. Передать утверждённые значения как ExternalSimulationRequest в CompareRetainedCpuWindowRtlFromCheckpointAsync или CaptureRetainedCpuWindowRtlAsync. Проверить совпадение обоих сценариев, custody, потом импорт через inspect-cpu-rtl и C617 runtime. Для missing-high-response сверять fault trace до записи с нулём retirements.
+- [ ] Ожидать отказ без частичного JSON при неизвестном профиле, дубликате опции, неверном manifest/pins/HWIR или превышении лимита. После подготовки подменить отдельно clock digest, plan digest, профиль одной схемы, source SHA и RTL SHA. Ожидать отклонение на штатном Host/inspect вызове до принятия наблюдения. Проверить, что подготовленные хеши требуют независимого утверждения и не заменяют одобренные pins.
+
+SHA-256 C620.
+- CSharpHlsCompileService.CpuWindowRtl.cs ED1DC83105B3AB87EF6E7BD37BE228EDDAE4DDFE5FD0FA5CE417B783E36E806B
+- CpuWindowRtlPreparation.cs DD5E457CD27D5173A32FCE93F989281A6739F4592423BA295EADDCA3FF4F7690
+- CpuWindowRtlProfiles.cs 8115692A4557B79A1E4C7E2EB1958E2C7B2E82765AC15134CBCB985EA6091ECC
+- CpuWindowInspectCommand.cs DF901BD84183C040D3F657A6064EFC80A051C3389016F446E7AF8284E99B57E1
+- ProductionPipelineCommand.cs 7F5BBC80E98F5451AF1AE023F5E3324B9431A95BE2CC25D556FA7F92B5DE2359
+- Program.cs DF225B34D9E0F1FD47B51AE9D2DAC2589C4BE64B88AEA25E2EBBD65CC44EE6FC
+
+## C621 · CPU · Typed CMA preview
+
+FG-01/02/03/04/15. Codex Core CLI/Roslyn. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс C617–C621. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 1168 предупреждений в заключительной сборке). Первичный CS0246 исправлен. Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554. Независимый владелец CPU предоставляет capture с обычным Step, исходным CMA и закреплёнными точными методами. `pipeline preview-cpu-cma --request <path> --request-sha256 <pin> --cpu-input <path> --cpu-input-sha256 <pin>`: CPU input содержит Step, ProcessOp, Cma bindings, Initial state/image, Expected Step, опциональный CanonicalBirSha256. Проверить 2F, A=00/FF/80, PC=FFFF, один read, ноль writes, 4 цикла, сохранение остальных полей, две версии состояния и canonical BIR v3 с проверкой codec и generic snapshot evaluation. Повторить с независимо закреплённым BIR pin.
+- [ ] Подменить guard, getter/indexer, receiver, backing, A/PC symbol, checked cast/PC update, source/compilation pin, opcode, initial/result digest, ожидаемые поля или BIR pin. Ожидать отказ source proof либо FG-CPU-CMA-PREVIEW до отчёта. Отдельно повторить C614/C617 для прежнего STA/NOP.
+- CMA не включена в Whole CPU HWIR, RTL и окно retirement. Следующий владелец Core Scheduling связывает carry A и новую ветвь с BIR и обеими схемами после независимого подтверждения CPU. Actual8080 используется только в границах SEM1/SEM2, новый preview не подтверждает SEM.
+
+SHA-256 C621.
+- CSharpHlsCompileService.CpuCma.cs 244D23D0A6B788B808562568F67FCB1887DB3F8B431CC2B82821DCA89DC2226B
+- CSharpHlsCompileService.CpuWindowCapture.cs 14FBCA7A765627D8A8FFB2CE597E83C49FCF04A16A1AF652BAC95D29D3F63444
+- CpuCmaPreviewCommand.cs FC1FFA08BCB4FB2A87096A9D31FC2E22E659604ED997BADC9BAEA70AE45D8460
+- ProductionPipelineCommand.cs 4F477C9BA845FAA1AA2B15DA691D63D1D5DCBB04B56D2E06B087AA644CC234A6
+- Program.cs 983A085DA2BBB5B738F8AA07007519E8A71565DC888299CEEAD95410DCB06C72
+- CmaSourceBinding.cs 466213D20D61578213C00236A561D2DAFA6639E4EA18703DF97904B84A834702
+- CmaStepBir.cs 701D93F5DA34F25F9F20291C363FE99CD8E0204B91218388F3E94EA7A7BB9331
+- PinnedCmaStep.cs 893D7F6EE557CB7211D11DAAA3F49A897BA420736C09E5375FC4426350F1E704
+- ProcessOpSourceBinding.cs B331012198D4AFDC6FE7E448D1A51FC204A79AE0C01C02A6B625BD897E7453E3
+- BehavioralStateTransitionEventProjector.cs F0D7AB4C3EA8383F40AF32D871FC43AC517FCF0F650BE81092DF61D5FCA27805
+- BehavioralStateSnapshotTransitionInterpreter.cs 8C4497409E0E51C2A854010AAACDDF7D60D3DD012FB8CB76E1E001EDAED57E27
+- BehavioralStateSnapshotCommitter.cs 6DDBCD9828FDE458E3325AC1CC976B4F564288470B47A564C09BC811A180A335
+
+
+## C622 · CPU · Mixed window preview
+
+Core, HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c плюс локальные C617–C622. SourceReviewed, Release BuildConfirmed. Выполнена сборка dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q, 0 ошибок, 2111 предупреждений. Первый CS0246 исправлен. Runtime, RTL, PPA и qualification NotRun.
+
+- [ ] CPU/SEM. Передать закреплённый request и cpu-input в pipeline preview-cpu-mixed. Проверить PreviewOnly и cw.cpu-mixed-preview/v1 на 2…64 кадрах STA/NOP/CMA, включая CMA → STA с изменённым A, перенос PC через FFFF и чтение после записи. Сверить независимые Before/After, чтения, запись, циклы, SHA образов и при наличии CanonicalBirSha256.
+- [ ] Core. Проверить отказ FG-CPU-MIXED-PREVIEW на несовпавших состояниях, эффектах, образах, BIR pins, недопустимой длине и подмене request. Проверить отказ FG03-MIXED-CPU при неподдержанном opcode и FG03-CMA-SOURCE при подмене тела CMA или storage. Сохранить отказ при другой Compilation.
+- [ ] Core Scheduling/target и Host. Для смешанного HWIR/RTL нужны перенос A через расписание, целевые FU/порты и pins, независимые ожидания SEM и custody Host. Существующая пара STA/NOP остаётся CandidateOnly.
+
+SHA-256 C622
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedMixedCpuWindow.cs D9A350574E08310044086856AADB0DEA7921965543138BFED70B554EB11A88F1
+- src/CircuitWeave.Cli/CSharpHlsCompileService.CpuMixed.cs 47121492B602C350B678A351B8BB946ED8487E2141B64BC8F63F2FBDED737D65
+- src/CircuitWeave.Cli/CpuMixedPreviewCommand.cs 9D749F4BC4995B5703250C9CBFE2DF1291EB4C60F2DA8A8D028B7F4D16C9C02D
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/CmaSourceBinding.cs A7079604FB40137368A34B427D6CB96CABF88E641F4F17F51E346C4C81BCDB71
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/CmaStepBir.cs 701D93F5DA34F25F9F20291C363FE99CD8E0204B91218388F3E94EA7A7BB9331
+- src/CircuitWeave.Cli/ProductionPipelineCommand.cs E24C4FD84146A43E3FB644095E11FF8E5108E069F8E305C749BD85D63158CC17
+- src/CircuitWeave.Cli/Program.cs 40578E14073F59C592D91323EA351899FBADCF3D24EEEE75C1FB28097E481E13

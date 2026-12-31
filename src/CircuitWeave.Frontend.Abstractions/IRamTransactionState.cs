@@ -31,6 +31,9 @@ public interface IRamTransactionState
     /// <summary>Checked conditional terminators and their phase-local predicates.</summary>
     ImmutableArray<RamPhaseBranch> GetPhaseBranches(CancellationToken token = default) => [];
 
+    /// <summary>Prove that two source-ordered writes in one phase and bank cannot both execute.</summary>
+    bool AreWriteGuardsDisjoint(int phase, int earlierOrder, int laterOrder) => false;
+
     /// <summary>Read one SSA value of the last logical block without exposing its mutable frame.</summary>
     bool TryReadLastValue(string block, string value, out ulong bits)
     {

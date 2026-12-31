@@ -46,6 +46,7 @@ internal static class RamScheduleProjection
             Dictionary<(ResourceKind Kind, string Id), string> resourceAliases = new Dictionary<(ResourceKind Kind, string Id), string>();
             Dictionary<string, (string? Op, int Cycle)> ready = new Dictionary<string, (string? Op, int Cycle)>(StringComparer.Ordinal);
             Dictionary<string, List<(string? Op, int Cycle)>> legacyWrites = new Dictionary<string, List<(string? Op, int Cycle)>>(StringComparer.Ordinal);
+            Dictionary<(int Bank, int Lane), (string Operation, List<int> Orders)> writeLanes = new();
             foreach (BehavioralBlockArgument? argument in boundary.Body.BlockArguments.Where(a => a.BlockId == block.Id))
                 ready.Add(argument.Id, (null, 0));
             if (block.Id == boundary.Body.EntryBlock)
@@ -215,9 +216,19 @@ internal static class RamScheduleProjection
                     intentOps.Add(index, (intent, earliest));
                     string resource = Resource(ResourceKind.MemoryWritePort, $"bank:{access.Bank}", backing,
                         memory!.Policy.WritePorts, 1);
-                    string op = Operation(access.Cycle, 0, resource, access.Lane, 1);
-                    Depend((intent, earliest), op, 0, ScheduleDependenceKind.Control);
-                    accessOps.Add(index, op);
+                    var laneKey = (access.Bank, access.Lane);
+                    if (!writeLanes.TryGetValue(laneKey, out var lane))
+                    {
+                        lane = (Operation(access.Cycle, 0, resource, access.Lane, 1), []);
+                        writeLanes.Add(laneKey, lane);
+                    }
+                    // The lane is physical, but every logical write retains its
+                    // own guarded operands and write intent for forwarding.
+                    if (lane.Orders.Any(earlier => !order.WritesDisjoint(earlier, position)))
+                        throw new InvalidDataException("RAM write lane shares a commit without disjoint BIR guards.");
+                    lane.Orders.Add(position);
+                    Depend((intent, earliest), lane.Operation, 0, ScheduleDependenceKind.Control);
+                    accessOps.Add(index, lane.Operation);
                 }
                 else throw new InvalidDataException("RAM access kind or SSA version differs from the BIR.");
             }
@@ -233,9 +244,9 @@ internal static class RamScheduleProjection
                     RamScheduledMemoryAccess to = memory.Accesses[dependency.To];
                     if (from.Bank == to.Bank && from.Region == to.Region &&
                         !order.NeedsCommitOrder(from.Order, to.Order, dependency.Hazard)) continue;
-                    edges.Add(new(accessOps[dependency.From], accessOps[dependency.To],
-                        from.OutputVersion is null ? 1 : 0, 0,
-                        from.OutputVersion is null ? ScheduleDependenceKind.EffectOrder : ScheduleDependenceKind.Control));
+                    Depend((accessOps[dependency.From], from.Cycle), accessOps[dependency.To],
+                        from.OutputVersion is null ? 1 : 0,
+                        from.OutputVersion is null ? ScheduleDependenceKind.EffectOrder : ScheduleDependenceKind.Control);
                 }
 
             string commitOp = Operation(commit, 0);

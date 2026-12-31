@@ -17,6 +17,9 @@ public sealed record CpuWindowTarget(ScheduleMemoryPortConstraint Memory, int Is
     ScheduleOperationProfile Address, ScheduleOperationProfile NextPc, ImmutableArray<ScheduleResourceCapacity> Units)
 {
     public ScheduleOperationProfile? OperandAddress { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OverlapNextPc { get; init; }
 }
 
 public sealed partial class BoundedRoslynHardwareFrontend
@@ -131,7 +134,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
                         var scheduled = EvaluateStepScheduleCandidate(stage, attemptId, pc, accumulator, frame.InitialImageSha256,
                             target.Memory, target.IssueIntervalCycles, target.MaximumWaitCycles, target.ClockDomain,
-                            target.PeriodPicoseconds, target.MemoryDelayPicoseconds, target.Address, target.NextPc, target.Units, token);
+                            target.PeriodPicoseconds, target.MemoryDelayPicoseconds, target.Address, target.NextPc, target.Units, token,
+                            overlapNextPc: target.OverlapNextPc);
                         var observed = new PinnedStaObservation(attemptId, stage.CanonicalBirSha256, stage.ImageSha256,
                             pc, accumulator, stage.Retirement.Reads.Select(r => new StaOracleRead(r.Address, r.Value)).ToImmutableArray(),
                             [new(stage.Retirement.Write.Address, stage.Retirement.Write.Value)],
@@ -210,7 +214,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 CpuWindowTopology.RequireDistinct(validation.Validated, checkedDesign.Validated, token,
                     program.OperandAddress is not null, target.Address.ResultLatencyCycles == 2 ? Slot("sta.form-address") : null,
                     program.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
-                    program.UsesEarlyOperandAddress());
+                    program.UsesEarlyOperandAddress(), program.Schedules[0]!.IsNextPcOverlapped());
                 shared = alternate;
                 sharedDesign = checkedDesign;
             }

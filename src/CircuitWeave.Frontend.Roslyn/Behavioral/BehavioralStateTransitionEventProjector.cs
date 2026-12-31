@@ -41,7 +41,7 @@ internal static class BehavioralStateTransitionEventProjector
     public static BehavioralStateTransitionProjectionResult Project(BehavioralFunctionBoundary function) =>
         ProjectCore(function, false);
 
-    internal static BehavioralStateTransitionProjectionResult ProjectCore(BehavioralFunctionBoundary function, bool immediate, bool sta = false)
+    internal static BehavioralStateTransitionProjectionResult ProjectCore(BehavioralFunctionBoundary function, bool immediate, bool sta = false, bool cma = false)
     {
         ArgumentNullException.ThrowIfNull(function);
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) ||
@@ -80,7 +80,13 @@ internal static class BehavioralStateTransitionEventProjector
                     { GuardValueId: null, InputVersion: 0, OutputVersion: 1 } store || store.Order <= high.Order))
                 return BehavioralStateTransitionProjectionResult.Refuse("Expected the ordered immediate pair and exact CPU state effects.");
         }
-        int maximumElements = immediate || sta ? 65536 : 4096;
+        if (cma && (immediate || sta || function.MemoryTargets is not [{ ElementCount: 65536, ElementOffset: 0,
+                CurrentVersion: 0, ElementType: { Width: 8, IsSigned: false }, InitialElements.Length: 65536 }] ||
+                function.Body.Blocks.Count != 1 || function.MemoryOperations is not [BehavioralMemoryReadOperation
+                    { GuardValueId: null, HoldValueId: null, InputVersion: 0 }] ||
+                function.StateTargets.Count != 2 || function.StateCommits.Count != 2))
+            return BehavioralStateTransitionProjectionResult.Refuse("Expected the bounded CMA state and fetch effects.");
+        int maximumElements = immediate || sta || cma ? 65536 : 4096;
         HashSet<string> regions = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, BehavioralMemoryRegionTarget> memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
         foreach (BehavioralMemoryRegionTarget? target in function.MemoryTargets)

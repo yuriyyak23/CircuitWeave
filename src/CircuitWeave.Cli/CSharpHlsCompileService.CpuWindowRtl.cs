@@ -34,8 +34,6 @@ public sealed record CpuWindowRtlCapture(Guid AttemptId, string ManifestSha256,
 
 public sealed partial class CSharpHlsCompileService
 {
-    private enum CpuRtlProfile { StartOnly, FirstWrite, AllBoundaries, MissingHighResponse }
-
     /// <summary>Observe both retained controllers through the approved external simulation transport.</summary>
     public static Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlAsync(
         CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
@@ -130,27 +128,10 @@ public sealed partial class CSharpHlsCompileService
         var checkpoint = OpenScheduledCpuWindowCheckpoint(store, manifestSha256, expected, token);
         byte[] image = checkpoint.InitialImage.ToArray();
         string source = Convert.ToHexStringLower(SHA256.HashData(checkpoint.StepSource.AsSpan()));
-        (ExternalSimulationScenario Scenario, CpuRtlProfile Profile) SelectScenario(CpuWindowPlan plan, string expectedPlan)
-        {
-            if (!ExternalSimulationDigests.IsSha256(expectedPlan))
-                throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "Missing independent scenario digest.");
-            var missing = CpuWindowRtlScenario.BuildWithMissingHighResponse(plan, image, expected.ExpectationSha256, token);
-            if (ExternalSimulationDigests.PlanSha256(missing) == expectedPlan)
-                return (missing, CpuRtlProfile.MissingHighResponse);
-            var baseline = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, token);
-            if (ExternalSimulationDigests.PlanSha256(baseline) == expectedPlan)
-                return (baseline, CpuRtlProfile.StartOnly);
-            var withHold = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, true, token);
-            if (ExternalSimulationDigests.PlanSha256(withHold) == expectedPlan)
-                return (withHold, CpuRtlProfile.FirstWrite);
-            var boundaries = CpuWindowRtlScenario.BuildWithBoundaryHolds(plan, image, expected.ExpectationSha256, token);
-            if (ExternalSimulationDigests.PlanSha256(boundaries) != expectedPlan)
-                throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "No supported CPU scenario matches the independent plan pin.");
-            return (boundaries, CpuRtlProfile.AllBoundaries);
-        }
-
-        var firstScenario = SelectScenario(checkpoint.Dedicated.Plan, dedicatedRequest.TestPlanDigest);
-        var secondScenario = SelectScenario(checkpoint.Shared.Plan, sharedRequest.TestPlanDigest);
+        var firstScenario = CpuWindowRtlProfiles.Select(checkpoint.Dedicated.Plan, image,
+            expected.ExpectationSha256, dedicatedRequest.TestPlanDigest, token);
+        var secondScenario = CpuWindowRtlProfiles.Select(checkpoint.Shared.Plan, image,
+            expected.ExpectationSha256, sharedRequest.TestPlanDigest, token);
         if (firstScenario.Profile != secondScenario.Profile)
             throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same pinned RTL scenario profile.");
         bool missingHighResponse = firstScenario.Profile == CpuRtlProfile.MissingHighResponse;

@@ -201,6 +201,8 @@ public static class CpuWindowRtlTraceReader
                 "sta.read-low" or "sta.read-high" or "sta.write-accumulator").ToDictionary(a => a.StartCycle, a => a.OperationId);
             int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
+            bool overlap = sta && schedule!.IsNextPcOverlapped();
+            bool storeAccepted = false;
             int addressIssue = sta
                 ? schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.form-address").StartCycle : -1;
             int? addressCapture = sta ? checked(addressIssue + addressLatency - 1) : null;
@@ -272,6 +274,11 @@ public static class CpuWindowRtlTraceReader
                         "Boundary hold changed pending CPU or bus state.");
                     row += 2;
                 }
+                if (overlap && c == pcCapture)
+                    Require(store && !storeAccepted, "Overlapped PC capture lacks the pending store.");
+                if (overlap && c == retire)
+                    Require(storeAccepted && prior["next_pc"] == frame.NextPc,
+                        "Overlapped retirement lacks an accepted store and captured PC.");
                 int next = row + 2;
                 Require(next < states.Length && scenario.Vectors[next].Inputs["clk"] == "1" &&
                     scenario.Vectors[next].Inputs["enable"] == "1" && scenario.Vectors[next].Inputs["reset"] == "0",
@@ -283,7 +290,15 @@ public static class CpuWindowRtlTraceReader
                     Require(states[next]["request"] == 0 && states[next]["write"] == 0 &&
                         states[next]["address"] == prior["address"] && states[next]["retired"] == 0,
                         "Discarded operand address changed NOP bus state or retired early.");
-                if (store) image[write!.Address] = write.Value;
+                if (overlap && c == pcCapture)
+                    Require(states[next]["pc"] == frame.ProgramCounter && states[next]["ordinal"] == (ulong)i &&
+                        states[next]["retired"] == 0 && states[next]["next_pc"] == frame.NextPc,
+                        "Overlapped PC capture committed architectural state early.");
+                if (store)
+                {
+                    image[write!.Address] = write.Value;
+                    storeAccepted = true;
+                }
                 row = next;
             }
             var retired = states[row];

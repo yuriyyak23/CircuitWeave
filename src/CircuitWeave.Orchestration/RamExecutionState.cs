@@ -63,7 +63,8 @@ public sealed class RamExecutionState
              reference.BankLayouts.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != plan.Banks.Length))
             throw Invalid();
         if (plan.MemorySchedule is { } schedule && (reference.BankLayouts.IsDefaultOrEmpty ||
-            !RamMemorySchedule.Create(schedule.Policy, reference.BankLayouts, reference.LoopBound, default, plan.Units)
+            !RamMemorySchedule.Create(schedule.Policy, reference.BankLayouts, reference.LoopBound, default, plan.Units,
+                reference.AreWriteGuardsDisjoint)
                 .SameSchedule(schedule))) throw Invalid();
         foreach (RamRegisterBank bank in plan.Banks)
         {

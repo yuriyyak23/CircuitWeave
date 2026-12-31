@@ -122,6 +122,8 @@ public static class CpuWindowRtlScenario
             var slots = schedule?.Certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
             int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
+            bool overlap = sta && schedule!.IsNextPcOverlapped();
+            bool storeAccepted = false;
             int? addressCapture = sta ? checked(slots!["sta.form-address"] + addressLatency - 1) : null;
             int? operandLowCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
                 ? checked(slots!["sta.read-low"] - 1) : null;
@@ -186,6 +188,11 @@ public static class CpuWindowRtlScenario
                 }
                 bool done = c == retire;
                 bool acceptingWrite = op == "sta.write-accumulator";
+                if (overlap && c == pcCapture)
+                    Require(acceptingWrite && !storeAccepted, $"overlapped PC capture lacks a store at {i}/{c}.");
+                if (overlap && done)
+                    Require(storeAccepted && state["next_pc"] == frame.NextPc,
+                        $"overlapped retirement lacks an accepted store and captured PC at {i}/{c}.");
                 if ((acceptingWrite && i == 0 && holdPendingWrite) ||
                     (holdBoundaries && (acceptingWrite || valid || done ||
                         pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
@@ -219,7 +226,14 @@ public static class CpuWindowRtlScenario
                     if (readHigh) state["address"] = unchecked((ushort)(pc + 2));
                     if (immediate) state["address"] = frame.NextPc;
                 });
-                if (acceptingWrite) image[write!.Address] = write.Value;
+                if (overlap && c == pcCapture)
+                    Require(state["pc"] == pc && state["ordinal"] == i && state["retired"] == 0 &&
+                        state["next_pc"] == frame.NextPc, $"early architectural PC or retirement at {i}/{c}.");
+                if (acceptingWrite)
+                {
+                    image[write!.Address] = write.Value;
+                    storeAccepted = true;
+                }
             }
             Require(responses.Count == 0 && Sha(image) == frame.ResultImageSha256, $"result image at {i}.");
             for (int wait = dispatch.Gaps[i]; wait > 0; wait--, edges++)

@@ -33,6 +33,9 @@ internal static class AdmittedStepHwirMaterializer
         int pcLatency = pcProfile.ResultLatencyCycles ?? 0;
         bool commonPool = addressUnit.ResourceId == pcUnit.ResourceId;
         bool share = commonPool && pcUnit.ResourceInstance == 0;
+        bool overlappedPc = plan.IsNextPcOverlapped();
+        if (overlappedPc && (window is null || !commonPool || share || pcUnit.ResourceInstance != 1))
+            throw new InvalidDataException("Overlapped next-PC requires a window and two lanes in one pool.");
         if (commonPool && window is null || addressUnit.ResourceInstance != 0 ||
             pcUnit.ResourceInstance is not (0 or 1) || !commonPool && pcUnit.ResourceInstance != 0 ||
             plan.Problem.Operations.Any(op =>
@@ -150,6 +153,7 @@ internal static class AdmittedStepHwirMaterializer
             duration = Select(nop, Constant(4, octet), duration, octet);
             ordinal = Op("add", octet, "cw_q_ordinal", Constant(1, octet));
         }
+        if (overlappedPc) pcSlot = And(valid, pcSlot);
         string retire = And(valid, done);
         if (window is not null)
         {
@@ -238,7 +242,8 @@ internal static class AdmittedStepHwirMaterializer
             if (earlyOperand && operand.ResultLatencyCycles != 2)
                 throw new InvalidDataException("Early operand address requires a two-cycle result.");
             string lowOffset = operand.ResultLatencyCycles == 2
-                ? Or(earlyOperand ? At(Slot(1) - 1) : IsStorePath(At(Slot(1) - 1)), readLow)
+                ? Or(earlyOperand ? At(Slot(1) - 1) : IsStorePath(At(Slot(1) - 1)),
+                    earlyOperand ? At(Slot(1)) : readLow)
                 : readLow;
             string offset = Select(lowOffset, Constant(1, word), Constant(2, word), word);
             string operandAddress = Op("add", word, "cw_q_pc", offset);
@@ -255,10 +260,12 @@ internal static class AdmittedStepHwirMaterializer
         if (restart is not null) busAddress = Select(restart, "cw_q_next_pc", busAddress, word);
         Drive("address", word, Select(launch, "cw_q_pc", busAddress, word));
 
-        // A shared instance may be unavailable across the store. Hold PC until its certified issue.
-        if (pcUnit.StartCycle + pcLatency != plan.RetirementCycle || pcUnit.StartCycle < Slot(3) + 1 ||
-            (!share && pcUnit.StartCycle != Slot(3) + 1))
-            throw new InvalidDataException("The selected PC reservation is outside the serial Step bus profile.");
+        // A shared instance may be unavailable across the store. The dedicated
+        // overlap writes a temporary result on the accepted store edge.
+        if (pcUnit.StartCycle + pcLatency != plan.RetirementCycle ||
+            (overlappedPc ? pcUnit.StartCycle + pcLatency - 1 != Slot(3) || pcUnit.StartCycle > Slot(3) :
+                pcUnit.StartCycle < Slot(3) + 1 || !share && pcUnit.StartCycle != Slot(3) + 1))
+            throw new InvalidDataException("The selected PC reservation is outside the Step bus profile.");
         Drive("pc", word, Select(retire, "cw_q_next_pc", "cw_q_pc", word), stage.ProgramCounter);
         Drive("next_pc", word, Select(pcSlot, pcResult, "cw_q_next_pc", word));
         Drive("cycles", octet, Select(retire, duration, "cw_q_cycles", octet));

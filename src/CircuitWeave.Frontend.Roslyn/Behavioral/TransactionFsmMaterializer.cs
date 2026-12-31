@@ -376,12 +376,26 @@ internal static partial class TransactionFsmMaterializer
                     ulong writable = 0;
                     foreach (var row in lane) writable |= Cells(row);
                     bool fixedCell = System.Numerics.BitOperations.IsPow2(writable);
+                    // A lane shared by guarded writes in one phase must select on
+                    // the guard as well as the phase. Other lanes retain their
+                    // original steering and node identities.
+                    bool sharedPhase = lane.GroupBy(row => row.Phase).Any(rows => rows.Count() > 1);
                     foreach (RamScheduledMemoryAccess? write in lane)
                     {
                         string pc = Pc(write.Phase);
-                        if (!fixedCell) address = Select(pc, Wire(write, write.Address), address, int32);
-                        data = Select(pc, Wire(write, write.Data), data, octet);
-                        active = Select(pc, write.Guard is { } guard ? Wire(write, guard) : one, active, bit);
+                        if (sharedPhase)
+                        {
+                            string enabled = write.Guard is { } guard ? Logic("and", pc, Wire(write, guard)) : pc;
+                            if (!fixedCell) address = Select(enabled, Wire(write, write.Address), address, int32);
+                            data = Select(enabled, Wire(write, write.Data), data, octet);
+                            active = Logic("or", active, enabled);
+                        }
+                        else
+                        {
+                            if (!fixedCell) address = Select(pc, Wire(write, write.Address), address, int32);
+                            data = Select(pc, Wire(write, write.Data), data, octet);
+                            active = Select(pc, write.Guard is { } guard ? Wire(write, guard) : one, active, bit);
+                        }
                     }
                     for (int i = 0; i < next.Length; i++)
                         if ((writable & (1UL << i)) != 0)

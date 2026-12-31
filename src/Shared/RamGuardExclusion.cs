@@ -22,9 +22,18 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
     }
 
     internal bool Disjoint(string? left, int leftOrder, string? right, int rightOrder,
-        string leftAddress, string rightAddress)
+        string leftAddress, string rightAddress) =>
+        DisjointCore(left, leftOrder, right, rightOrder, leftAddress, rightAddress, guardOnly: false);
+
+    // Prove mutual exclusion of the predicates alone. Address separation is
+    // deliberately unavailable to callers that need a single physical lane.
+    internal bool GuardsDisjoint(string left, int leftOrder, string right, int rightOrder) =>
+        DisjointCore(left, leftOrder, right, rightOrder, "", "", guardOnly: true);
+
+    private bool DisjointCore(string? left, int leftOrder, string? right, int rightOrder,
+        string leftAddress, string rightAddress, bool guardOnly)
     {
-        if (left is null && right is null && (leftAddress == rightAddress ||
+        if (!guardOnly && left is null && right is null && (leftAddress == rightAddress ||
             addressNode(leftAddress) is null && addressNode(rightAddress) is null)) return false;
         int remaining = 64, atoms = 0;
         ulong feasible = ulong.MaxValue;
@@ -32,6 +41,7 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
         Dictionary<(string, string), (ulong Less, ulong Greater)>? comparisons = null;
         Dictionary<string, (int Order, ulong Mask)> values = new(StringComparer.Ordinal);
         if (!Resolve(left, leftOrder, out ulong a) || !Resolve(right, rightOrder, out ulong b)) return false;
+        if (guardOnly) return (a & b & feasible) == 0;
         int splits = 7, bitBudget = 256;
         Dictionary<(string Id, int Bit), (int Order, ulong Value, ulong Carry)>? bitRows = null;
         return Separate(leftAddress, leftOrder, rightAddress, rightOrder, a & b);

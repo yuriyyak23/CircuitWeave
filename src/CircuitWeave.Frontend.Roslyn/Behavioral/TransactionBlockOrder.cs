@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using CircuitWeave.Frontend;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
@@ -618,6 +619,21 @@ internal sealed record TransactionBlockOrder(
             throw new InvalidDataException("RAM forwarding requires an ordered write/read pair in one bank.");
         return MayConflict(write, write.GuardValueId, read, read.GuardValueId);
     }
+
+    // Sharing a single write lane requires mutually exclusive enables, even
+    // when the addresses are provably different. Only inspect the guards.
+    internal bool WritesDisjoint(int earlier, int later) =>
+        earlier < later && Effects.GetValueOrDefault(earlier) is BehavioralMemoryWriteOperation first &&
+        Effects.GetValueOrDefault(later) is BehavioralMemoryWriteOperation second &&
+        first.BlockId == second.BlockId && first.TargetId == second.TargetId &&
+        first.GuardValueId is { } a && second.GuardValueId is { } b && a != b &&
+        Guards?.GuardsDisjoint(a, first.Order, b, second.Order) == true;
+
+    internal static bool AreWriteGuardsDisjoint(ImmutableArray<RamControlPhase> phases,
+        IReadOnlyDictionary<string, TransactionBlockOrder> orders, int phase, int earlier, int later) =>
+        phase > 0 && phase <= phases.Length && phases[phase - 1].Phase == phase &&
+        orders.TryGetValue(phases[phase - 1].Block, out TransactionBlockOrder? order) &&
+        order.WritesDisjoint(earlier, later);
 
     // Only the local scheduling edge is optional. The physical commit,
     // lane reservations and serialized memory-version graph remain intact.

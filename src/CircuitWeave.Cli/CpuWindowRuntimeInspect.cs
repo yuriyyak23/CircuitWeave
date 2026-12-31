@@ -53,11 +53,13 @@ internal static partial class CpuWindowInspectCommand
 
     internal static async Task<int> RunRuntimeAsync(string[] args)
     {
-        bool includeRtl = args.Where((_, i) => i >= 2 && i % 2 == 0)
-            .Any(name => name is "--rtl-capture" or "--rtl-capture-sha256");
-        var options = includeRtl
-            ? CaptureOptions(args, "--runtime-state", "--step-trace", "--rtl-capture")
-            : CaptureOptions(args, "--runtime-state", "--step-trace");
+        var optionNames = args.Where((_, i) => i >= 2 && i % 2 == 0).ToArray();
+        bool includeRtl = optionNames.Any(name => name is "--rtl-capture" or "--rtl-capture-sha256");
+        bool requireRetentionReport = optionNames.Any(name => name is "--retention-report" or "--retention-report-sha256");
+        List<string> files = ["--runtime-state", "--step-trace"];
+        if (includeRtl) files.Add("--rtl-capture");
+        if (requireRetentionReport) files.Add("--retention-report");
+        var options = CaptureOptions(args, files.ToArray());
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
         {
@@ -83,6 +85,8 @@ internal static partial class CpuWindowInspectCommand
             if (Compare(snapshot.SharedObservations) != totalCycles)
                 throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-HWIR",
                     "The dedicated and shared HWIR must match the same source retirements and cycle total.");
+            if (requireRetentionReport)
+                CheckRetentionReport(options, snapshot, totalCycles, token);
             object? rtlObservations = null;
             if (includeRtl)
             {
@@ -113,12 +117,24 @@ internal static partial class CpuWindowInspectCommand
                 totalArchitecturalCycles = totalCycles, retirementCount = snapshot.Observations.Length,
                 sourceTraceMatch = true, liveCapture = "NotRun", qualification = "NotRun"
             };
-            string json = includeRtl ? JsonSerializer.Serialize(new
-            {
-                schemaVersion = "cw.cpu-window-runtime-inspection/v2",
-                scope = "CandidateOnly", runtime = report, rtlObservations,
-                qualification = "NotRun", physicalPpa = "NotRun"
-            }) : JsonSerializer.Serialize(report);
+            string json;
+            if (requireRetentionReport)
+                json = JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw.cpu-window-runtime-inspection/v3",
+                    scope = "CandidateOnly", runtime = report, rtlObservations,
+                    retentionReportSha256 = options["--retention-report-sha256"],
+                    retentionEvidenceMatch = true, qualification = "NotRun", physicalPpa = "NotRun"
+                });
+            else if (includeRtl)
+                json = JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw.cpu-window-runtime-inspection/v2",
+                    scope = "CandidateOnly", runtime = report, rtlObservations,
+                    qualification = "NotRun", physicalPpa = "NotRun"
+                });
+            else
+                json = JsonSerializer.Serialize(report);
             CpuWindowCheckpointStore.Recheck(store, address, token);
             token.ThrowIfCancellationRequested();
             Console.WriteLine(json);
