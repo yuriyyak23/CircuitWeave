@@ -2038,7 +2038,10 @@ internal sealed partial class RamInductionAddress
             extension.ScalarConversion is not ("ZeroExtend" or "SignExtend") ||
             extension.ScalarOperands.IsDefault || extension.ScalarOperands is not [var value]) return false;
         int before = extension.Order;
+        // The last narrow type determines the extension. Reinterpretation
+        // changes the signedness of the preceding value, keeping all bits.
         string? stored = null;
+        string? expected = null;
         for (int remaining = 16; remaining > 0; remaining--)
         {
             token.ThrowIfCancellationRequested();
@@ -2050,7 +2053,21 @@ internal sealed partial class RamInductionAddress
             if (node.Order >= before || node.TypeIdentity is not ("s8" or "u8" or "s16" or "u16") ||
                 node.ScalarOperands.IsDefault || node.ScalarOperands is not [var input]) return false;
             stored ??= node.TypeIdentity;
-            if (node.TypeIdentity != stored) return false;
+            if (expected is not null && node.TypeIdentity != expected) return false;
+            expected = node.TypeIdentity;
+            if (node.Opcode == "Convert" && node.ScalarConversion == "Reinterpret")
+            {
+                expected = node.TypeIdentity switch
+                {
+                    "s8" => "u8", "u8" => "s8",
+                    "s16" => "u16", "u16" => "s16",
+                    _ => null
+                };
+                if (expected is null) return false;
+                before = node.Order;
+                value = input;
+                continue;
+            }
             if (node.Opcode == "Copy")
             {
                 before = node.Order;

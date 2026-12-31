@@ -208,14 +208,20 @@ public static class ScheduleCertificateVerifier
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(digestInput.ToString())));
     }
 
+    // The serial CPU composer has at most 64 blocks of nine operations each.
+    // Keep the general-purpose certificate and enabled-cycle limits unchanged.
+    internal static ScheduleCertificateCheck VerifyCpuWindow(ScheduleProblemInput problem,
+        ScheduleCertificate certificate, CancellationToken token) =>
+        VerifyCore(problem, certificate, null, token, cpuWindow: true);
+
     private static ScheduleCertificateCheck VerifyCore(ScheduleProblemInput? problem,
         ScheduleCertificate? certificate, IReadOnlyDictionary<string, ResourceDescriptor>? descriptors,
-        CancellationToken token, bool periodicEnabled = false)
+        CancellationToken token, bool periodicEnabled = false, bool cpuWindow = false)
     {
         token.ThrowIfCancellationRequested();
         bool enabled = descriptors is not null;
-        int maxOperations = enabled ? 1024 : MaxOperations;
-        int maxDependences = enabled ? 16384 : MaxDependences;
+        int maxOperations = enabled ? 1024 : cpuWindow ? 64 * 9 : MaxOperations;
+        int maxDependences = enabled ? 16384 : cpuWindow ? 64 * 20 : MaxDependences;
         int maxResources = enabled ? 128 : MaxResources;
         if (problem is null || certificate is null)
             return Refuse("Problem or schedule certificate is null.");
@@ -380,6 +386,21 @@ public static class ScheduleCertificateVerifier
         if (!check.Feasible)
             throw new InvalidDataException(check.Refusal ?? "Schedule certificate is infeasible.");
 
+        return BuildCalendar(problem, certificate);
+    }
+
+    internal static IReadOnlyList<ScheduleResourceCalendarEntry> MakeCpuWindowCalendar(
+        ScheduleProblemInput problem, ScheduleCertificate certificate, CancellationToken token)
+    {
+        var check = VerifyCpuWindow(problem, certificate, token);
+        if (!check.Feasible)
+            throw new InvalidDataException(check.Refusal ?? "Invalid dispatcher resource overlap.");
+        return BuildCalendar(problem, certificate);
+    }
+
+    private static IReadOnlyList<ScheduleResourceCalendarEntry> BuildCalendar(
+        ScheduleProblemInput problem, ScheduleCertificate certificate)
+    {
         Dictionary<string, ScheduleOperationProfile> operations = problem.Operations
             .ToDictionary(operation => operation.Id, StringComparer.Ordinal);
         return certificate.Assignments

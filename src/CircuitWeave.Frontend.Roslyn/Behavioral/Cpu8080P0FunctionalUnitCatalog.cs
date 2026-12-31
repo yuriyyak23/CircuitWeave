@@ -25,6 +25,10 @@ public static class Cpu8080P0FunctionalUnitCatalog
     public static BehavioralScheduleFunctionalUnitCatalog Shared { get; } =
         Create("shared");
 
+    /// <summary>Optional shared target rows for opposite operand orders of the same comparator.</summary>
+    public static ImmutableArray<BehavioralScheduleFunctionalUnitSpec> SharedOrderPools { get; } =
+        Cpu8080P0ResourceCatalog.SharedOrderPools();
+
     /// <summary>Build a value graph for an admitted pure slice using explicit target rows.</summary>
     public static ScheduleProblemBuildResult BuildProblem(BehavioralScheduleProjectionResult? admission,
         string variant, string clockDomain, long clockPeriodPicoseconds,
@@ -41,9 +45,7 @@ public static class Cpu8080P0FunctionalUnitCatalog
     }
 
     /// <summary>
-    /// Binds a pure projection for physical allocation. Explicitly pinned data
-    /// muxes are available to the allocator even before it rewrites a Boolean
-    /// select over comparisons. No speculative operations enter the source BIR.
+    /// Binds a pure projection and exposes pinned input muxes for physical allocation.
     /// </summary>
     public static BehavioralScheduleCatalogBindingResult BindForAllocation(
         BehavioralScheduleProjectionResult? admission, string variant,
@@ -61,9 +63,23 @@ public static class Cpu8080P0FunctionalUnitCatalog
         if (variant is not ("dedicated" or "shared"))
             return BehavioralScheduleCatalogBindingResult.Reject("Unknown 8080 FU variant.");
         var catalog = variant == "dedicated" ? Dedicated : Shared;
-        if (target is null || target.Count == 0 ||
-            target.Any(pair => pair.Value is null || !catalog.Units.Any(unit => unit.ResourceId == pair.Key)))
+        if (target is null || target.Count == 0 || target.Any(pair => pair.Value is null))
             return BehavioralScheduleCatalogBindingResult.Reject("Expected explicit target rows for the selected 8080 FU variant.");
+
+        if (variant == "shared")
+        {
+            var pools = SharedOrderPools.Where(pool => target.ContainsKey(pool.ResourceId)).ToArray();
+            if (pools.Length != 0)
+            {
+                var pooledSignatures = pools.SelectMany(pool => pool.Signatures).ToHashSet(StringComparer.Ordinal);
+                var separate = catalog.Units.Where(unit => !unit.Signatures.Any(pooledSignatures.Contains));
+                catalog = catalog with { Units = [.. separate, .. pools] };
+            }
+        }
+        // This also rejects a target that supplies a pool alongside any of
+        // the separate resources it replaces.
+        if (target.Any(pair => !catalog.Units.Any(unit => unit.ResourceId == pair.Key)))
+            return BehavioralScheduleCatalogBindingResult.Reject("Unknown or conflicting resource in the selected 8080 FU variant.");
 
         var units = catalog.Units.Select(unit => target.TryGetValue(unit.ResourceId, out var pin)
             ? unit with
@@ -76,21 +92,38 @@ public static class Cpu8080P0FunctionalUnitCatalog
             }
             : unit).ToImmutableArray();
         var binding = (catalog with { Units = units }).BindOperations(operations);
-        if (!binding.Accepted || !includeOperandMuxes ||
-            !binding.TimingBindings.Any(row => row.Signature == SelectSignature("bool")))
-            return binding;
+        if (!binding.Accepted || !includeOperandMuxes) return binding;
 
-        // BindOperations validates even unused target rows. Only supplement
-        // the routing catalog, never the resources of the logical STA graph.
-        var timing = binding.TimingBindings.ToBuilder();
-        var resources = binding.Resources.ToBuilder();
+        // Only add explicitly pinned routes for types that can occur at
+        // the inputs of a selected comparison, shift or conversion.
+        var signatures = binding.TimingBindings.Select(row => row.Signature).ToHashSet(StringComparer.Ordinal);
+        var routeTypes = new HashSet<string>(StringComparer.Ordinal);
         foreach (string type in Cpu8080P0ResourceCatalog.ComparisonTypes)
         {
+            if (signatures.Contains(SelectSignature("bool")) &&
+                Cpu8080P0ResourceCatalog.ComparisonSignatures(type).Any(signatures.Contains))
+                routeTypes.Add(type);
+            if (type != "bool" && signatures.Contains(SelectSignature(type)) &&
+                (signatures.Contains(BehavioralScheduleOperationSignature.Create("ShiftLeft", type, [type, "int"])) ||
+                 signatures.Contains(BehavioralScheduleOperationSignature.Create("ShiftRight", type, [type, "int"]))))
+                routeTypes.Add("int");
+        }
+        foreach (var signature in signatures)
+        {
+            if (!signature.StartsWith("Convert.", StringComparison.Ordinal)) continue;
+            // These are exact, unary signatures from the selected catalog.
+            int colon = signature.IndexOf(':');
+            int open = signature.IndexOf('(');
+            string destination = signature[(colon + 1)..open];
+            if (signatures.Contains(SelectSignature(destination)))
+                routeTypes.Add(signature[(open + 1)..^1]);
+        }
+        var timing = binding.TimingBindings.ToBuilder();
+        var resources = binding.Resources.ToBuilder();
+        foreach (string type in routeTypes)
+        {
             string signature = SelectSignature(type);
-            if (timing.Any(row => row.Signature == signature)) continue;
-            string equal = BehavioralScheduleOperationSignature.Create("Equal", "bool", [type, type]);
-            string less = BehavioralScheduleOperationSignature.Create("LessThan", "bool", [type, type]);
-            if (!binding.TimingBindings.Any(row => row.Signature == equal || row.Signature == less)) continue;
+            if (signatures.Contains(signature)) continue;
             var matches = units.Where(unit => unit.Signatures.Contains(signature, StringComparer.Ordinal)).ToArray();
             if (matches is not [var unit] || unit.Family != "select" ||
                 resources.Any(row => row.Id == unit.ResourceId))

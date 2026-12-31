@@ -46,9 +46,12 @@ public static class HwScalarReferenceEvaluator
                 arguments.Count == 2 && arguments[0].Type == arguments[1].Type &&
                 (operation.Opcode == "eq" || (operation.Opcode == "lt_signed") ==
                     (arguments[0].Type.Signedness == HwSignedness.Signed)),
-            "shl64_mask6" or "lshr64_mask6" => operation.ResultType == new HwBitVectorType(64) &&
+            "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" => operation.ResultType == new HwBitVectorType(64) &&
                 arguments.Count == 2 && arguments[0].Type == operation.ResultType &&
-                arguments[1].Type == new HwBitVectorType(32),
+                arguments[1].Type is { } countType &&
+                (countType == new HwBitVectorType(32) || countType == new HwBitVectorType(64)),
+            "mux" => arguments.Count == 3 && arguments[0].Type == new HwBitVectorType(1) &&
+                arguments[1].Type == operation.ResultType && arguments[2].Type == operation.ResultType,
             "add" or "sub" or "mul" or "and" or "or" or "xor" => BinaryEqual(),
             "divw32_trunc0" => operation.ResultType == new HwBitVectorType(32) &&
                 arguments.Count == 2 && arguments.All(x => x.Type == new HwBitVectorType(32)),
@@ -81,6 +84,7 @@ public static class HwScalarReferenceEvaluator
             "lt_unsigned" => arguments[0].Bits < arguments[1].Bits ? 1 : 0,
             "shl64_mask6" => arguments[0].Bits << (int)(arguments[1].Bits & 63),
             "lshr64_mask6" => arguments[0].Bits >> (int)(arguments[1].Bits & 63),
+            "ashr64_mask6" => SignExtend(arguments[0]) >> (int)(arguments[1].Bits & 63),
             "add" => arguments[0].Bits + arguments[1].Bits,
             "sub" => arguments[0].Bits - arguments[1].Bits,
             "mul" => arguments[0].Bits * arguments[1].Bits,
@@ -92,6 +96,7 @@ public static class HwScalarReferenceEvaluator
             "shl32_mask5" => arguments[0].Bits << (int)(arguments[1].Bits & 31),
             "lshr32_mask5" => arguments[0].Bits >> (int)(arguments[1].Bits & 31),
             "ashr32_mask5" => SignExtend(arguments[0]) >> (int)(arguments[1].Bits & 31),
+            "mux" => arguments[0].Bits.IsZero ? arguments[2].Bits : arguments[1].Bits,
             "not" => ~arguments[0].Bits,
             "trunc" or "zext" or "bitcast" => arguments[0].Bits,
             "sext" => SignExtend(arguments[0]),

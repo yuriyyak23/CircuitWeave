@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -71,16 +72,18 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             request = Freeze(request);
             Validate(request, _timeout);
             ExternalSimulationScenario scenario = request.Scenario!;
+            bool cpu = IsCpu(scenario);
+            int planLimit = cpu ? 33_554_432 : 4_194_304;
             string canonicalPlan = ExternalSimulationDigests.Plan(scenario);
             planHash = ExternalSimulationDigests.Text(canonicalPlan);
-            if (Encoding.UTF8.GetByteCount(canonicalPlan) > 4_194_304)
+            if (Encoding.UTF8.GetByteCount(canonicalPlan) > planLimit)
                 throw new SimulationRefusal("CWEXT03-PLAN-SIZE",
-                    "Canonical reference vector fixture exceeds four MiB.");
+                    "Canonical reference vector fixture exceeds the profile budget.");
             clockHash = ExternalSimulationDigests.ClockSha256(scenario);
 
             // Bounded, strict hash check before writing any tool input.
-            sourceHash = HashPinnedFile(request.SourcePath, request.SourceSha256);
-            rtlHash = HashPinnedFile(request.RtlPath, request.RtlSetDigest);
+            sourceHash = HashPinnedFile(request.SourcePath, request.SourceSha256, cpu);
+            rtlHash = HashPinnedFile(request.RtlPath, request.RtlSetDigest, cpu);
 
             // The workspace is supplied only after explicit user/host approval.
             runDirectory = Path.Combine(request.WorkingDirectory,
@@ -91,23 +94,25 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                     UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             string rtlCopy = Path.Combine(runDirectory, "candidate.sv");
             File.Copy(request.RtlPath, rtlCopy, overwrite: false);
-            if (HashPinnedFile(rtlCopy, rtlHash) != rtlHash)
+            if (HashPinnedFile(rtlCopy, rtlHash, cpu) != rtlHash)
                 throw new SimulationRefusal("CWEXT03-STALE", "RTL copy changed.");
             string tb = Path.Combine(runDirectory, "cw_ext03_tb.sv");
             string harness = BuildHarness(request.TopModule, scenario,
                 request.RequestedWaveformFormats.Count != 0);
+            if (Encoding.UTF8.GetByteCount(harness) > (cpu ? 16_777_216 : 4_194_304))
+                throw new SimulationRefusal("CWEXT03-HARNESS-SIZE", "Harness exceeds profile budget.");
             File.WriteAllText(tb, harness, new UTF8Encoding(false));
             tbHash = ExternalSimulationDigests.Text(harness);
 
             // Inert cocotb v2 driver and exact vector fixture are generated for a separately
             // qualified cocotb run. This adapter never executes nested Python or make.
             string driver = Path.Combine(runDirectory, "cw_ext03_driver.py");
-            string driverText = CocotbScenarioDriver.Source;
+            string driverText = cpu ? CocotbScenarioDriver.SourceCpuWindow : CocotbScenarioDriver.Source;
             File.WriteAllText(driver, driverText, new UTF8Encoding(false));
             driverHash = ExternalSimulationDigests.Text(driverText);
             string planFile = Path.Combine(runDirectory, "cw_ext03_plan.json");
             File.WriteAllText(planFile, canonicalPlan, new UTF8Encoding(false));
-            if (HashGeneratedFile(planFile, 4_194_304) != planHash)
+            if (HashGeneratedFile(planFile, cpu ? 33_554_432 : 4_194_304) != planHash)
                 throw new SimulationRefusal("CWEXT03-STALE",
                     "Reference vector fixture changed while writing.");
 
@@ -119,7 +124,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 // digest and transcript must describe the exact submitted command.
                 ReadOnlyCollection<string> immutableArgs = Array.AsReadOnly(arguments.ToArray());
                 ExternalSimulationToolCommand command = new ExternalSimulationToolCommand(pin.ToolId, immutableArgs,
-                    runDirectory, _timeout);
+                    runDirectory, _timeout) { MaxCapturedCharacters = cpu && stage == "vvp-execute" ? 2_097_152 : 262_144 };
                 string argsSha = ExternalSimulationDigests.Text(
                     JsonSerializer.Serialize(immutableArgs));
                 ExternalSimulationToolResult? result = await _transport.ExecuteAsync(command, cancellationToken)
@@ -129,7 +134,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 lastExit = result.ExitCode;
                 truncated |= result.Truncated;
                 if (result.StandardOutput is null || result.StandardError is null ||
-                    result.StandardOutput.Length > 262_144 || result.StandardError.Length > 262_144)
+                    result.StandardOutput.Length > command.MaxCapturedCharacters || result.StandardError.Length > command.MaxCapturedCharacters)
                 {
                     truncated = true;
                     throw new SimulationRefusal("CWEXT03-OUTPUT", "Output missing or unbounded.");
@@ -178,17 +183,17 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             string output = Path.Combine(runDirectory, "simulation.vvp");
             await Run("iverilog-compile", request.Iverilog!, "-g2012", "-s",
                 "cw_ext03_tb", "-o", output, rtlCopy, tb);
-            bytecodeHash = HashGeneratedFile(output, 4_194_304);
+            bytecodeHash = HashGeneratedFile(output, cpu ? 67_108_864 : 4_194_304);
             // Reject any stale/tampered source or harness after compiler execution.
             RequireUnchanged(request, sourceHash, rtlHash, rtlCopy, tb, tbHash,
-                driver, driverHash, planFile, planHash);
+                driver, driverHash, planFile, planHash, cpu);
 
             ExternalSimulationToolResult execution = await Run("vvp-execute", request.Vvp!, "-n", output);
             reportHash = ExternalSimulationDigests.Text(execution.StandardOutput);
-            if (HashGeneratedFile(output, 4_194_304) != bytecodeHash)
+            if (HashGeneratedFile(output, cpu ? 67_108_864 : 4_194_304) != bytecodeHash)
                 throw new SimulationRefusal("CWEXT03-STALE", "Runtime bytecode changed.");
             RequireUnchanged(request, sourceHash, rtlHash, rtlCopy, tb, tbHash,
-                driver, driverHash, planFile, planHash);
+                driver, driverHash, planFile, planHash, cpu);
 
             if (request.RequestedWaveformFormats.Count != 0)
             {
@@ -262,6 +267,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             throw new SimulationRefusal("CWEXT03-HOST", "Approved Linux and finite timeout required.");
         if (r is null || r.Scenario is null || r.RequestedWaveformFormats is null)
             throw new SimulationRefusal("CWEXT03-REQUEST", "Incomplete simulation request.");
+        bool cpu = IsCpu(r.Scenario);
         CheckPath(r.SourcePath, file: true);
         CheckPath(r.RtlPath, file: true);
         CheckPath(r.WorkingDirectory, file: false);
@@ -272,16 +278,17 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             !ExternalSimulationDigests.IsSha256(r.TestPlanDigest) ||
             !ExternalSimulationDigests.IsSha256(r.TimingContractDigest) ||
             r.Scenario.Vectors is null || r.Scenario.Ports is null ||
-            r.Scenario.Vectors.Count is < 1 or > 4096 ||
-            r.Scenario.Ports.Count is < 2 or > 16 ||
+            (cpu ? r.Scenario.Vectors.Count is < 2 or > 32768 : r.Scenario.Vectors.Count is < 1 or > 4096) ||
+            (cpu ? r.Scenario.Ports.Count != 21 : r.Scenario.Ports.Count is < 2 or > 16) ||
             r.TopModule is null || r.TopModule.Length > 128 ||
             !Identifier.IsMatch(r.TopModule))
             throw new SimulationRefusal("CWEXT03-REQUEST", "Missing digest or unsupported scenario.");
-        if (r.RequestedWaveformFormats.Count > 1 ||
+        if ((cpu && (!r.Scenario.Clocked || r.RequestedWaveformFormats.Count != 0)) ||
+            r.RequestedWaveformFormats.Count > 1 ||
             (r.RequestedWaveformFormats.Count == 1 &&
              r.RequestedWaveformFormats[0] != "vcd"))
             throw new SimulationRefusal("CWEXT03-WAVEFORM", "Only no waveform or vcd is supported.");
-        if (r.Scenario.ClockContractText != (r.Scenario.Clocked
+        if (!cpu && r.Scenario.ClockContractText != (r.Scenario.Clocked
                 ? "posedge-clk;active-high-synchronous-reset;sample=1ns"
                 : "none;sample=1ns"))
             throw new SimulationRefusal("CWEXT03-PLAN", "Plan or clock contract hash mismatch.");
@@ -301,7 +308,8 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 p.Name.Length > 64 || !Identifier.IsMatch(p.Name) ||
                 p.Width is < 1 or > 64 || !Enum.IsDefined(p.Direction)) ||
             ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != ports.Count ||
-            ports.Count(p => p.Direction == ExternalSimulationDirection.Output) != 1 ||
+            (cpu ? !ports.OrderBy(p => p.Name, StringComparer.Ordinal).SequenceEqual(ExternalSimulationDigests.CpuWindowPorts.OrderBy(p => p.Name, StringComparer.Ordinal)) :
+                ports.Count(p => p.Direction == ExternalSimulationDirection.Output) != 1) ||
             ports.All(p => p.Direction != ExternalSimulationDirection.Input) ||
             ports.Any(p => p.Name == "cw_ext03_tb"))
             throw new SimulationRefusal("CWEXT03-PORTS",
@@ -312,7 +320,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             .ToDictionary(p => p.Name, p => p.Width, StringComparer.Ordinal);
         if (r.Scenario.Clocked &&
             (!inputs.TryGetValue("clk", out int clk) || clk != 1 ||
-             !inputs.TryGetValue("rst", out int rst) || rst != 1 ||
+             !inputs.TryGetValue(cpu ? "reset" : "rst", out int rst) || rst != 1 ||
              r.Scenario.Vectors.Count < 3))
             throw new SimulationRefusal("CWEXT03-CLOCK", "Clock/reset trace is incomplete.");
         foreach (ExternalSimulationVector? v in r.Scenario.Vectors)
@@ -331,6 +339,9 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             throw new SimulationRefusal("CWEXT03-PLAN", "Plan or clock contract hash mismatch.");
         if (r.Scenario.Clocked)
         {
+            string resetName = cpu ? "reset" : "rst";
+            if (cpu && (r.Scenario.Vectors[0].Inputs["clk"] != "1" || r.Scenario.Vectors[0].Inputs[resetName] != "1"))
+                throw new SimulationRefusal("CWEXT03-CLOCK", "CPU window must begin with a reset rising edge.");
             string priorClock = "0";
             bool resetEdge = false, normalEdgeAfterReset = false;
             foreach (ExternalSimulationVector vector in r.Scenario.Vectors)
@@ -338,7 +349,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 string currentClock = vector.Inputs["clk"];
                 if (priorClock == "0" && currentClock == "1")
                 {
-                    if (vector.Inputs["rst"] == "1") resetEdge = true;
+                    if (vector.Inputs[resetName] == "1") resetEdge = true;
                     else if (resetEdge) normalEdgeAfterReset = true;
                 }
                 priorClock = currentClock;
@@ -348,6 +359,17 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                     "Clocked vectors must exercise a reset rising edge followed by a non-reset rising edge.");
         }
     }
+
+    private static bool ValidAggregateHex(string value, int bits)
+    {
+        if (value.Length != (bits + 3) / 4 || value.Any(c => !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))))
+            return false;
+        BigInteger number = BigInteger.Parse("0" + value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        return (number >> bits).IsZero;
+    }
+
+    private static bool IsCpu(ExternalSimulationScenario scenario) =>
+        string.Equals(scenario.ClockContractText, ExternalSimulationDigests.CpuWindowClockContract, StringComparison.Ordinal);
 
     private static bool ValidHex(string? value, int bits)
     {
@@ -376,9 +398,9 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
         }
     }
 
-    private static string HashPinnedFile(string path, string expected)
+    private static string HashPinnedFile(string path, string expected, bool cpu)
     {
-        string actual = HashGeneratedFile(path, 1_048_576);
+        string actual = HashGeneratedFile(path, cpu ? 8_388_608 : 1_048_576);
         if (actual != expected)
             throw new SimulationRefusal("CWEXT03-STALE", "Pinned file has changed: " + Path.GetFileName(path));
         return actual;
@@ -395,14 +417,15 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
 
     private static void RequireUnchanged(ExternalSimulationRequest r, string sourceHash,
         string rtlHash, string rtlCopy, string tb, string tbHash, string driver,
-        string driverHash, string planFile, string planHash)
+        string driverHash, string planFile, string planHash, bool cpu)
     {
-        HashPinnedFile(r.SourcePath, sourceHash);
-        HashPinnedFile(r.RtlPath, rtlHash);
-        HashPinnedFile(rtlCopy, rtlHash);
-        HashPinnedFile(tb, tbHash);
-        HashPinnedFile(driver, driverHash);
-        if (HashGeneratedFile(planFile, 4_194_304) != planHash)
+        HashPinnedFile(r.SourcePath, sourceHash, cpu);
+        HashPinnedFile(r.RtlPath, rtlHash, cpu);
+        HashPinnedFile(rtlCopy, rtlHash, cpu);
+        if (HashGeneratedFile(tb, cpu ? 16_777_216 : 1_048_576) != tbHash)
+            throw new SimulationRefusal("CWEXT03-STALE", "Harness changed.");
+        HashPinnedFile(driver, driverHash, false);
+        if (HashGeneratedFile(planFile, cpu ? 33_554_432 : 4_194_304) != planHash)
             throw new SimulationRefusal("CWEXT03-STALE",
                 "Canonical independent vector plan changed during simulation.");
     }
@@ -413,7 +436,8 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
     private static string BuildHarness(string top, ExternalSimulationScenario scenario, bool vcd)
     {
         ExternalSimulationPort[] ports = scenario.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
-        ExternalSimulationPort output = ports.Single(p => p.Direction == ExternalSimulationDirection.Output);
+        ExternalSimulationPort[] outputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Output).ToArray();
+        string output = outputs.Length == 1 ? outputs[0].Name : "{" + string.Join(",", outputs.Select(p => p.Name)) + "}";
         StringBuilder sb = new StringBuilder("`timescale 1ns/1ps\nmodule cw_ext03_tb;\n");
         foreach (ExternalSimulationPort? port in ports)
             sb.Append(port.Direction == ExternalSimulationDirection.Input ? "reg " : "wire ")
@@ -430,7 +454,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 sb.Append(' ').Append(port.Name).Append(" = ").Append(port.Width)
                     .Append("'h").Append(scenario.Vectors[i].Inputs[port.Name]).Append(";\n");
             sb.Append(" #1; $display(\"CWEXT03|").Append(i)
-                .Append("|%h\", ").Append(output.Name).Append(");\n");
+                .Append("|%h\", ").Append(output).Append(");\n");
         }
         // Icarus 12 emits a `$finish called at ...` informational line to stdout,
         // which is outside the strict sample protocol. The return variant keeps
@@ -442,7 +466,8 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
     private static IReadOnlyList<ExternalSimulationSample> ParseTrace(
         string stdout, ExternalSimulationScenario scenario, bool requestedVcd)
     {
-        ExternalSimulationPort output = scenario.Ports.Single(p => p.Direction == ExternalSimulationDirection.Output);
+        var outputs = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Output).OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        int width = outputs.Sum(p => p.Width);
         // Icarus prints one fixed informational line when $dumpfile is enabled.
         // Reject every other extraneous stdout line, even when values would match.
         string[] lines = stdout.Split('\n');
@@ -460,10 +485,10 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             if (!match.Success || match.Groups[1].Value != i.ToString(CultureInfo.InvariantCulture))
                 throw new SimulationRefusal("CWEXT03-TRACE", "Missing/duplicate/out-of-order trace sample.");
             string actual = match.Groups[2].Value.ToLowerInvariant();
-            if (!ValidHex(actual, output.Width))
+            if (!ValidAggregateHex(actual, width))
                 throw new SimulationRefusal("CWEXT03-UNKNOWN",
                     "X/Z, overwide or malformed RTL output is not comparable.");
-            string expected = scenario.Vectors[i].ExpectedOutputs[output.Name];
+            string expected = ExternalSimulationDigests.PackOutputs(scenario.Ports, scenario.Vectors[i].ExpectedOutputs);
             samples.Add(new ExternalSimulationSample(i, actual, expected));
         }
         return samples;

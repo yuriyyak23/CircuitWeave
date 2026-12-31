@@ -122,8 +122,16 @@ public static class Sky130HdStageReceiptInspector
 
     public static Sky130HdStageChainResult Inspect(
         ExternalTargetFlowPlan ext12, Sky130HdProfilePlan profile,
-        Sky130HdPhysicalReportBundle? report, Sky130HdStageChain? chain)
+        Sky130HdPhysicalReportBundle? report, Sky130HdStageChain? chain) =>
+        Inspect(ext12, profile, report, chain, out _);
+
+    /// <summary>Returns report metrics only after all stages and the raw audit index pass.</summary>
+    public static Sky130HdStageChainResult Inspect(
+        ExternalTargetFlowPlan ext12, Sky130HdProfilePlan profile,
+        Sky130HdPhysicalReportBundle? report, Sky130HdStageChain? chain,
+        out Sky130HdPhysicalMetrics? metrics)
     {
+        metrics = null;
         ArgumentNullException.ThrowIfNull(ext12);
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -172,7 +180,8 @@ public static class Sky130HdStageReceiptInspector
             Artifacts = Array.AsReadOnly(report.Artifacts
                 .Select(a => a with { Bytes = a.Bytes.ToArray() }).ToArray())
         };
-        (ExternalTargetImplementationObservation Receipt, Sky130HdSignoffDisposition Signoff) existing = ExternalTargetReportImporter.InspectSky130Hd(profile, frozen);
+        (ExternalTargetImplementationObservation Receipt, Sky130HdSignoffDisposition Signoff) existing =
+            ExternalTargetReportImporter.InspectSky130Hd(profile, frozen, out Sky130HdPhysicalMetrics? parsedMetrics);
         if (existing.Receipt.Status != ExternalTargetImplementationStatus.ReportOnly)
             return new Sky130HdStageChainResult(existing.Receipt, existing.Signoff, null);
 
@@ -288,6 +297,7 @@ public static class Sky130HdStageReceiptInspector
             return Refuse(ExternalTargetImplementationStatus.Blocked,
                 "CW-INT16-STAGE-AUDIT-INDEX");
 
+        metrics = parsedMetrics;
         return new Sky130HdStageChainResult(existing.Receipt, existing.Signoff,
             chain.ChainDigest);
     }

@@ -1,6 +1,7 @@
 using CircuitWeave.HWIR;
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
+using CircuitWeave.Verification;
 
 namespace CircuitWeave.Orchestration;
 
@@ -193,6 +194,17 @@ public sealed record CompilationResult<TProfile>(
         HwValidatedDesign design = partial.OpenPinnedDesign(partial.HwirSha256);
         RequireRamLineage(partial, design);
         return design;
+    }
+
+    /// <summary>Open the issued clocked candidate for bounded edge evaluation before publication.</summary>
+    public ClockedStateEvaluator OpenStateEvaluator(Guid expectedInvocation, string expectedRequest,
+        string expectedSnapshot, string expectedHwir, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (expectedInvocation == Guid.Empty || Invocation != expectedInvocation || HwirSha256 != expectedHwir)
+            throw new InvalidDataException("Clocked invocation or HWIR pin differs from the issued result.");
+        var (candidate, _) = OpenClockedPublication(expectedRequest, expectedSnapshot);
+        return ClockedStateEvaluator.Open(candidate.CopyHwir(), expectedHwir, token);
     }
 
     /// <summary>Bind an unpublished clocked result to its intended request before staging any files.</summary>

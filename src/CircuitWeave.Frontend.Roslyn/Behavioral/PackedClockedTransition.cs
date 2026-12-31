@@ -19,9 +19,36 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null, string? returnPort = null,
         string? expectedReturnType = null, bool internConstants = false, bool sharePureOperations = false,
         bool simplifyPredicates = false, bool narrowArithmetic = false, bool shareArithmetic = false,
-        bool balancePredicates = false)
+        bool balancePredicates = false) =>
+        ExtractPackedCore(selection, outputPorts, semanticId, clock, toolchain, repository, commit,
+            out writes, cancellationToken, registerControls, returnPort, expectedReturnType,
+            internConstants, sharePureOperations, simplifyPredicates, narrowArithmetic, shareArithmetic,
+            balancePredicates, false, out _);
+
+    /// <summary>Lower the same typed boundary twice, changing only single-use arithmetic sharing.</summary>
+    public HwValidationResult ExtractPackedClockedPair(PackedStateSelectionV1 selection,
+        IReadOnlyDictionary<string, string> outputPorts, string semanticId,
+        HwSequentialClockIntent clock, HwToolchainIdentity toolchain, string repository, string commit,
+        IReadOnlyDictionary<string, HwPackedRegisterControl> registerControls,
+        out IReadOnlyList<ClockedStateWriteV1> writes, out HwValidationResult? shared,
+        CancellationToken cancellationToken = default) =>
+        ExtractPackedCore(selection, outputPorts, semanticId, clock, toolchain, repository, commit,
+            out writes, cancellationToken, registerControls, null, null,
+            internConstants: true, sharePureOperations: true, simplifyPredicates: true,
+            narrowArithmetic: true, shareArithmetic: false, balancePredicates: false,
+            requirePair: true, out shared);
+
+    private HwValidationResult ExtractPackedCore(PackedStateSelectionV1 selection,
+        IReadOnlyDictionary<string, string> outputPorts, string semanticId,
+        HwSequentialClockIntent clock, HwToolchainIdentity toolchain, string repository, string commit,
+        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls, string? returnPort,
+        string? expectedReturnType, bool internConstants, bool sharePureOperations,
+        bool simplifyPredicates, bool narrowArithmetic, bool shareArithmetic,
+        bool balancePredicates, bool requirePair, out HwValidationResult? shared)
     {
         writes = [];
+        shared = null;
         static HwValidationResult Refuse(string reason, string? path = null, int? start = null, int? length = null) =>
             new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason, path, start, length)]);
         cancellationToken.ThrowIfCancellationRequested();
@@ -283,83 +310,107 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     "packed_driver_" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     new(result.Type.Width, result.Type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned),
                     AllowAlias: true)).ToArray();
-            BehavioralFunctionHwirMaterializationResult materialized = Behavioral.BehavioralFunctionHwirMaterializer.Materialize(boundary,
-                new(clock.ModuleId, clock.ModuleId, semanticId, orderedPorts, outputs, new(0, 1),
-                    HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin,
-                    toolchain with { HardwareLanguageProfile = "hwp-scalar-v1" }, [],
-                    ResolveOrigin: ResolveOrigin) { InternConstants = internConstants,
-                        SharePureOperations = sharePureOperations, SimplifyPredicates = simplifyPredicates,
-                        NarrowArithmetic = narrowArithmetic, ShareArithmetic = shareArithmetic,
-                        BalancePredicates = balancePredicates });
-            if (materialized.Design is not { Modules: [var combinational] })
-                return Refuse("Packed transition materialization refused: " + materialized.Refusal);
+            HwValidationResult Lower(bool sharing, out IReadOnlyList<ClockedStateWriteV1> commits)
+            {
+                commits = [];
+                BehavioralFunctionHwirMaterializationResult materialized = Behavioral.BehavioralFunctionHwirMaterializer.Materialize(boundary,
+                    new(clock.ModuleId, clock.ModuleId, semanticId, orderedPorts, outputs, new(0, 1),
+                        HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin,
+                        toolchain with { HardwareLanguageProfile = "hwp-scalar-v1" }, [],
+                        ResolveOrigin: ResolveOrigin) { InternConstants = internConstants,
+                            SharePureOperations = sharePureOperations, SimplifyPredicates = simplifyPredicates,
+                            NarrowArithmetic = narrowArithmetic, ShareArithmetic = sharing,
+                            BalancePredicates = balancePredicates });
+                if (materialized.Design is not { Modules: [var combinational] })
+                    return Refuse("Packed transition materialization refused: " + materialized.Refusal);
 
-            List<HwNode> nodes = combinational.Nodes.Where(n => n is not HwOutputDriveNode).ToList();
-            Dictionary<string, string> registerInputs = new Dictionary<string, string>(StringComparer.Ordinal);
-            List<HwPortContract> ports = new List<HwPortContract>
-            {
-                new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
-                new(clock.Reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset)
-            };
-            for (int i = 0; i < dataParameters.Length; i++)
-                ports.Add(new(orderedPorts[i], HwPortDirection.Input, ToHwirType(valueTypes[i])));
-            foreach (string? name in enables.Order(StringComparer.Ordinal))
-                ports.Add(new(name, HwPortDirection.Input, new(1)));
-            foreach (BehavioralStateEffects effect in transition.StateCommits)
-            {
-                BehavioralHwirOutputBinding output = outputs[effect.Write.Incoming.Single().ResultOrdinal];
-                if (effect.Target is not { CurrentVersion: 0 } target || target.Id != output.ResultName ||
-                    target.Type != effect.Write.Type || effect.Write.State != output.ResultName ||
-                    effect.Write.Version != 1 || ToHwirType(effect.Write.Type) != output.Type)
-                    return Refuse("Register binding differs from the typed BIR commit.");
-                HwOutputDriveNode drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == output.PortName);
-                string sourceField = selection.Fields[output.ResultOrdinal].FieldName;
-                string registerId = registerIds[sourceField];
-                HwBitVectorType type = output.Type;
-                registerInputs.Add(output.ResultName, drive.Value);
-                HwPackedRegisterControl? control = registerControls?[sourceField];
-                HwResetContract reset = control is null ? clock.Reset : clock.Reset with { Value = control.ResetBits };
-                nodes.Add(new HwRegisterNode(registerId, type, clock.ClockPort, drive.Value,
-                    control?.EnablePort ?? enable, reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
-                nodes.Add(new HwOutputDriveNode("packed_output_" +
-                    output.ResultOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    output.PortName, registerId, drive.Origin));
-                ports.Add(new(output.PortName, HwPortDirection.Output, output.Type));
-            }
-            if (returnPort is not null)
-            {
-                // Capture the value computed from the same pre-edge state as all next-state expressions.
-                HwOutputDriveNode drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == returnPort);
-                HwBitVectorType type = outputs[^1].Type;
-                string resultRegister = "packed_return_register";
-                while (reservedPorts.Contains(resultRegister) || nodes.Any(n => n.Id == resultRegister))
-                    resultRegister += "_";
-                HwResetContract reset = clock.Reset with { Value = new string('0', type.Width) };
-                nodes.Add(new HwRegisterNode(resultRegister, type, clock.ClockPort, drive.Value, enable,
-                    reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
-                nodes.Add(drive with { Value = resultRegister });
-                ports.Add(new(returnPort, HwPortDirection.Output, type));
-            }
-            HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
-                new(1, 1, clock.ClockPort), clock.Reset);
-            HwModule module = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract,
-                origin, ClockDomains: [new(clock.ClockPort, clock.Edge, clock.Reset.Signal)]);
-            HwDesign candidate = new HwDesign("hwir/v0.1", module.Id, [module],
-                toolchain with { HardwareLanguageProfile = registerControls is null
-                    ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.PerRegisterReset }, []);
+                List<HwNode> nodes = combinational.Nodes.Where(n => n is not HwOutputDriveNode).ToList();
+                Dictionary<string, string> registerInputs = new Dictionary<string, string>(StringComparer.Ordinal);
+                List<HwPortContract> ports = new List<HwPortContract>
+                {
+                    new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
+                    new(clock.Reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset)
+                };
+                for (int i = 0; i < dataParameters.Length; i++)
+                    ports.Add(new(orderedPorts[i], HwPortDirection.Input, ToHwirType(valueTypes[i])));
+                foreach (string? name in enables.Order(StringComparer.Ordinal))
+                    ports.Add(new(name, HwPortDirection.Input, new(1)));
+                foreach (BehavioralStateEffects effect in transition.StateCommits)
+                {
+                    BehavioralHwirOutputBinding output = outputs[effect.Write.Incoming.Single().ResultOrdinal];
+                    if (effect.Target is not { CurrentVersion: 0 } target || target.Id != output.ResultName ||
+                        target.Type != effect.Write.Type || effect.Write.State != output.ResultName ||
+                        effect.Write.Version != 1 || ToHwirType(effect.Write.Type) != output.Type)
+                        return Refuse("Register binding differs from the typed BIR commit.");
+                    HwOutputDriveNode drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == output.PortName);
+                    string sourceField = selection.Fields[output.ResultOrdinal].FieldName;
+                    string registerId = registerIds[sourceField];
+                    HwBitVectorType type = output.Type;
+                    registerInputs.Add(output.ResultName, drive.Value);
+                    HwPackedRegisterControl? control = registerControls?[sourceField];
+                    HwResetContract reset = control is null ? clock.Reset : clock.Reset with { Value = control.ResetBits };
+                    nodes.Add(new HwRegisterNode(registerId, type, clock.ClockPort, drive.Value,
+                        control?.EnablePort ?? enable, reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                    nodes.Add(new HwOutputDriveNode("packed_output_" +
+                        output.ResultOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        output.PortName, registerId, drive.Origin));
+                    ports.Add(new(output.PortName, HwPortDirection.Output, output.Type));
+                }
+                if (returnPort is not null)
+                {
+                    // Capture the value computed from the same pre-edge state as all next-state expressions.
+                    HwOutputDriveNode drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == returnPort);
+                    HwBitVectorType type = outputs[^1].Type;
+                    string resultRegister = "packed_return_register";
+                    while (reservedPorts.Contains(resultRegister) || nodes.Any(n => n.Id == resultRegister))
+                        resultRegister += "_";
+                    HwResetContract reset = clock.Reset with { Value = new string('0', type.Width) };
+                    nodes.Add(new HwRegisterNode(resultRegister, type, clock.ClockPort, drive.Value, enable,
+                        reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                    nodes.Add(drive with { Value = resultRegister });
+                    ports.Add(new(returnPort, HwPortDirection.Output, type));
+                }
+                HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
+                    new(1, 1, clock.ClockPort), clock.Reset);
+                HwModule module = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract,
+                    origin, ClockDomains: [new(clock.ClockPort, clock.Edge, clock.Reset.Signal)]);
+                HwDesign candidate = new HwDesign("hwir/v0.1", module.Id, [module],
+                    toolchain with { HardwareLanguageProfile = registerControls is null
+                        ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.PerRegisterReset }, []);
 
-            ClockedStateWriteV1[] stagedWrites = transition.StateCommits.Select(effect =>
-                new ClockedStateWriteV1(selection.MethodDocumentationId, sourceIdentityDigest,
-                    effect.Write.State, effect.Write.Version, effect.Write.Type.ClrType,
-                    Array.AsReadOnly(effect.Reads.Select(read => new ClockedStateReadV1(read.State,
-                        read.Version, read.Value, read.Type.ClrType, read.Origin.Path,
-                        read.Origin.Start, read.Origin.Length)).ToArray()),
-                    Array.AsReadOnly(effect.Write.Incoming.Select(input =>
-                        new ClockedStateInputV1(input.BlockId, input.Value)).ToArray()),
-                    registerInputs[effect.Write.State])).ToArray();
-            HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
-            if (validation.Accepted) writes = Array.AsReadOnly(stagedWrites);
-            return validation;
+                ClockedStateWriteV1[] stagedWrites = transition.StateCommits.Select(effect =>
+                    new ClockedStateWriteV1(selection.MethodDocumentationId, sourceIdentityDigest,
+                        effect.Write.State, effect.Write.Version, effect.Write.Type.ClrType,
+                        Array.AsReadOnly(effect.Reads.Select(read => new ClockedStateReadV1(read.State,
+                            read.Version, read.Value, read.Type.ClrType, read.Origin.Path,
+                            read.Origin.Start, read.Origin.Length)).ToArray()),
+                        Array.AsReadOnly(effect.Write.Incoming.Select(input =>
+                            new ClockedStateInputV1(input.BlockId, input.Value)).ToArray()),
+                        registerInputs[effect.Write.State])).ToArray();
+                HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
+                if (validation.Accepted) commits = Array.AsReadOnly(stagedWrites);
+                return validation;
+            }
+
+            var baseline = Lower(shareArithmetic, out var baselineWrites);
+            if (requirePair && baseline.Validated is { } first)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var alternative = Lower(true, out var sharedWrites);
+                if (!alternative.Accepted || alternative.Validated is not { } second)
+                    return alternative;
+                if (!baselineWrites.Select(w => (w.State, w.Version, w.ClrType, w.SymbolDigest))
+                    .SequenceEqual(sharedWrites.Select(w => (w.State, w.Version, w.ClrType, w.SymbolDigest))))
+                    return Refuse("Packed variants disagree on register commit roots.");
+                // Count logical operators only. A physical FU claim requires separate target evidence.
+                static int OperatorCount(HwValidatedDesign graph) => graph.Design.Modules.Single().Nodes
+                    .OfType<HwOperationNode>().Count(op => op.Opcode is "add" or "sub" or "mul" or "and" or "or" or "xor");
+                if (OperatorCount(second) >= OperatorCount(first))
+                    return Refuse("Resource sharing did not reduce the packed operator count.");
+                shared = alternative;
+            }
+            writes = baselineWrites;
+            return baseline;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or

@@ -1,0 +1,229 @@
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>Checks the bounded CPU window's dedicated and shared arithmetic wiring.</summary>
+public static class CpuWindowTopology
+{
+    private sealed record Expression(string Kind, HwBitVectorType Type, string Detail, int A = 0, int B = 0, int C = 0);
+
+    /// <summary>Require the same controller with exactly the specified address and PC unit sharing.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token = default) => RequireDistinct(dedicated, shared, token, false);
+
+    /// <summary>Also require the independently reserved shared operand-address ADD16 when selected.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress)
+    {
+        ArgumentNullException.ThrowIfNull(dedicated);
+        ArgumentNullException.ThrowIfNull(shared);
+        token.ThrowIfCancellationRequested();
+        HwModule a = Admit(dedicated, token), b = Admit(shared, token);
+        if (a.Id != b.Id || a.Name != b.Name || a.Origin != b.Origin ||
+            !a.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).SequenceEqual(b.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
+            !(a.ClockDomains ?? []).SequenceEqual(b.ClockDomains ?? []) ||
+            a.Contract! with { SemanticId = "", Ports = Array.Empty<HwPortContract>() } !=
+                b.Contract! with { SemanticId = "", Ports = Array.Empty<HwPortContract>() } ||
+            dedicated.Design.Toolchain != shared.Design.Toolchain || !dedicated.Design.Evidence.SequenceEqual(shared.Design.Evidence))
+            Fail("Module identity, source, interface or clock contract differs.");
+
+        // Intern expressions across both designs. IDs of generated combinational nodes are
+        // intentionally excluded. Register names identify the same pre-edge storage.
+        var expressions = new List<Expression> { null! };
+        var ids = new Dictionary<Expression, int>();
+        int Intern(Expression e)
+        {
+            if (ids.TryGetValue(e, out int id)) return id;
+            id = expressions.Count;
+            expressions.Add(e);
+            ids.Add(e, id);
+            return id;
+        }
+        var word = new HwBitVectorType(16);
+        var bit = new HwBitVectorType(1);
+        Graph ga = Build(a, Intern, token), gb = Build(b, Intern, token);
+        int Leaf(string name, HwBitVectorType type) => Intern(new("register", type, name));
+        int pc = Leaf("cw_q_pc", word), addressHold = Leaf("cw_q_address", word), pcHold = Leaf("cw_q_next_pc", word);
+        bool Is(int id, string kind, HwBitVectorType type, string detail) => id > 0 &&
+            expressions[id] is { } e && e.Kind == kind && e.Type == type && e.Detail == detail;
+        bool IsMux(int id) => Is(id, "mux", word, "");
+        bool IsAdd(int id) => Is(id, "op", word, "add");
+        int Unique(IEnumerable<int> candidates, string name)
+        {
+            int[] found = candidates.Distinct().ToArray();
+            if (found.Length != 1) Fail("Expected one " + name + ".");
+            return found[0];
+        }
+        int addressMux = Unique(ga.Muxes.Where(id => IsMux(id) && expressions[id].C == addressHold &&
+            IsAdd(expressions[id].B) && Is(expressions[expressions[id].B].A, "op", word, "zext") &&
+            Is(expressions[expressions[id].B].B, "op", word, "trunc")).Select(id => id), "dedicated address selector");
+        Expression am = expressions[addressMux];
+        int addressAdd = am.B;
+        Expression aa = expressions[addressAdd];
+        int low16 = aa.A, shifted16 = aa.B;
+        if (!Is(expressions[low16].A, "register", new HwBitVectorType(8), "cw_q_low") ||
+            !Is(expressions[shifted16].A, "op", new HwBitVectorType(32), "shl32_mask5"))
+            Fail("Dedicated address does not combine the registered low and shifted high bytes.");
+        Expression shift = expressions[expressions[shifted16].A];
+        if (!Is(shift.A, "op", new HwBitVectorType(32), "zext") ||
+            !Is(expressions[shift.A].A, "register", new HwBitVectorType(8), "cw_q_high") ||
+            !Is(shift.B, "const", new HwBitVectorType(32), "00000000000000000000000000001000"))
+            Fail("Address shift differs from the admitted byte assembly.");
+        int pcMux = Unique(ga.Muxes.Where(id => IsMux(id) && expressions[id].C == pcHold &&
+            IsAdd(expressions[id].B) && expressions[expressions[id].B].A == pc), "dedicated PC selector");
+        int pcAdd = expressions[pcMux].B;
+        int delta = expressions[pcAdd].B;
+        if (!IsMux(delta) || !Is(expressions[delta].A, "op", bit, "eq") ||
+            !Is(expressions[delta].B, "const", word, "0000000000000001") ||
+            !Is(expressions[delta].C, "const", word, "0000000000000011"))
+            Fail("Dedicated PC delta or address assembly selector differs.");
+        int sharedLeft = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == am.A &&
+            expressions[id].B == low16 && expressions[id].C == pc), "shared left operand mux");
+        int sharedRight = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == am.A &&
+            expressions[id].B == shifted16 && expressions[id].C == delta), "shared right operand mux");
+        int sharedAdd = Unique(gb.Resources.Where(id => IsAdd(id) && expressions[id].A == sharedLeft &&
+            expressions[id].B == sharedRight), "shared address and PC adder");
+        if (ga.Registers.Count != gb.Registers.Count || ga.Outputs.Count != gb.Outputs.Count ||
+            ga.Outputs.Any(p => !gb.Outputs.TryGetValue(p.Key, out string? value) || value != p.Value))
+            Fail("Register or output ownership differs.");
+        int sharedAddressCapture = Unique(gb.Muxes.Where(id => IsMux(id) &&
+            expressions[id].A == am.A && expressions[id].B == sharedAdd &&
+            expressions[id].C == addressHold), "shared address capture");
+        int sharedPcCapture = Unique(gb.Muxes.Where(id => IsMux(id) &&
+            expressions[id].B == sharedAdd && expressions[id].C == pcHold), "shared PC capture");
+        if (expressions[sharedAddressCapture].A == expressions[sharedPcCapture].A)
+            Fail("The two captures require separate scheduled conditions.");
+        // The serialized plan can move retirement and gaps. Verify unit ownership
+        // structurally, and leave the exact per-edge control comparison to replay.
+        int expressionCount = expressions.Count;
+        bool[] reachesShared = new bool[expressionCount];
+        for (int i = 1; i < expressionCount; i++)
+        {
+            Expression e = expressions[i];
+            reachesShared[i] = i == sharedAdd || e.A != 0 && reachesShared[e.A] ||
+                e.B != 0 && reachesShared[e.B] || e.C != 0 && reachesShared[e.C];
+        }
+        bool Contains(int root, int item)
+        {
+            if (root == 0) return false;
+            var pending = new Stack<int>();
+            var seen = new HashSet<int>();
+            pending.Push(root);
+            while (pending.TryPop(out int id))
+            {
+                token.ThrowIfCancellationRequested();
+                if (id == item) return true;
+                if (id == 0 || !seen.Add(id)) continue;
+                var expression = expressions[id];
+                pending.Push(expression.A);
+                pending.Push(expression.B);
+                pending.Push(expression.C);
+            }
+            return false;
+        }
+        if (sharedOperandAddress)
+        {
+            bool IsOperandAdder(int id) => IsAdd(id) && expressions[id].A == pc &&
+                IsMux(expressions[id].B) &&
+                Is(expressions[expressions[id].B].B, "const", word, "0000000000000001") &&
+                Is(expressions[expressions[id].B].C, "const", word, "0000000000000010");
+            int operandA = Unique(ga.Resources.Where(IsOperandAdder), "dedicated operand-address adder");
+            int operandB = Unique(gb.Resources.Where(IsOperandAdder), "shared operand-address adder");
+            if (ga.Resources.Count(id => id == operandA) != 1 || gb.Resources.Count(id => id == operandB) != 1 ||
+                ga.Resources.Concat(gb.Resources).Any(id => IsAdd(id) && expressions[id].A == pc &&
+                    (Is(expressions[id].B, "const", word, "0000000000000001") ||
+                     Is(expressions[id].B, "const", word, "0000000000000010"))))
+                Fail("Operand addresses must use one reserved ADD16 in each controller.");
+            foreach (var register in ga.Registers.Keys)
+            {
+                token.ThrowIfCancellationRequested();
+                bool addressRegister = register == "cw_q_address";
+                if (Contains(ga.Roots[register], operandA) != addressRegister ||
+                    Contains(gb.Roots[register], operandB) != addressRegister)
+                    Fail("Operand-address results escaped the scheduled address register.");
+            }
+        }
+        foreach (var pair in ga.Registers)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!gb.Registers.TryGetValue(pair.Key, out HwRegisterNode? other) ||
+                pair.Value with { NextValue = "" } != other with { NextValue = "" })
+                Fail("Register type, reset, enable, clock or origin differs.");
+            int root = gb.Roots[pair.Key];
+            int replacement = pair.Key switch { "cw_q_address" => sharedAddressCapture, "cw_q_next_pc" => sharedPcCapture, _ => 0 };
+            int dedicatedRoot = ga.Roots[pair.Key];
+            if (Contains(dedicatedRoot, addressAdd) != (pair.Key == "cw_q_address") ||
+                Contains(dedicatedRoot, pcAdd) != (pair.Key == "cw_q_next_pc"))
+                Fail("Dedicated address and PC results do not have exclusive capture ownership.");
+            if (replacement == 0 && reachesShared[root] || replacement != 0 && !reachesShared[root] ||
+                replacement != 0 && !Contains(root, replacement))
+                Fail("Shared arithmetic output escaped its two scheduled capture registers.");
+        }
+        var dedicatedAdds = ga.Resources.Where(IsAdd).ToList();
+        var sharedAdds = gb.Resources.Where(IsAdd).ToList();
+        if (!dedicatedAdds.Remove(addressAdd) || !dedicatedAdds.Remove(pcAdd) ||
+            !sharedAdds.Remove(sharedAdd) ||
+            !dedicatedAdds.Order().SequenceEqual(sharedAdds.Order()))
+            Fail("Normalized ADD16 resources differ outside the two scheduled operators.");
+    }
+
+    private static HwModule Admit(HwValidatedDesign candidate, CancellationToken token)
+    {
+        var check = new FailClosedHardwareIrValidator().Validate(candidate.Design, token);
+        if (!check.Accepted || check.Validated is null || check.Validated.CanonicalDigest != candidate.CanonicalDigest ||
+            candidate.Design.Modules.Count != 1 || candidate.Design.TopModule != candidate.Design.Modules[0].Id ||
+            candidate.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.PerRegisterReset)
+            Fail("A strict single-module per-register-reset design is required.");
+        HwModule module = candidate.Design.Modules[0];
+        if (module.Contract is not { Kind: HwModuleKind.Clocked, Faults: HwFaultSemantics.None,
+                Overflow: HwOverflowMode.Wrap, Memory: null } || module.Origin is null || module.Instances.Count != 0 ||
+            module.Nodes.Any(n => n is not (HwConstantNode or HwOperationNode or HwMuxNode or HwRegisterNode or HwOutputDriveNode)))
+            Fail("Unsupported controller nodes or contract.");
+        return module;
+    }
+
+    private sealed record Graph(Dictionary<string, int> Roots, List<int> Muxes, List<int> Resources,
+        Dictionary<string, HwRegisterNode> Registers, Dictionary<string, string> Outputs);
+
+    private static Graph Build(HwModule module, Func<Expression, int> intern, CancellationToken token)
+    {
+        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in module.Ports.Where(p => p.Direction == HwPortDirection.Input))
+            values.Add(p.Name, intern(new("input", p.Type, p.Name)));
+        var registers = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);
+        foreach (var r in registers.Values) values.Add(r.Id, intern(new("register", r.Type, r.Id)));
+        var muxes = new List<int>();
+        var resources = new List<int>();
+        var pending = module.Nodes.Where(n => n is HwConstantNode or HwOperationNode or HwMuxNode).ToList();
+        while (pending.Count != 0)
+        {
+            token.ThrowIfCancellationRequested();
+            int before = pending.Count;
+            for (int i = pending.Count - 1; i >= 0; i--)
+            {
+                HwNode n = pending[i];
+                if (n is HwOperationNode op && op.Operands.Any(x => !values.ContainsKey(x)) ||
+                    n is HwMuxNode mux && (!values.ContainsKey(mux.Condition) || !values.ContainsKey(mux.WhenTrue) || !values.ContainsKey(mux.WhenFalse))) continue;
+                int id = n switch
+                {
+                    HwConstantNode c => intern(new("const", c.Type, c.BitPattern)),
+                    HwOperationNode o when o.Operands.Count is 1 or 2 => intern(new("op", o.ResultType, o.Opcode,
+                        values[o.Operands[0]], o.Operands.Count == 2 ? values[o.Operands[1]] : 0)),
+                    HwMuxNode m => intern(new("mux", m.ResultType, "", values[m.Condition], values[m.WhenTrue], values[m.WhenFalse])),
+                    _ => throw new InvalidDataException("Unsupported CPU window operation arity.")
+                };
+                values.Add(n.Id, id);
+                if (n is HwMuxNode) muxes.Add(id);
+                resources.Add(id);
+                pending.RemoveAt(i);
+            }
+            if (pending.Count == before) Fail("Controller contains an unresolved or cyclic combinational dependency.");
+        }
+        var roots = registers.ToDictionary(p => p.Key, p => values[p.Value.NextValue], StringComparer.Ordinal);
+        var outputs = module.Nodes.OfType<HwOutputDriveNode>().ToDictionary(d => d.OutputPort, d => d.Value, StringComparer.Ordinal);
+        return new(roots, muxes, resources, registers, outputs);
+    }
+
+    private static void Fail(string reason) => throw new InvalidDataException("CPU window topology: " + reason);
+}

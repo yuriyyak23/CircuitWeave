@@ -28,6 +28,10 @@ public sealed record Sky130HdPhysicalReportBundle(
     string InvocationDigest, decimal? ClaimedSetupWnsNs, decimal? ClaimedHoldWnsNs,
     int? ClaimedDrcErrors, int? ClaimedLvsMismatches);
 
+/// <summary>Area, power and slack parsed from raw physical report bytes.</summary>
+public sealed record Sky130HdPhysicalMetrics(decimal AreaUm2, decimal PowerMw,
+    decimal SetupWnsNs, decimal HoldWnsNs);
+
 /// <summary>Signoff is intentionally separate from the raw target receipt.</summary>
 public sealed record Sky130HdSignoffDisposition(
     ExternalTargetImplementationStatus Status, string DiagnosticCode,
@@ -54,8 +58,16 @@ public static class ExternalTargetReportImporter
     /// </summary>
     public static (ExternalTargetImplementationObservation Receipt,
         Sky130HdSignoffDisposition Signoff) InspectSky130Hd(
-        Sky130HdProfilePlan plan, Sky130HdPhysicalReportBundle? report)
+        Sky130HdProfilePlan plan, Sky130HdPhysicalReportBundle? report) =>
+        InspectSky130Hd(plan, report, out _);
+
+    /// <summary>Also returns metrics from the same validated raw report snapshot.</summary>
+    public static (ExternalTargetImplementationObservation Receipt,
+        Sky130HdSignoffDisposition Signoff) InspectSky130Hd(
+        Sky130HdProfilePlan plan, Sky130HdPhysicalReportBundle? report,
+        out Sky130HdPhysicalMetrics? metrics)
     {
+        metrics = null;
         ArgumentNullException.ThrowIfNull(plan);
         (ExternalTargetImplementationObservation, Sky130HdSignoffDisposition) Deny(
             ExternalTargetImplementationStatus status, string code)
@@ -131,6 +143,7 @@ public static class ExternalTargetReportImporter
                 !TryReadDecimal(Text("power"), "Power mW", out decimal power) ||
                 area <= 0m || power < 0m)
                 return Deny(ExternalTargetImplementationStatus.Blocked, "CW-INT16-PPA-INCOMPLETE");
+            metrics = new Sky130HdPhysicalMetrics(area, power, setup, hold);
         }
         catch (DecoderFallbackException)
         {

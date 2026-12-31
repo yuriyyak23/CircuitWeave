@@ -349,6 +349,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
             "The admitted fetch-only semantic reader is not available.");
     }
 
+    /// <summary>Admit a normal Step and observe the same instruction on a pinned packed CPU graph.</summary>
+    public (AdmittedStepAttemptResult Attempt, AdmittedStepOracleBridgeResult Comparison,
+        CircuitWeave.Verification.IndependentLadder.ClockedStaReplayResult? Replay) EvaluateAdmittedStepAndCompareClocked(
+        CircuitWeave.Verification.ClockedStateEvaluator evaluator,
+        CircuitWeave.Verification.IndependentLadder.ClockedStaReplayInputs inputs,
+        HardwareBindingSource stepSource, HardwareBindingSource processOpSource, HardwareBindingSource staSource,
+        ushort programCounter, ReadOnlyMemory<byte> memory, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        var attempt = EvaluateAdmittedStepAttempt(inputs.AttemptId, stepSource, processOpSource, staSource,
+            programCounter, (byte)(inputs.Registers >> 56), memory, false, false, false, 0, token);
+        var (comparison, replay) = AdmittedStepOracleBridge.CompareClocked(attempt, evaluator, inputs, token);
+        return (attempt, comparison, replay);
+    }
+
     /// <summary>Compare an admitted Step with a caller-supplied expectation; its provenance is the caller's responsibility.</summary>
     public (AdmittedStepAttemptResult Attempt, AdmittedStepOracleBridgeResult? Comparison) EvaluateAdmittedStepAndCompare(
         CircuitWeave.Verification.IndependentLadder.PinnedStaOracleResult? expected,

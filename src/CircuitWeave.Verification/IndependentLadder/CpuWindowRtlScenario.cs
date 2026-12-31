@@ -1,0 +1,187 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using CircuitWeave.Verification.External.Simulation;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>Independent external-bus stimulus and architectural expectations for a certified CPU window.</summary>
+public static class CpuWindowRtlScenario
+{
+    public static ExternalSimulationScenario Build(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        string expectedTraceSha256, CancellationToken token = default) =>
+        Build(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, token);
+
+    /// <summary>Optionally hold the first pending write for one disabled edge before accepting it.</summary>
+    public static ExternalSimulationScenario Build(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        string expectedTraceSha256, bool holdPendingWrite, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        static void Require(bool ok, string why)
+        {
+            if (!ok) throw new VerificationRefusal("HWV1043", "CPU window RTL scenario: " + why);
+        }
+        static string Sha(byte[] image) => Convert.ToHexStringLower(SHA256.HashData(image));
+        Require(plan is not null && initialImage.Length == 65536 && ExternalSimulationDigests.IsSha256(expectedTraceSha256) &&
+            CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames) == expectedTraceSha256, "invalid independent pins.");
+        var dispatch = plan.CertifyDispatch(token);
+        var target = plan.Schedules[0]!.Problem;
+        var memory = target.MemoryPorts.Single();
+        int interval = target.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
+        int latency = memory.ReadLatencyCycles;
+        Require(latency is >= 0 and <= 30, "unsupported memory latency.");
+        byte[] image = initialImage.ToArray();
+        var vectors = new List<ExternalSimulationVector>();
+        var state = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+            .ToDictionary(p => p.Name, _ => 0, StringComparer.Ordinal);
+        state["pc"] = plan.Frames[0].ProgramCounter;
+        state["write_data"] = plan.Frames[0].Accumulator;
+        void Sample(int clk, int reset, int enable, int start, int valid, int data)
+        {
+            token.ThrowIfCancellationRequested();
+            Require(vectors.Count < 32768, "vector budget exceeded.");
+            var inputs = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["clk"] = clk.ToString("x"), ["reset"] = reset.ToString("x"), ["enable"] = enable.ToString("x"),
+                ["start"] = start.ToString("x"), ["response_valid"] = valid.ToString("x"), ["read_data"] = data.ToString("x2")
+            };
+            var outputs = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+                .ToDictionary(p => p.Name, p => state[p.Name].ToString("x").PadLeft((p.Width + 3) / 4, '0'),
+                    StringComparer.Ordinal);
+            vectors.Add(new(inputs, outputs));
+        }
+        void Edge(int start, int valid, int data, Action transition)
+        {
+            Sample(0, 0, 1, start, valid, data);
+            transition();
+            Sample(1, 0, 1, start, valid, data);
+        }
+        Sample(1, 1, 0, 0, 0, 0);
+        Edge(1, 0, 0, () =>
+        {
+            state["request"] = 1;
+            state["address"] = state["pc"];
+            state["phase"] = 1;
+        });
+        // Hold the first outstanding request for one disabled edge. The RAM
+        // shares the same enable, so this edge creates no accepted effect.
+        Sample(0, 0, 0, 0, 0, 0);
+        Sample(1, 0, 0, 0, 0, 0);
+        int edges = 0;
+        for (int i = 0; i < plan.Frames.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = plan.Frames[i];
+            bool sta = frame.Write is not null;
+            int pc = frame.ProgramCounter;
+            Require(Sha(image) == frame.InitialImageSha256 && state["pc"] == pc &&
+                state["ordinal"] == i && image[pc] == (sta ? 0x32 : 0), $"image lineage at {i}.");
+            var reads = new List<StaOracleRead> { new((ushort)pc, image[pc]) };
+            StaOracleWrite? write = null;
+            if (sta)
+            {
+                if (i == 0) ClockedStaReplay.RequireSemVector(frame.AsSta(), frame.InitialImageSha256);
+                ushort lo = unchecked((ushort)(pc + 1)), hi = unchecked((ushort)(pc + 2));
+                reads.Add(new(lo, image[lo]));
+                reads.Add(new(hi, image[hi]));
+                write = new((ushort)(image[lo] | image[hi] << 8), frame.Accumulator);
+            }
+            Require(reads.SequenceEqual(frame.Reads) && write == frame.Write &&
+                frame.NextPc == unchecked((ushort)(pc + (sta ? 3 : 1))) && frame.Cycles == (sta ? 13 : 4),
+                $"architectural effects at {i}.");
+            var schedule = plan.Schedules[i];
+            var slots = schedule?.Certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
+            int retire = sta ? schedule!.RetirementCycle : Math.Max(interval, latency + 2);
+            int pcIssue = sta ? slots!["step.next-pc"] : retire - 1;
+            int? addressIssue = sta ? slots!["sta.form-address"] : null;
+            var responses = new Dictionary<int, int>();
+            for (int c = 0; c <= retire; c++, edges++)
+            {
+                token.ThrowIfCancellationRequested();
+                Require(state["phase"] == c + 1 && state["fault"] == 0 && state["pc"] == pc, $"phase at {i}/{c}.");
+                string? op = null;
+                if (sta)
+                {
+                    foreach (string id in new[] { "step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator" })
+                        if (slots![id] == c) op = id;
+                }
+                else if (c == 0) op = "step.fetch-opcode";
+                Require(state["request"] == (op is null ? 0 : 1) &&
+                    state["write"] == (op == "sta.write-accumulator" ? 1 : 0), $"request at {i}/{c}.");
+                if (op is not null)
+                {
+                    int address = state["address"];
+                    if (op == "sta.write-accumulator")
+                    {
+                        Require(write is not null && address == write.Address && state["write_data"] == write.Value,
+                            $"store at {i}/{c}.");
+                        if (i == 0 && holdPendingWrite)
+                        {
+                            Sample(0, 0, 0, 0, 0, 0);
+                            Sample(1, 0, 0, 0, 0, 0);
+                        }
+                        image[address] = (byte)state["write_data"];
+                    }
+                    else
+                    {
+                        int index = op == "step.fetch-opcode" ? 0 : op == "sta.read-low" ? 1 : 2;
+                        Require(address == reads[index].Address && image[address] == reads[index].Value &&
+                            responses.TryAdd(checked(c + latency), image[address]), $"read at {i}/{c}.");
+                    }
+                }
+                bool valid = responses.Remove(c, out int data);
+                int phase = c + 1;
+                bool fetch = phase == (sta ? slots!["step.fetch-opcode"] : 0) + latency + 1;
+                bool low = sta && phase == slots!["sta.read-low"] + latency + 1;
+                bool high = sta && phase == slots!["sta.read-high"] + latency + 1;
+                Require(valid == (fetch || low || high), $"response at {i}/{c}.");
+                bool done = c == retire;
+                int gap = dispatch.Gaps[i];
+                bool immediate = done && i + 1 < plan.Frames.Length && gap == 0;
+                Edge(0, valid ? 1 : 0, valid ? data : 0, () =>
+                {
+                    if (fetch) state["opcode"] = data;
+                    if (low) state["low"] = data;
+                    if (high) state["high"] = data;
+                    if (addressIssue == c) state["address"] = write!.Address;
+                    if (pcIssue == c) state["next_pc"] = frame.NextPc;
+                    state["retired"] = done ? 1 : 0;
+                    if (done)
+                    {
+                        state["pc"] = state["next_pc"];
+                        state["cycles"] = frame.Cycles;
+                        state["ordinal"] = i + 1;
+                        state["gap"] = gap;
+                    }
+                    state["phase"] = done ? (immediate ? 1 : 0) : phase + 1;
+                    int next = c + 1;
+                    bool readLow = !done && sta && next == slots!["sta.read-low"];
+                    bool readHigh = !done && sta && next == slots!["sta.read-high"];
+                    bool store = !done && sta && next == slots!["sta.write-accumulator"];
+                    state["request"] = immediate || readLow || readHigh || store ? 1 : 0;
+                    state["write"] = store ? 1 : 0;
+                    if (readLow) state["address"] = unchecked((ushort)(pc + 1));
+                    if (readHigh) state["address"] = unchecked((ushort)(pc + 2));
+                    if (immediate) state["address"] = frame.NextPc;
+                });
+            }
+            Require(responses.Count == 0 && Sha(image) == frame.ResultImageSha256, $"result image at {i}.");
+            for (int wait = dispatch.Gaps[i]; wait > 0; wait--, edges++)
+            {
+                int remaining = wait;
+                Edge(0, 0, 0, () =>
+                {
+                    state["retired"] = 0;
+                    state["gap"] = remaining - 1;
+                    state["phase"] = remaining == 1 ? 1 : 0;
+                    state["request"] = remaining == 1 ? 1 : 0;
+                    if (remaining == 1) state["address"] = state["pc"];
+                });
+            }
+        }
+        Require(edges == dispatch.EnabledEdges, "enabled edge count differs.");
+        Edge(0, 0, 0, () => { state["retired"] = 0; });
+        token.ThrowIfCancellationRequested();
+        return new(ExternalSimulationDigests.CpuWindowPorts, vectors.ToImmutableArray(), true,
+            ExternalSimulationDigests.CpuWindowClockContract);
+    }
+}

@@ -10,6 +10,7 @@ internal static class Cpu8080P0ResourceCatalog
         Unit(prefix + ".shift", "shift", [
             Sig("ShiftLeft", "int", "int", "int"), Sig("ShiftRight", "int", "int", "int"),
             Sig("ShiftLeft", "uint", "uint", "int"), Sig("ShiftRight", "uint", "uint", "int"),
+            Sig("ShiftLeft", "long", "long", "int"), Sig("ShiftRight", "long", "long", "int"),
             Sig("ShiftLeft", "ulong", "ulong", "int"), Sig("ShiftRight", "ulong", "ulong", "int")]),
         Unit(prefix + ".logic_and", "and", [
             Sig("BitwiseAnd", "uint", "uint", "uint"), Sig("BitwiseAnd", "ulong", "ulong", "ulong")]),
@@ -22,10 +23,54 @@ internal static class Cpu8080P0ResourceCatalog
             Sig("Convert.ZeroExtend", "uint", "ushort"), Sig("Convert.ZeroExtend", "ulong", "uint"),
             Sig("Convert.Truncate", "ushort", "int"), Sig("Convert.Truncate", "ushort", "uint"),
             Sig("Convert.Truncate", "uint", "ulong")]),
-        .. ComparisonUnits(prefix)
+        Unit(prefix + ".wide_conversion", "wide-conversion", [
+            Sig("Convert.SignExtend", "long", "int"), Sig("Convert.SignExtend", "ulong", "int"),
+            Sig("Convert.ZeroExtend", "long", "uint"), Sig("Convert.ZeroExtend", "ulong", "uint"),
+            Sig("Convert.Truncate", "int", "long"), Sig("Convert.Truncate", "int", "ulong"),
+            Sig("Convert.Truncate", "uint", "long"),
+            Sig("Convert.Reinterpret", "uint", "int"), Sig("Convert.Reinterpret", "int", "uint"),
+            Sig("Convert.Reinterpret", "ulong", "long"), Sig("Convert.Reinterpret", "long", "ulong")]),
+        Unit(prefix + ".logical_not", "logical-not", [Sig("LogicalNot", "bool", "bool")]),
+        .. new[] { "int", "long" }.Select(type => Unit(prefix + ".negate_" + type, "negate",
+            [Sig("Negate", type, type)])),
+        .. new[] { "int", "uint", "long", "ulong" }.Select(type =>
+            Unit(prefix + ".ones_complement_" + type, "ones-complement", [Sig("OnesComplement", type, type)])),
+        .. ComparisonUnits(prefix),
+        .. new[] { "byte", "ushort" }.Select(type => Unit(prefix + ".select_" + type, "select",
+            [Sig("Select", type, "bool", type, type)]))
     ];
 
     internal static ImmutableArray<string> ComparisonTypes { get; } = ["bool", "int", "uint", "long", "ulong"];
+
+    private static readonly (string Opcode, string Resource)[] Comparisons =
+    [
+        ("Equal", "equal"), ("NotEqual", "not_equal"),
+        ("LessThan", "less_than"), ("GreaterThan", "greater_than"),
+        ("LessThanOrEqual", "less_than_or_equal"), ("GreaterThanOrEqual", "greater_than_or_equal")
+    ];
+
+    private static IEnumerable<(string Signature, string Resource)> ComparisonsFor(string type) =>
+        Comparisons.Where(pair => type != "bool" || pair.Opcode is "Equal" or "NotEqual")
+            .Select(pair => (Sig(pair.Opcode, "bool", type, type), pair.Resource));
+
+    internal static IEnumerable<string> ComparisonSignatures(string type) =>
+        ComparisonsFor(type).Select(pair => pair.Signature);
+
+    // Alternative target rows. Only an explicit pin replaces the two
+    // individual templates, so a signature always has a single owner.
+    internal static ImmutableArray<BehavioralScheduleFunctionalUnitSpec> SharedOrderPools()
+    {
+        var pools = ImmutableArray.CreateBuilder<BehavioralScheduleFunctionalUnitSpec>();
+        foreach (string type in ComparisonTypes)
+        {
+            if (type == "bool") continue;
+            pools.Add(Unit("fu8080.shared.order_" + type, "order",
+                [Sig("LessThan", "bool", type, type), Sig("GreaterThan", "bool", type, type)]));
+            pools.Add(Unit("fu8080.shared.order_inverted_" + type, "order-inverted",
+                [Sig("LessThanOrEqual", "bool", type, type), Sig("GreaterThanOrEqual", "bool", type, type)]));
+        }
+        return pools.ToImmutable();
+    }
 
     private static IEnumerable<BehavioralScheduleFunctionalUnitSpec> ComparisonUnits(string prefix)
     {
@@ -35,11 +80,9 @@ internal static class Cpu8080P0ResourceCatalog
         {
             yield return Unit(prefix + ".select_" + type, "select",
                 [Sig("Select", type, "bool", type, type)]);
-            yield return Unit(prefix + ".equal_" + type, "equal",
-                [Sig("Equal", "bool", type, type)]);
-            if (type != "bool")
-                yield return Unit(prefix + ".less_than_" + type, "less-than",
-                    [Sig("LessThan", "bool", type, type)]);
+            foreach (var (signature, resource) in ComparisonsFor(type))
+                yield return Unit(prefix + "." + resource + "_" + type, resource.Replace('_', '-'),
+                    [signature]);
         }
     }
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Security.Cryptography;
+using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
@@ -38,7 +40,11 @@ public interface IExternalSimulationTransport
 }
 
 public sealed record ExternalSimulationToolCommand(
-    string ToolId, IReadOnlyList<string> Arguments, string WorkingDirectory, TimeSpan Timeout);
+    string ToolId, IReadOnlyList<string> Arguments, string WorkingDirectory, TimeSpan Timeout)
+{
+    /// <summary>Exact transport budget. An approved external tool profile must authorize it.</summary>
+    public int MaxCapturedCharacters { get; init; } = 262_144;
+}
 
 public sealed record ExternalSimulationToolResult(
     string ToolId, string ExecutableSha256, int ExitCode, string StandardOutput,
@@ -54,6 +60,36 @@ public sealed record ExternalSimulationSample(int Index, string ActualHex, strin
 
 public static class ExternalSimulationDigests
 {
+    public const string CpuWindowClockContract =
+        "posedge-clk;active-high-synchronous-reset=reset;sample=1ns;cw-cpu-window/v1";
+
+    /// <summary>Exact public bus and architectural state of the scheduled CPU window.</summary>
+    public static IReadOnlyList<ExternalSimulationPort> CpuWindowPorts { get; } =
+        Array.AsReadOnly(new ExternalSimulationPort[]
+        {
+            new("clk", 1, ExternalSimulationDirection.Input),
+            new("reset", 1, ExternalSimulationDirection.Input),
+            new("enable", 1, ExternalSimulationDirection.Input),
+            new("start", 1, ExternalSimulationDirection.Input),
+            new("response_valid", 1, ExternalSimulationDirection.Input),
+            new("read_data", 8, ExternalSimulationDirection.Input),
+            new("request", 1, ExternalSimulationDirection.Output),
+            new("write", 1, ExternalSimulationDirection.Output),
+            new("retired", 1, ExternalSimulationDirection.Output),
+            new("fault", 1, ExternalSimulationDirection.Output),
+            new("address", 16, ExternalSimulationDirection.Output),
+            new("write_data", 8, ExternalSimulationDirection.Output),
+            new("pc", 16, ExternalSimulationDirection.Output),
+            new("phase", 8, ExternalSimulationDirection.Output),
+            new("low", 8, ExternalSimulationDirection.Output),
+            new("high", 8, ExternalSimulationDirection.Output),
+            new("cycles", 8, ExternalSimulationDirection.Output),
+            new("next_pc", 16, ExternalSimulationDirection.Output),
+            new("opcode", 8, ExternalSimulationDirection.Output),
+            new("ordinal", 8, ExternalSimulationDirection.Output),
+            new("gap", 8, ExternalSimulationDirection.Output)
+        });
+
     public static string Sha256(byte[] data) =>
         Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
@@ -62,6 +98,31 @@ public static class ExternalSimulationDigests
     public static bool IsSha256(string? value) =>
         value is { Length: 64 } && value.All(c =>
             (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+
+    /// <summary>Canonical concatenation of flat outputs in ordinal port name order.</summary>
+    public static string PackOutputs(IReadOnlyList<ExternalSimulationPort> ports,
+        IReadOnlyDictionary<string, string> outputs)
+    {
+        var ordered = ports.Where(p => p.Direction == ExternalSimulationDirection.Output)
+            .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        int width = ordered.Sum(p => p.Width);
+        if (width is < 1 or > 256 || outputs.Count != ordered.Length ||
+            ordered.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != ordered.Length)
+            throw new InvalidDataException("Invalid aggregate output shape.");
+        BigInteger aggregate = BigInteger.Zero;
+        foreach (var port in ordered)
+        {
+            if (port.Width is < 1 or > 64 || !outputs.TryGetValue(port.Name, out var hex) || hex is null ||
+                hex.Length != (port.Width + 3) / 4 ||
+                !hex.All(char.IsAsciiHexDigitLower) ||
+                !ulong.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong value) ||
+                (port.Width < 64 && (value >> port.Width) != 0))
+                throw new InvalidDataException("Invalid aggregate output value.");
+            aggregate = (aggregate << port.Width) | value;
+        }
+        return aggregate.ToString("x", CultureInfo.InvariantCulture).TrimStart('0')
+            .PadLeft((width + 3) / 4, '0');
+    }
 
     /// <summary>Canonical contract material: sorted port maps; order of vectors is significant.</summary>
     public static string Plan(ExternalSimulationScenario scenario)

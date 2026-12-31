@@ -1,0 +1,117 @@
+using System.Collections.Immutable;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>One normal dispatcher timeline in enabled clock edges, including cross-instruction reservations.</summary>
+public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCertificate Certificate,
+    ImmutableArray<int> Gaps, int EnabledEdges, ImmutableArray<ScheduleResourceCalendarEntry> Reservations)
+{
+    internal static CpuWindowSchedule Compose(CpuWindowPlan plan, ImmutableArray<int> gaps, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var entry = plan.Schedules[0]!;
+        var target = entry.Problem;
+        var memory = target.MemoryPorts.Single();
+        int interval = target.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
+        int nopRetire = Math.Max(interval, memory.ReadLatencyCycles + 2);
+        var operations = ImmutableArray.CreateBuilder<ScheduleOperationProfile>();
+        var dependencies = ImmutableArray.CreateBuilder<ScheduleDependence>();
+        var placements = ImmutableArray.CreateBuilder<ScheduleAssignment>();
+        int start = 0;
+        string? previousCommit = null, previousWrite = null;
+
+        for (int i = 0; i < plan.Frames.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            string prefix = FormattableString.Invariant($"i{i}.");
+            string fetch = prefix + "step.fetch-opcode";
+            string pc = prefix + "step.next-pc";
+            string retire = prefix + "step.retire";
+            var frame = plan.Frames[i];
+            var schedule = plan.Schedules[i];
+            if (previousCommit is not null)
+                dependencies.Add(new(previousCommit, fetch, 1, 0, ScheduleDependenceKind.Control));
+            // Even a write to an unchanged byte precedes every following version's
+            // first read, including a fetch from a just-modified code address.
+            if (previousWrite is not null)
+                dependencies.Add(new(previousWrite, fetch, 1, 0, ScheduleDependenceKind.EffectOrder));
+
+            if (schedule is not null)
+            {
+                if (schedule.Problem.BirIntent?.TypedBodyDigest != frame.CanonicalBirSha256 ||
+                    schedule.Problem.ComputeDigest(token) != schedule.Certificate.ProblemDigest ||
+                    !schedule.CheckMemoryCalendar(schedule.Problem.BirIntent, memory, interval, 0,
+                        memory.ReadLatencyCycles + 1).Feasible)
+                    throw new VerificationRefusal("HWV1042", $"Frame {i} has a substituted body or STA certificate.");
+                foreach (var op in schedule.Problem.Operations)
+                    operations.Add(op with { Id = prefix + op.Id });
+                foreach (var edge in schedule.Problem.Dependences)
+                    dependencies.Add(edge with { ProducerId = prefix + edge.ProducerId, ConsumerId = prefix + edge.ConsumerId });
+                foreach (var assignment in schedule.Certificate.Assignments)
+                    placements.Add(assignment with
+                    {
+                        OperationId = prefix + assignment.OperationId,
+                        StartCycle = checked(start + assignment.StartCycle)
+                    });
+                if (plan.OperandAddress is { } operand)
+                {
+                    var slots = schedule.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+                    string lowAddress = prefix + "sta.low-address";
+                    string highAddress = prefix + "sta.high-address";
+                    string lowRead = prefix + "sta.read-low";
+                    string highRead = prefix + "sta.read-high";
+                    operations.Add(operand with { Id = lowAddress });
+                    operations.Add(operand with { Id = highAddress });
+                    placements.Add(new(lowAddress, checked(start + slots["sta.read-low"].StartCycle - 1),
+                        operand.RequiredResourceId, 0));
+                    placements.Add(new(highAddress, checked(start + slots["sta.read-high"].StartCycle - 1),
+                        operand.RequiredResourceId, 0));
+                    dependencies.Add(new(fetch, lowAddress,
+                        target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value,
+                        0, ScheduleDependenceKind.Control));
+                    dependencies.Add(new(lowRead, highAddress,
+                        target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles!.Value,
+                        0, ScheduleDependenceKind.Control));
+                    dependencies.Add(new(lowAddress, lowRead, 1, 0, ScheduleDependenceKind.Value));
+                    dependencies.Add(new(highAddress, highRead, 1, 0, ScheduleDependenceKind.Value));
+                }
+                previousWrite = prefix + "sta.write-accumulator";
+            }
+            else
+            {
+                // NOP reuses the admitted fetch and incrementer contracts. Its only
+                // operand is the PC read on the zero-opcode branch, with a delta of one.
+                var read = target.Operations.Single(op => op.Id == "step.fetch-opcode");
+                var increment = target.Operations.Single(op => op.Id == "step.next-pc");
+                var commit = target.Operations.Single(op => op.Id == "step.retire");
+                operations.Add(read with { Id = fetch });
+                operations.Add(increment with { Id = pc });
+                operations.Add(commit with { Id = retire });
+                dependencies.Add(new(fetch, pc, memory.ReadLatencyCycles + 1, 0, ScheduleDependenceKind.Control));
+                dependencies.Add(new(pc, retire, 1, 0, ScheduleDependenceKind.Control));
+                placements.Add(new(fetch, start, memory.ResourceId, 0));
+                int lane = entry.Certificate.Assignments.Single(a => a.OperationId == "step.next-pc").ResourceInstance!.Value;
+                placements.Add(new(pc, start + nopRetire - 1, increment.RequiredResourceId, lane));
+                placements.Add(new(retire, start + nopRetire, null, null));
+            }
+            previousCommit = retire;
+            start = checked(start + (schedule?.RetirementCycle ?? nopRetire) + 1 + gaps[i]);
+        }
+
+        // Per-STA typed intents and the private NOP binding remain separate in the
+        // plan identity. Do not assign a constituent's BIR digest to the whole graph.
+        var problem = new ScheduleProblemInput(target.ClockDomain, target.ClockPeriodPicoseconds, null,
+            operations.ToImmutable(), dependencies.ToImmutable(), target.Resources) { MemoryPorts = target.MemoryPorts };
+        var certificate = new ScheduleCertificate(problem.ComputeDigest(token), placements.ToImmutable());
+        try
+        {
+            var reservations = ScheduleCertificateVerifier.MakeCpuWindowCalendar(problem, certificate, token);
+            return new(problem, certificate, gaps, start, reservations.ToImmutableArray());
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new VerificationRefusal("HWV1042", ex.Message);
+        }
+    }
+}

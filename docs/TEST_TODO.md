@@ -4245,3 +4245,217 @@ BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.
 
 - [ ] Core Orchestration. Для C562 вызвать `CompileWithCatalogAsync(graph, request, new Cpu8080P0AllocationCatalog(variant, target), token)` с явно пустыми Timing и Resources и закреплёнными параметрами цели. Сопоставить результат с CompileAsync при тех же развёрнутых строках и идентичном контексте. Проверить входные mux, выдачу, занятость, II, ключ архитектуры, сертификат, checkpoint и RTL. Отдельно проверить разрешение прежнего имени типа результата из Roslyn через перенаправление в Verification.
 - [ ] Два корня с общим ресурсом должны получить одну строку ёмкости. При конфликте параметров, дубле в одном корне, пропуске требуемой сигнатуры, неизвестном ресурсе, смешении каталога с явными строками, превышении 128/32 или неверных pins ожидать отказ. При изменении параметров исключить повторное использование прежнего сертификата. Сверить отмену, неизменность источника и сохранение CandidateOnly. CLI, runtime, qualification NotRun.
+
+## C564 · FG-05/06 · A18 · Synthetic/NotRun
+
+Редактор Codex Core Orchestration. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b`, HardwareVariantCompiler.cs SHA-256 `C34E0243643A9ADE01FFFBE00150721204F33ACA10DEB61351B8D0510564CE00`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 3032 предупреждения). [Передача](roadmap/RepairPlan/handoff-core-hb.md#cw-c564-catalog-batch--fg-0506-a18--proposed).
+
+- [ ] Core Orchestration. Сравнить `CompileVariantBatchWithCatalogAsync` с отдельными вызовами C563 на одном графе с двумя корнями и разными каталогами. Проверить порядок результатов, уникальность invocation, однократное связывание на корень и вариант, отдельные ключи архитектуры, сертификаты и RTL. Повторить с параллелизмом 1 и 4, с 64 вариантами, отменой, конфликтом последнего каталога и неверным сертификатом последнего варианта. При ошибке предварительной проверки ожидать отказ до выдачи результатов и записи checkpoint.
+- [ ] Через `CompileCompatibleWithCatalogAsync` проверить поиск с одинаковыми развёрнутыми строками, затем изменить latency, ёмкость, II и ресурс входного Select. Сверить исключение несовместимого checkpoint архитектуры и повторную проверку сертификата. Проверить отсутствие подходящего расписания, явный solver, конфликт pins и отказ при одновременной передаче явных строк. Для fixed II=1 требуются occupancy и II по 1, отдельные экземпляры и до 64 стадий.
+
+## C565 · FG-05/06 · A03/A06 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальным C565. SHA-256 ConditionalUnitAllocation.cs `BD20D0E207CD462E5AFB3342579488E3E144EAFAA5FFAA50E86372A942ABFD68`, Cpu8080P0ResourceCatalog.cs `42782D35F456AE66D21E69B0A4B05350B313FEF2BDAF4C9FB61F1AE347AE656D`, Cpu8080P0FunctionalUnitCatalog.cs `0B75BD949927DAA1FFCD18945C90637C2F9E16E15BEA5BD613132578C1519ABF`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1186 предупреждений).
+
+- [ ] Core Orchestration. Через CompileWithCatalogAsync с обоими вариантами P0 и явным профилем цели проверить `g ? a > b : a > c` и `g ? a <= b : a <= c`. Сверить выбор b/c на физическом слоте 0, общий вход a на слоте 1 и порядок BIR a, выбранное значение. Для <= ожидать один узел сравнения с одной инверсией в такте владельца. Для >= проверить прямой порядок входов и инверсию. Сравнить результаты на равенстве, крайних int/uint/long/ulong и обоих значениях g.
+- [ ] Сверить `g ? a != b : b != a` для bool и целых с нулём маршрутов, а также два различающихся входа с двумя маршрутами. Проверить отказ при недостающем обязательном профиле, отсутствие свёртки при повторном потребителе внутреннего сравнения или ветви, недостаточной ёмкости входного Select и разных сигнатурах. Сопоставить закреплённый checkpoint, сертификат, привязки и RTL с независимым ожиданием. Повторить C561–C564.
+
+## C566 · FG-05/06 · A06/A18 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C566. SHA-256 ConditionalUnitAllocation.cs `618B6619082143BCE28DD2C1EF9AC93E06EB6CA05ECE6B9C0B04E5BA3FB76E67`, Cpu8080P0ResourceCatalog.cs `DC432212CE229C256227F63A2A04A031DBEF41F7F7365B49BEC2E6B19A23C793`, Cpu8080P0FunctionalUnitCatalog.cs `E8A7F4CF6D11EB73D9DEC04D13C445D3D3A2B9654C42F1A2DEF6FACAA00EF47F`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1144 предупреждения).
+
+- [ ] Core Orchestration. Через CompileWithCatalogAsync для `g ? a < b : c > a` задать `fu8080.shared.order_int` с ёмкостью 1 и строки select_bool и select_int. Проверить один компаратор, общий вход a на слоте 0, выбор b/c на слоте 1 и результат при обоих значениях g. Повторить с переставленными плечами, `g ? a < b : b > a` без маршрутов и двумя различающимися входами. Проверить `g ? a <= b : c >= a` с `fu8080.shared.order_inverted_int` и одной инверсией. Повторить на границах int, uint, long, ulong. Сопоставить типизированный BIR, физические слоты, задержку, занятость, II, исходные привязки и RTL.
+- [ ] Проверить BuildProblem и BindForAllocation для обоих направлений. При одновременном указании общего пула и отдельной строки сравнения, неизвестном типе или варианте dedicated для общего пула ожидать отказ. Через CompileAsync проверить явные совпадающие профили, затем разные ресурсы, задержки, знаковость и полярность. В несовместимых случаях ожидать сохранение исходных операций и отказ при невозможном расписании. Повторно открыть checkpoint с тем же каталогом и проверить отказ при замене целевого профиля или маршрута. Сверить C565 для отдельных строк.
+
+## C567 · FG-05/06 · A06/T12 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C567. SHA-256 ConditionalUnitAllocation.cs `436BEDC60F5D7F34F0FC6B4571E91AB5C1224B000DDFD8985229E2AAE267CF41`, Cpu8080P0ResourceCatalog.cs `370D5C8295E8908602EE05E052C5FD969CFD0E73B9D726857B88FD8C9FC160A6`, Cpu8080P0FunctionalUnitCatalog.cs `CD09A6CF0CBC3310937A903F2F398BF8D27F0E21C6D8508F53A84C24AC7856F2`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1144 предупреждения).
+
+- [ ] Core Orchestration. Через CompileWithCatalogAsync для `g ? a << n : b << m` и аналогичного `>>` задать для обоих вариантов P0 ёмкость shift 1, занятость и II по 1, Select для данных и Int32 счётчика. Сопоставить типизированные BIR, HWIR, физические слоты 0 и 1, зависимости с задержкой Select, одну операцию сдвига, checkpoint и RTL. Проверить int, uint, long, ulong, отрицательные значения signed, n и m из −1, 0, 31, 32, 63, 64 и Int32.MinValue. Для 64 бит сверить zext счётчика, для signed — оба bitcast данных. Сравнить с C# для обоих значений g.
+- [ ] Проверить общий счётчик, общие данные и совпадение обоих входов. Для int с двумя различными входами требуется ёмкость 2 для Select:int, для long достаточно одной строки каждого типа с ёмкостью 1. Проверить совпадающий пул данных и счётчика, пропущенный профиль, недостаточную ёмкость, разные направления сдвига, дополнительного потребителя, неверный промежуточный узел и отдельную форму signed `>>>` с преобразованиями BIR. Проверить сохранение исходной схемы при недоказанном совместном размещении и штатный отказ при невозможном расписании. Повторить C553, C557 и C561–C566.
+
+## C568 · FG-02/05/06 · A06/T01/T02 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C568. SHA-256 ConditionalUnitAllocation.cs `7452557D12EFA61055F85AD1B5F52A8FE56E05B7D28971679976D7243D67F116`, Cpu8080P0ResourceCatalog.cs `CE2612F34ECFFF435123AE5CDEFC0A23ACD776EF6D839E81FB73ED987FC27B05`, Cpu8080P0FunctionalUnitCatalog.cs `8F93D5C980EEF50B228D056CFF26337320403F48B2F940712B15D49367DBD9D1`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1144 предупреждения).
+
+- [ ] Core Orchestration. Через CompileWithCatalogAsync для `g ? (long)a : (long)b` с int и uint задать ёмкость 1 для .wide_conversion, явно указать Select:long и Select исходного типа. Ожидать один входной mux и одно расширение. Для int проверить sext, для uint проверить zext с единственным bitcast. Для `g ? unchecked((ushort)a) : unchecked((ushort)b)` с int и uint использовать .width_conversion и сверить trunc. Для обоих вариантов P0 сопоставить знаковость и биты на границах, задержку, занятость, II, исходные привязки, checkpoint, сертификат и RTL.
+- [ ] Проверить reinterpret int/uint и long/ulong, расширение byte/ushort в int, независимый профиль узкого входного mux и общий вход без mux. Через CompileAsync проверить отдельные сигнатуры char и ushort, разный тип источника, разные профили, отсутствие нужного ресурса, дополнительный потребитель и подмену внутреннего bitcast. Ожидать сохранение исходной схемы при недостатке доказательств, отказ при невозможном расписании и отказ Roslyn для недоказанного checked-сужения. Сверить прежние C565–C567 и состав ресурсов STA.
+
+## C569 · FG-02/05/06 · A06/T10/T12 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C569. SHA-256 ConditionalUnitAllocation.cs `78C66601B901BB7258738A55A19DD87A1BF2E4AD19FFC5D679398DAAB13436E9`, Cpu8080P0ResourceCatalog.cs `B4F94B7F572EC808C56FEDF077A011F4776F8E0958476677AF8B7F0D5A182C33`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1144 предупреждения).
+
+- [ ] Core Orchestration. Через CompileWithCatalogAsync для `g ? -a : -b` в unchecked-контексте задать .negate_int или .negate_long с ёмкостью 1 и соответствующий Select для обоих вариантов P0. Сверить один нулевой литерал, sub с нулём на слоте 0 и маршрутом a/b на слоте 1, одно логическое значение BIR на входе Negate, сохранённые идентификаторы обеих ветвей и сертификат. Сопоставить результаты на MinValue, MaxValue, −1 и 0 для обоих значений g. Проверить совпадающие входы без маршрута и повторное открытие checkpoint.
+- [ ] Сверить отказ Roslyn для недоказанного checked-отрицания и допуск `checked(-(a & 63))` при доказанном диапазоне. Для синтетического HWIR проверить сохранение исходного графа при чужом потребителе нуля, неверной ширине, ненулевом литерале, переставленных операндах или дополнительном потребителе результата. Проверить прежний C557 для .logical_not и .ones_complement_<тип>, отсутствие обязательного профиля, ограничения occupancy и II, fixed RTL и неизменный набор операций STA.
+
+## C570 · FG-04/06/11 · M01/M11/M13 · Synthetic/NotRun
+
+Редактор Codex Core Orchestration. SourceReviewed на `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C570. RamInductionAddress.cs SHA-256 `CBDEAA906738D5FB2B438B568230F1A7AD0D21B3B6FEF2DF09171CBAB729209C`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений). Full-BIR CandidateOnly.
+
+- [ ] Core Roslyn/Orchestration. В цикле с индукцией i и банком 64 проверить `((int)(byte)(sbyte)i) & 63` и `((int)(short)(ushort)i) & 63` в unchecked-контексте. Сверить BIR Truncate → Reinterpret → ZeroExtend или SignExtend, передачу TypeIdentity и ScalarConversion в GetPhaseOperations, повторную проекцию и календарь RamWritebackSchedule. Сопоставить последовательности с `i & 63` и проверить RAW/WAR/WAW, порядок захвата и commit на переходах 63/64, 127/128, 255/256 и 32767/32768. Для `((int)(sbyte)(byte)i >> 7) & 1` проверить, что бит 7 исходного слова влияет на адрес после знакового расширения. Повторить с промежуточным Copy и передачей между фазами.
+- [ ] Проверить недоказанное checked-сужение, подмену знака или ширины, неверный порядок и непроверенный producer transfer, цепочку сверх 16 шагов и выход за глубину. При неполном доказательстве ожидать консервативный порядок либо диагностический отказ при отсутствии обязательных рёбер. Сверить C503, прежнее прямое сужение и отсутствие изменения версий памяти. Владелец цели предоставляет параметры для admission.
+
+## C571–C572 · Whole CPU · FG-01…06/13/14/15 · CandidateOnly · NotRun
+
+Core QA. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C572. Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`. SourceReviewed. Все шесть SHA образов совпадают с [SEM1/SEM2](roadmap/CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md). Tick и пять источников сверены по сырым байтам. Команды BuildConfirmed из корня Core для X = Verification, Frontend.Roslyn, Orchestration, Cli — `dotnet build src/CircuitWeave.X/CircuitWeave.X.csproj -c Release --no-restore -v:q`. Итоговая сборка Cli со всеми зависимостями дала 0 ошибок и 3704 предупреждения. `git diff --check -- src docs` прошёл. Входы Synthetic только для предложенных образов, аппаратная пара и исполнение NotRun.
+
+- [ ] C571. Из утверждённого захвата открыть выданный результат через OpenStateEvaluator и EvaluateAdmittedStepAndCompareClocked. Сохранить challenge с отдельными pins Step, Tick и HWIR, память 65536 байт, полный Registers, SP, готовность обоих каналов на 1…256 фронтах. Для normal, wrap, self-overwrite проверить адреса и байты трёх чтений, стабильность при задержках, единственную принятую запись, PC+3, marker 4D и конечный SHA образа. Сопоставить удержание enable, приоритет reset, mux и 64-битные сдвиги. Отказ при замене SHA, порта, исходника, attempt, отказе готовности, повторе эффекта и неверной длительности.
+- [ ] C572. Из одной попытки вызвать CSharpHlsCompileService.ComparePackedStaPairAsync с точными BIR/source/effect map, reader pins, request/snapshot, двумя независимыми HWIR pins. Записать обе invocation, RTL и HWIR, число операторов по типу и ширине, сигналы по фронтам, состояние и образы. Проверить отказ при совпадении кандидатов, неверном порядке, мутации данных или флага, смене задержки и расхождении состояния. Отдельно сопоставить трассы с независимым RTL. Владелец цели выдаёт план портов, latency/II/occupancy и PPA. CPU owner выдаёт capture и утверждает ожидания. Host/HB связывает pins с попыткой.
+
+SHA-256 рабочих входов Core:
+
+- HwScalarReferenceEvaluator.cs 452150D518330974CC297871D590B818787F905F5F452679537F1138C183D278
+- ClockedStateEvaluator.cs 5FEECB68F1BC0F10F87E5EE7475A3F19C5AE3AA6056C386FF84FE53C9961C09E
+- ClockedStaReplay.cs 6A3264050E6DC58561A02E9F257EA7FE6498396FDC41D9655B62BD38CFED44B1
+- ClockedStaReplayContracts.cs C5504471C2F38DF60F64F1E0F074AFB1E1A434F600453D26CFDAE02976E77205
+- CompilationResult.cs E1540979E36045112B5FF908CD61EA83B7395F436161C1C5E7EEC0297C0A5C2B
+- AdmittedStepOracleBridge.cs FC3BA0F28253E346A8853317CEDC02BC7AF923C837935358A93C9E32B0B8D6EB
+- PinnedStep.cs 038292AD0EEF67120977403235470153AFD2CB91E167610EA8771F96937E9DBD
+- PackedClockedTransition.cs 94B2831B7AF0F9488DCAA711743C8C93073F5004739585C7BB140D70EBF222CE
+- CSharpHlsCompileService.ClockedPair.cs 3DFD8110786664831794A6BA8A3C8CEF65FAE5AF837C351DA36FD290A5226031
+
+## C573–C574 · Whole CPU · FG-01…06/13/14/15 · CandidateOnly · NotRun
+
+Core QA. SourceReviewed на Core `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C574, Studio и SHA Tick из C571. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`. Итоговая CLI со всеми зависимостями 0 ошибок, 3704 предупреждения. Входы Synthetic из трёх [векторов](roadmap/CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md) требуют утверждения владельцем CPU. Вызов, испускание конкретной пары и наблюдение RTL NotRun.
+
+- [ ] C573. Для каждого образа при выпуске кандидата CompileAdmittedStepBusAsync сопоставить внешний reader, attempt, checkpoint, BIR, effect map, параметры цели и digest сертификата. Одна RAM 65536 байт, read latency 0 и 1 с II 2 и 3 соответственно, нулевая задержка записи, ready без ожидания, отдельные form-address и next-pc latency/occupancy 1 на экземпляре 0. Сверить command до enabled edge, ответ в c+L, перенос адреса и PC по модулю 65536, 3R→1W, полные SHA образов, PC в момент retired, 13 T-state отдельно от счётчика календаря. Для задержки общего enable удержать RAM и CPU синхронно. При внезапном reset восстановить образ. Проверить отказ до store при нехватке, опережении либо подмене байта и блокировку повторного start после store. Проверить несовместимый профиль FU и смену BIR.
+- [ ] C574. Вызвать CompareWholeCpuStaAsync с одним attempt, снимком, независимым expectation, тремя HWIR pins, двумя ready-векторами. Подтвердить 3 issued results, порядок шины, сохранность регистра A и PC, перенос stall, wrap, self-overwrite и один эффект. Отдельно подменить источник, request, календарь и одну схему. Сравнить независимое RTL по тем же принятым эффектам. CPU owner даёт capture, Host/HB — custody, target — подтверждённые характеристики и задержки, QA — результаты отдельно от сборки.
+
+SHA-256 C573–C574, включая обновлённые потребители C571–572, замещают одноимённые строки C571–572.
+- AdmittedStepHwirMaterializer.cs 6076083CC6F10649D745520C7AA5C5C0C2A5C860E7B22AE1903FEA315718C261
+- PinnedStepBus.cs C47F83124E54C832099D1598980A8EF54868C2E311ABE3C22AF6812B62B80109
+- CSharpHlsCompileService.StepBus.cs 8425002A6489C0A8FFB75165E7E00D2088808B067E1FC26AA11E75B74A4D4BF4
+- CSharpHlsCompileService.ClockedPair.cs 7B3285526D8D377854526812A16815268E6DD433100C3B60405A1426EE1B4971
+- StepBusReplay.cs A57FAB5C583A3D52CB96D38BE89E0692ACDE89B6CC10A13520A7BAD820213AC6
+- ClockedStaReplay.cs A9F87DE5DC575CC1673835A36947CBB3AE783CCCF138CA5D569E7AD8F2D37737
+- ClockedStateEvaluator.cs 218F8662A458B4539104A3514A86CF506D6F724AC690329EACA55371BAE16991
+
+## C575–C577 · Whole CPU · FG-01…06/13/14/15 · CandidateOnly · NotRun
+
+Core Verification. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b` с локальными C565–C577, Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, снимок Actual8080 без локальных правок. SourceReviewed. BuildConfirmed для `dotnet build src/CircuitWeave.Verification/CircuitWeave.Verification.csproj -c Release --no-restore -v:q`, `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`. Итоговая CLI 0 ошибок, 3727 предупреждений. Во всех пунктах ниже исполнение, фактическое издание RTL и квалификация NotRun.
+
+- [ ] C575. CPU/sample owner и независимый SEM1 подтверждают упорядоченные входы на 2…64 завершения. Первое ожидание из [трёх SEM1](roadmap/CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md). Каждый последующий normal 32h/00h предъявить с отдельным независимым ожиданием, точными source/BIR/effect pins, передать одной AttemptId. Проверить отказ при замене owner Compilation, backing, версии кода, PC, изображения после записи, получателя или checkpoint. NOP требует private rebind тела из той же Compilation с захватом fetch, изменения PC и возврата 4, прежний reader F00 ограничен fetch. Внешнее утверждение второго retirement открыто.
+- [ ] C576. CSharpHlsCompileService.CompareWholeCpuWindowAsync, те же pins C574, один capture и начальное состояние, digest полной цепочки ожиданий независимо от графов. Проверить выпущенные Step/combined/shared на одной попытке с тремя внешними SHA. Сверить общую память после каждой записи, PC со свёрткой, 3R→W или fetch без store, число физических фронтов отдельно от 13/4, удержание bus при отрицании ready, полный перенос регистров без reset и A/B после каждого commit. Отказ при разрыве календаря, повторном эффекте или заменённой попытке. Независимый RTL trace остаётся отдельной задачей владельца Verification.
+- [ ] C577. Для 2, 19 и 64 retirement переоткрыть CpuWindowPlan.CertifyDispatch. Независимо сверить 1 общий слот, memory transfer L+1, occupancy, адрес/PC, большой II между retirement и следующим fetch, RAW на чтении последней версии, максимум 448 операций. Подмена certificate/trace/clock/instance и пропуск gap должны дать отказ. Применить календарь к каждой выдаче портов, удержать общий enable с памятью. Владелец цели выдаёт каталог и timing, Core QA проверяет отдельно от PPA. Источник ожиданий — независимая сторона CPU, попытка и custody — Host/HB.
+
+SHA-256 рабочих исходников. Текущие строки замещают предыдущие SHA-256 одноимённых файлов в C571…574.
+- AdmittedStepHwirMaterializer.cs A122AB67D5C2DBEA72AC434CE08CD4669A260DC029F7E6FFAAEEDAFD1D706FAD
+- PinnedCpuWindow.cs 0EFD59137F488584FA4D3782338A5AB850B3C0218B516B89C2DDF9264676BA27
+- CSharpHlsCompileService.CpuWindow.cs F4AB0200D703EBE436EBF9B3563E67865A53E4349A1F9A032BE19625A3D0B143
+- ClockedStaReplay.cs C4EC9F5D47DAA212C6C297D298AA8722D6AB457BB001E7DDA41067F54AFAE635
+- ClockedCpuWindowReplay.cs 21B34DEA4A7A2B279FAE4F1607DAC36C53E61C4BCBD69BBE6E4B48D9682CFC5E
+- CpuWindowContracts.cs 50649A3ED8AE38148E4468C79778794B439856379917EC6EFF6FED3F92D28D3B
+- CpuWindowBusReplay.cs 967D01A647BF983110656960AC9001B5AD0F21959FB4142D73F75AB394FA4459
+- CpuWindowSchedule.cs 91D129250CB133275DB692E2B6619983A76778CE722918D5CECC136F76CFC836
+- ScheduleCertificateVerifier.cs 7BD91EE94B59D75B2E125E2E85D28D69E81819B6BAB955670F3DA4086A4EE9B0
+
+## C578 · Whole CPU · FG-05/06/13/14/15 · CandidateOnly · NotRun
+
+Core Verification. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C578, Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, Actual8080 без локальных правок. SourceReviewed, BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок) и `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 3727 предупреждений, последний инкрементальный прогон 512 предупреждений). `git diff --check -- src docs` без ошибок. Конкретный выпуск/исполнение/RTL/PPA NotRun.
+
+- [ ] CompareScheduledCpuWindowPairAsync из одного допущенного Step/NOP окна с externally pinned ожиданиями и двумя raw HWIR SHA. Target должен подтвердить единый ADD16 pool capacity=2, latency/occupancy=1, общий delay с учётом mux, II при котором сталкиваются address и PC. У A PC instance 1, у B весь ADD16 на instance 0 с новой датой PC/retirement. Проверить оба календаря при NOP между STA, перенос занятости, общий порт, отсутствие коллизий. У B два входных mux, один ADD16 и раздельный capture результата, у A два ADD16; обе схемы имеют прежние вспомогательные PC+1/PC+2 для чтений операндов. При подмене левой/правой линии, capture, lane, clock, свидетельства BIR, assignment digest и отсутствии конфликта должен следовать отказ. Независимая сверка принятой записи, PC и результата каждой инструкции против внешних pins, wrap и self-overwrite в пределах утверждённого окна. Оценивать PPA и RTL отдельно. CPU owner — capture и независимый trace, target owner — параметры ресурса/port, Host/HB — custody. Packed C575 остаётся самостоятельным путём сверки. Новый путь не является общим FU lowering, квалификация Whole CPU открыта.
+
+SHA-256 C578 (текущие одноимённые строки замещают предыдущие).
+- AdmittedStepHwirMaterializer.cs AA8B0AA7B8027495BC985C0454A6DE76489750136924903FF617B3A75C81E709
+- PinnedCpuWindow.cs 7B3261E8451F3BFFC8EFBD29F5B10A7FDE2819497B5368F5FC6DC86243C5F86C
+- CSharpHlsCompileService.CpuWindow.cs 56774F917359CBCD0962FCD7144319A11D48A0434B4785D6050C5E8B796B0D7A
+- CpuWindowContracts.cs 0DB7CD3BCDF30A8F58EDE69A01FE506806781FD8C5A5E46EDA672FB746F062B6
+- CpuWindowTopology.cs C27F0BC089ECE919BE8D4AAA68EDDD52472222710ADA86DF9EE7FC3D1A846059
+- CpuWindowBusReplay.cs 7B06CC86C9D835B250621A6416BA9DD5F065DF3788378B7DF120CBB57D63D449
+- CpuWindowSchedule.cs F63F28D6BE2452FE16B1FF5AFF36C4F59D4210AA4DF764C28D240DD5A3CAF470
+
+## C579–C580 · Whole CPU · FG-00/01…06/13/14/15 · CandidateOnly · NotRun
+
+Core Verification. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C580, Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, Actual8080 без локальных правок. SourceReviewed. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1061 предупреждение), `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1156 предупреждений), `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (итоговый 0 ошибок, 3229 предупреждений). `git diff --check -- src docs` без ошибок. Cold/restart, хранение и выдача действительного артефакта, независимое RTL/PPA и квалификация NotRun.
+
+- [ ] C579. CompareAndRetainScheduledCpuWindowPairAsync с утверждёнными входами C578 и существующим приватным CompilerStageStore. Проверить атомарный checkpoint с полным DAG до RTL, канонический payload circuitweave.cpu-window-checkpoint/v1, лимит 36 MiB, count 2…64, одна AttemptId, two invocations, exact source/BIR/effect map, входное и последующие изображения, две HWIR и RTL. CpuWindowCheckpointStore.Open в новом экземпляре store и при re-open одного адреса — воспроизводимый план, две HWIR и наблюдения без новой компиляции. Подмена внешних manifest/attempt/binding/request/snapshot/trace/image/HWIR/RTL pins, clock, certificate или placement, byte mutation, некорректный JSON/duplicate/oversize, частичная запись и отказ custody должны дать отказ. При RequireRetainedOwnership проверить callbacks, RenewRunLease, отказ при потере lease, повторные чтения до и после replay. Статус candidate. Доверенный exchange, pointer publication, retention GC под concurrent readers проверяются отдельно в действующем Host/SDK.
+- [ ] C580. OpenScheduledCpuWindowCheckpoint восстанавливает каждый pinned canonical memory boundary и effect map, передаёт последующий образ, исполняет retained typed BIR без Roslyn source extraction, сопоставляет след с обеими HWIR. Для 00h NOP проверяет canonical fetch-only текст, точные Step/ProcessOp, PC и возврат. Проверить мутацию BIR/alias/storage/source region, порядок memory versions и подмену одного BIR/map, PC wrap и self-overwrite в пределах входов SEM1/SEM2, отказ при несогласованном или отсутствии продолжения. Требуются разрешённые CPU owner capture/trace, target и Host custody, отдельная независимая RTL сверка.
+
+SHA-256 C579–C580 (для одноимённых файлов замещают предыдущие).
+- CpuWindowCheckpointContracts.cs D9505C2AD5C7E53BAF3A8A9354FA6EC9C90C445E4C3DC0C1C1D56F74A4A68092
+- CpuWindowCheckpointCodec.cs 0CEE71651960380AE47697219F8C28F8A95F0497B4E8035279F9D910B20754F8
+- CpuWindowCheckpointReader.cs 6CF731781D6FA6FE1E6FB9CADB67E9802975262488F5F5B3CB3007D75DC20161
+- CpuWindowCheckpointStore.cs 9F392FD5E91B9E8DA8987B6B0D3FA221B0CCE7F25146793A2CAA2C3ED82EF487
+- CSharpHlsCompileService.CpuWindow.cs 2AF9CFBBAE00812F18C8AD102489C81DA9C4EDD1724E6EAF84962CBE7EBE550A
+- PinnedCpuWindowReplay.cs 3560CAB5EDFA6D39A74EBB7FAF1176FD80BD310D9384A235ECCD2946A9137301
+## C581–C582 · Whole CPU · FG-05/06/13/14/15 · CandidateOnly · NotRun
+
+Core Verification/CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C582, Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, scope Actual8080. SourceReviewed, BuildConfirmed для `dotnet build src/CircuitWeave.Verification/CircuitWeave.Verification.csproj -c Release --no-restore -v:q` (0 ошибок) и `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 3765 предупреждений, итоговая инкрементальная сборка 530 предупреждений). Tool execution, runtime, qualification и PPA NotRun.
+
+- [ ] C581. CpuWindowRtlScenario.Build и IcarusVectorSimulationProvider для явно закреплённого clock contract CPU, 21 порт, 116 бит aggregate, до 32768 samples. Проверить синхронный reset, disabled edge с pending request, low/high clock, latency 0/1 и остальные допустимые значения, II, gap, отсутствие двойной записи, строгие known bits и padded hex. Проверить границы source/RTL 8 MiB, plan 32 MiB, harness 16 MiB, bytecode 64 MiB, capture 2 MiB только vvp. Сохранить single-output EXT03 и отказ при stale source/RTL/clock/versions, forbidden paths, waveform, truncation, malformed или extra sample, X/Z. CW-INT-14 и Linux/Host owner предоставляют approved tool identity, exact binaries/version transcript, paths, capture budget, custody.
+- [ ] C582. CompareRetainedCpuWindowRtlAsync из одного retained C579/C580, externally approved scenario/clock hashes для обеих схем, одинаковые tool pins и отдельные RTL. CpuWindowRtlTraceReader сверяет четыре tool transcripts, raw stdout, argv/hash, независимые векторы и реконструирует pre-edge accepted read/write, перенос памяти и retirement для разных календарей. Проверить normal/wrap/self-overwrite только в независимых SEM1/SEM2, late/early response, лишние или пропущенные bus effects, hash/trace/step/bytecode pin mutation, итоговый idle, custody loss. CPU/sample owner предоставляет approved capture и независимые frame expectations, target owner — физические параметры, Host/Linux owner — approved tool/custody. Invocation и bytecode SHA остаются raw observations. Отдельная независимая квалификация, actual exchange и runtime receipt открыты. Synthetic для подготовленных сценариев, actual observation NotRun.
+
+SHA-256 C581–C582.
+- ExternalSimulationModels.cs 8099E828BD60B2DD39437EBEA3571DE5314B1FC30350D04B3D195EA6AD818964
+- ToolBridgeSimulationTransport.cs 35B33D94C3EF464EFC682610D6DE355E6391412759CBA85D9912993DC48E14E6
+- IcarusVectorSimulationProvider.cs 01484E092A1E26576554EE76183AB9BC863720956B08D929EFDFABB9D37C87CB
+- CocotbScenarioDriver.cs 9798BC002EAED2C956EC6D1F648975D2ECB3FB4D52BA11A07935A56C0305D9E0
+- CpuWindowRtlScenario.cs CF07B0363EC9BF7A0A8A924D6D95D91D3F0025F053BC85DFDF002AA130D8006D
+- CpuWindowRtlTraceReader.cs DCCBD4577F308B80513706EF31C81AD2F17962D2DE91D657C412886D6D03AC1C
+- CSharpHlsCompileService.CpuWindowRtl.cs 94B57A05342ED06FD907F8A9D6069203A4AD38B014943F1B08F568A9024DC743
+## C583 · Whole CPU · FG-05/06/13/14/15 · CandidateOnly · NotRun
+
+Core CLI, HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C583. SourceReviewed, `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` BuildConfirmed, 0 ошибок, 908 предупреждений. Реальный Linux tool execution/qualification NotRun.
+
+- [ ] CompareRetainedCpuWindowRtlFromCheckpointAsync из C579/C580 через переданный CW-INT-14 approved IHardwareToolBridge. Передать два approved request без SourcePath/RtlPath с внешними scenario/clock/source/RTL/version pins. Сверить exact retained source и RTL обеих схем, лимит 8 MiB, различные invocation и RTL SHA, private Linux directories, CreateNew и readback до передачи Icarus. Проверить отказ на несовпадение второго независимого pin до любых записей, явный supplied path, symlink, существующий файл, отсутствующий каталог, дрейф readback и custody, отмена между записями. Частичные приватные каталоги остаются для диагностики и управляются владельцем workspace. Старый CompareRetainedCpuWindowRtlAsync со штатно предоставленными путями остаётся доступен. CPU/sample owner — independent capture/expectations, target owner — approved target, Host/Linux owner — approved workspace, lease и CW-INT-14 tool pins; при их отсутствии actual runtime и qualification NotRun.
+
+SHA-256 C583 (текущий файл CLI замещает SHA C582).
+- CSharpHlsCompileService.CpuWindowRtl.cs 874727860024247B4E5B4D6AE351CA371A55EF7F545AFA8ED18A3CA49BEBCC2A
+- CpuWindowRtlInputStage.cs 85453840B5F455B87796C91728EBD1F4C7A317497356A549664F94D26A3DFE81
+## C584 · Whole CPU · FG-05/06/13/14 · CandidateOnly · NotRun
+
+Core Verification/Roslyn/Orchestration. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C584. SourceReviewed, `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` BuildConfirmed, 0 ошибок, 3770 предупреждений. Runtime, external RTL, PPA и qualification NotRun.
+
+- [ ] C584. CompareScheduledCpuWindowPairAsync и CompareAndRetainScheduledCpuWindowPairAsync с CpuWindowTarget.OperandAddress (ID sta.operand-address, отдельный target ADD16 capacity=1, latency/occupancy=1, II<=memory SI, delay с mux). CertifyDispatch/Compose добавляют sta.low-address/high-address до read issue на один enabled edge, проверяют fetch/read prerequisites, operand capture→read, resource interval между операндами и между инструкциями. До 576 операций, 1280 зависимостей. Проверить normal/wrap/self-overwrite по SEM1/SEM2, STA/NOP, обе схемы C578, разные latencies и II, единственный физический ADD16 с mux(1,2), сохранение типизированного U16 wrap, CpuWindowBusReplay capture and one store, strict CpuWindowTopology и отсутствие альтернативных PC+1/2 ADD16. Отказ при отсутствующем resource, присвоении адресу и PC того же ресурса, capacity/latency/occupancy/II/delay вне профиля, неверных placement/capture/target/pins, повреждении retained graph. Сверить старый checkpoint v1 без свойства, новый checkpoint и cold reopen, C583 exact RTL input staging и raw reader. Target owner предоставляет параметры и mux delay, CPU owner — внешние BIR/trace/HWIR pins, Host/Linux — custody и CW-INT-14. Независимые runtime и PPA receipts открыты.
+
+SHA-256 C584 (одноимённые строки замещают предыдущие).
+- CpuWindowContracts.cs 02733A53233B4A82DD1FFF889F319EDEF6FE19556973E4F20988CFF9A41FB019
+- CpuWindowSchedule.cs BF3768174959AF1320D97CB3C4743F2D2EE7B2C1E2ACF321162F9E2AD065F019
+- ScheduleCertificateVerifier.cs BE1EEDD32EFE08F280190F287B7A4F788E1B4046F4780B8431001FD894A22EF9
+- PinnedCpuWindow.cs 89D70E7C83575C12B15844A809DA0FE153D69C1062680FADC312357B1388969D
+- AdmittedStepHwirMaterializer.cs 6040087351EAA5815CF9CDA7F7CB7D5F07A74FDB6064967B4F68BC054DA8E4E7
+- CpuWindowBusReplay.cs 8F1AF8118D9A58D9DE8ECFAB734655198D378843359E89188D06E17B5EBC1C1B
+- CpuWindowTopology.cs 61F62CA3808FCCC7F061E9F71CB5313F792FFFEFE9B97FEE20BD4B5F73F1F1BB
+- CpuWindowCheckpointReader.cs C9102B393721E57CAF781BA66E23771EE2CCB405FF4C9835090ADC0ACEC5D152
+## C585 · Whole CPU · FG-04/06/13 · CandidateOnly · NotRun
+
+Core Verification/CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C585. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 3771 предупреждение, последующая инкрементальная сборка 0/0). RTL execution, runtime и квалификация NotRun.
+
+- [ ] CpuWindowBusReplay проверяет неизменность всех выходов на disabled edge первой выставленной записи и принимает запись на следующем enabled edge. EXT03 сценарий `CpuWindowRtlScenario.Build(..., holdPendingWrite: true, token: ...)` добавляет две выборки, сохраняя enabled calendar. Для обеих схем передать независимые TestPlanDigest одного режима. Проверить C583 staging и raw reader: request, write, address и data стабильны на обеих выборках, образ обновляется один раз, переходы и retirement совпадают для normal/wrap/self-overwrite. Старые pins, смешанный режим пары, пропущенная/лишняя выборка, ранняя запись и изменение значения при hold. RAM acceptance синхронизирован с общим enable. Владелец CPU предоставляет capture и ожидания, target owner — параметры, Host/Linux — CW-INT-14 и custody.
+
+SHA-256 C585 (замещают одноимённые строки).
+- CSharpHlsCompileService.CpuWindowRtl.cs 87997EE1D1E56514275BE470B5BB6218F513023CDD016E116CD1E13B2B109B09
+- CpuWindowRtlTraceReader.cs 7C07D7D98EFFFAD290245BB79EFEA3AD955A6A3A7D9D12B6A8B05E5030B870A1
+- CpuWindowRtlScenario.cs 23925CC4406FB2D66BCBD1CD7A21D6324B6A1A22857B7D53782E318900AE3A03
+- CpuWindowBusReplay.cs 462944514EC540433F98CFD6434DC574854B3CC82C1C47CC4DC040C0CBD30D38
+## C586 · Whole CPU · FG-13/14 · ReportOnly · NotRun
+
+Core Orchestration/CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C586. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 2091 предупреждение, итоговая инкрементальная сборка 0 ошибок, 1061 предупреждение). Actual PPA, native EDA и qualification NotRun.
+
+- [ ] CompareRetainedCpuWindowPhysicalReports из C579/C580. Два физических отчёта Sky130HD с independently held AttemptId/ManifestSha256/CompilerInvocation, profile/chain/tool invocation SHA, точный raw RTL и одинаковые target scope, PDK revision, corner, напряжение, температура, Liberty/SDC, collateral/tool pins. Период из обоих календарей. Сверить полный CW-INT-16 stage chain и tool-audit index, 13 raw roles при max 32 MiB/role и 64 MiB/variant. Из checked report bytes проверить um2, mW, setup/hold WNS, shared-minus-dedicated и отсутствие дельты при неполном, stale или blocked отчёте. Покрыть swapped side/attempt, mismatched period/constraint, duplicate invocation, mutation audit/index/report, unconstrained endpoints, timing/DRC/LVS refusal и custody loss. Physical/EDA owner предоставляет actual RTL-to-mapped-netlist lineage, PDK, параметры запуска и pinned bundles обеих схем. Host удерживает checkpoint lease. PPA qualification требует отдельного независимого verdict, raw ReportOnly не повышает authority.
+
+SHA-256 C586.
+- CSharpHlsCompileService.CpuWindowPhysical.cs 4E95C888F753D04C3D30CC15BF3BBE0FDBAB58BF0010ED4D4704FACAA3CDE21C
+- ExternalTargetReportImporter.cs 697A85A16E15E320EC1DCBEE16312406E7480B934D5A976137DD8E78348D3052
+- Sky130HdStageReceiptInspector.cs 9D2DD9324709301CD130280546C9C1D46BF185A43FA1B0B0C73E84E59DE2E18F
+## C587 · Whole CPU · FG-00/01…06/13 · CandidateOnly · NotRun
+
+Core CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C587. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 908 предупреждений). Исполнение команды и квалификация NotRun.
+
+- [ ] `pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin>`. Из процесса без прежнего состояния открыть закреплённый C579/C580 checkpoint, сопоставить typed BIR, обе HWIR, RTL pins, dispatch gaps, enabled edges и до 64 retirement, результат JSON cw.cpu-window-inspection/v1, exit 0. Проверить exit 2 на неподдержанные/дублированные флаги, JSON duplicate/unknown/missing, pin drift, link ancestor, >16 KiB, относительный путь, попытку, неверный manifest или изменённый payload, exit 3 при отмене. Убедиться, что нет записи в stage-root и stdout при отказе. CPU/sample owner и владелец цели предоставляют independently pinned inputs. Для Host custody следует использовать вход сервиса с Host-owned CompilerStageStore; внешний RTL, EDA и qualification требуют отдельных входов и критериев.
+
+SHA-256 C587.
+- CpuWindowInspectCommand.cs 7C3BD2FAA05082B63C4D7EBA5C0B95CA57EC26C0A84280B41C8EAE3B961451C1
+- ProductionPipelineCommand.cs 50EEE2D4DF6ADD123AC1086FA3636B3974D52493F33BE860AD1DBF0BA3BF66FE
+- Program.cs 0E236A73A3E74506C43FBC1C1AF8E3E9E01705FCFF9D8A0CF942A268716709C5
+## C588 · Whole CPU · FG-00/01…06 · CandidateOnly · NotRun
+
+Core CLI. HEAD `c564826c512bf230dbc9d128b35a7d6047d1187b`, локальные C565–C588. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q`, 0 ошибок, 908 предупреждений). Исполнение команды, RTL/PPA и qualification NotRun.
+
+- [ ] `pipeline retain-cpu-window --stage-root <absolute-directory> --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>`. Независимый ordinary CSharpHlsRequestV2 и строгое PascalCase CPU input JSON (<=48 MiB, изображение и canonical BIR в base64), externally approved snapshot, source/symbol bindings, BIR+maps, target, expectation/HWIR pins. Проверить exact Step companion identity, один frozen compiler snapshot, 2…64 кадра в пределах STA/NOP и SEM1/SEM2, C579 checkpoint, C587 чтение по независимо удерживаемым pins и точному адресу. Проверить отказ при переходном request, generated/attested/analyzer inputs, чужой helper/assembly/commit, stale snapshot, wrong loaded Roslyn, hash drift, лишнее или отсутствующее поле, mutation BIR/map, нарушение BIR budget, отмена. Владелец CPU предоставляет capture и ожидания, владелец цели — параметры и approved HWIR pins, Host — соответствующую custody через managed store. Локальный CLI пишет только в явно заданный stage store. Observed result не повышает CandidateOnly.
+
+SHA-256 C588 (одноимённые строки замещают предыдущие).
+- CSharpHlsCompileService.CpuWindowCapture.cs C6CB82062C5EE04EF0B38957B1CADE697B7F27CBDDA359C7505B46B0C22BF895
+- CpuWindowRetainCommand.cs 29F5DF3E105DEB0810856C052DA99B32FFFD1CF78140F0823F72BE131B2247D0
+- ProductionPipelineCommand.cs 12459B1D3328EFC6B77654F4D3A4BB3F63C64DD0610BF4D84F999A3F9CE3A66C
+- Program.cs B6324F6D0321C83AE1A7A9B24335D9D6B25F183D616C6A57F5A1076BD8A6F79C

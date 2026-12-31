@@ -1,0 +1,252 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Serialization;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>Frozen architectural expectation for one retirement. Ordinals and memory versions start at zero.</summary>
+public sealed record CpuWindowFrame(Guid AttemptId, int Ordinal, ushort ProgramCounter, byte Accumulator,
+    string InitialImageSha256, string ResultImageSha256, ushort NextPc, int Cycles, ImmutableArray<StaOracleRead> Reads,
+    StaOracleWrite? Write, string SourceSha256, string CanonicalBirSha256, string? EffectMapSha256)
+{
+    public PinnedStaOracleResult AsSta()
+    {
+        if (Write is null || Reads.IsDefault || Reads.Length != 3 || Reads[0]?.Value != 0x32)
+            throw new VerificationRefusal("HWV1040", "Only an ordered STA frame has a store expectation.");
+        return new(AttemptId, CanonicalBirSha256, InitialImageSha256, ProgramCounter, Accumulator, Reads,
+            Write, NextPc, Cycles, ResultImageSha256)
+        { SourceSha256 = SourceSha256, EffectMapSha256 = EffectMapSha256 };
+    }
+}
+
+/// <summary>One program snapshot and the verified calendar selected for each instruction.</summary>
+public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, ImmutableArray<CpuWindowFrame> Frames,
+    ImmutableArray<StepStaScheduleV1?> Schedules)
+{
+    /// <summary>Optional independently bound address unit for the two operand reads.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduleOperationProfile? OperandAddress { get; init; }
+
+    /// <summary>Recompute the graph identity even for a record copy with changed calendar or frame pins.</summary>
+    public string SemanticId
+    {
+        get
+        {
+            if (BindingSha256 is not { Length: 64 } || !BindingSha256.All(char.IsAsciiHexDigitLower) ||
+                Schedules.IsDefault || Frames.IsDefault || Schedules.Length != Frames.Length)
+                throw new VerificationRefusal("HWV1040", "Missing program binding or calendar pins.");
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            sha.AppendData("cw.window.control/v1"u8);
+            sha.AppendData(Convert.FromHexString(BindingSha256));
+            sha.AppendData(Convert.FromHexString(ExpectationDigest(AttemptId, Frames)));
+            var dispatch = CertifyDispatch();
+            sha.AppendData(Convert.FromHexString(dispatch.Certificate.ProblemDigest));
+            using var placementBytes = new MemoryStream();
+            using (var writer = new BinaryWriter(placementBytes, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(dispatch.EnabledEdges);
+                writer.Write(dispatch.Certificate.Assignments.Length);
+                foreach (var assignment in dispatch.Certificate.Assignments.OrderBy(a => a.OperationId, StringComparer.Ordinal))
+                {
+                    writer.Write(assignment.OperationId);
+                    writer.Write(assignment.StartCycle);
+                    writer.Write(assignment.ResourceId ?? "");
+                    writer.Write(assignment.ResourceInstance ?? -1);
+                }
+            }
+            sha.AppendData(placementBytes.GetBuffer().AsSpan(0, checked((int)placementBytes.Length)));
+            for (int i = 0; i < Frames.Length; i++)
+            {
+                if (Frames[i].Write is null)
+                {
+                    if (Schedules[i] is not null)
+                        throw new VerificationRefusal("HWV1040", "A NOP cannot carry the STA certificate.");
+                    sha.AppendData([0]);
+                    continue;
+                }
+                if (Schedules[i]?.Certificate?.ProblemDigest is not { Length: 64 } pin ||
+                    !pin.All(char.IsAsciiHexDigitLower))
+                    throw new VerificationRefusal("HWV1040", "Missing STA calendar pin.");
+                sha.AppendData([1]);
+                sha.AppendData(Convert.FromHexString(pin));
+            }
+            return "cw_window_" + Convert.ToHexStringLower(sha.GetHashAndReset());
+        }
+    }
+
+    /// <summary>Bind the ordered external expectations before source admission or execution.</summary>
+    public static string ExpectationDigest(Guid attemptId, ImmutableArray<CpuWindowFrame> frames)
+    {
+        if (attemptId == Guid.Empty || frames.IsDefault || frames.Length is < 2 or > 64)
+            throw new VerificationRefusal("HWV1040", "A window requires one attempt and 2 through 64 explicit expectations.");
+        using var buffer = new MemoryStream();
+        using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        writer.Write("cw.cpu-window/expectation/v1");
+        writer.Write(attemptId.ToByteArray());
+        writer.Write(frames.Length);
+        void WritePin(string? value)
+        {
+            if (value is not { Length: 64 } || !value.All(char.IsAsciiHexDigitLower))
+                throw new VerificationRefusal("HWV1040", "A window digest is missing or noncanonical.");
+            writer.Write(Convert.FromHexString(value));
+        }
+        for (int i = 0; i < frames.Length; i++)
+        {
+            var frame = frames[i];
+            if (frame is null || frame.AttemptId != attemptId || frame.Ordinal != i ||
+                frame.Reads.IsDefault || frame.Reads.Length is not (1 or 3) || frame.Reads.Any(r => r is null) ||
+                frame.Reads[0].Address != frame.ProgramCounter ||
+                i > 0 && (frames[i - 1].NextPc != frame.ProgramCounter ||
+                    frames[i - 1].ResultImageSha256 != frame.InitialImageSha256 ||
+                    frame.Accumulator != frames[0].Accumulator))
+                throw new VerificationRefusal("HWV1040", $"Discontinuous retirement, image or attempt at ordinal {i}.");
+            writer.Write(i);
+            writer.Write(frame.ProgramCounter);
+            writer.Write(frame.Accumulator);
+            writer.Write(frame.NextPc);
+            writer.Write(frame.Cycles);
+            writer.Write(frame.Reads.Length);
+            foreach (var read in frame.Reads)
+            {
+                writer.Write(read.Address);
+                writer.Write(read.Value);
+            }
+            if (frame.Write is { } write)
+            {
+                if (frame.Reads.Length != 3 || frame.Reads[0].Value != 0x32)
+                    throw new VerificationRefusal("HWV1040", "A store must be preceded by three ordered STA reads.");
+                writer.Write(write.Address);
+                writer.Write(write.Value);
+                WritePin(frame.EffectMapSha256);
+            }
+            else if (i == 0 || frame.Reads.Length != 1 || frame.Reads[0].Value != 0 ||
+                frame.EffectMapSha256 is not null || frame.Cycles != 4 ||
+                frame.NextPc != unchecked((ushort)(frame.ProgramCounter + 1)) ||
+                frame.ResultImageSha256 != frame.InitialImageSha256)
+                throw new VerificationRefusal("HWV1040", "Only a source-bound 00 fetch may preserve the image.");
+            WritePin(frame.SourceSha256);
+            WritePin(frame.CanonicalBirSha256);
+            WritePin(frame.InitialImageSha256);
+            WritePin(frame.ResultImageSha256);
+        }
+        writer.Flush();
+        return Convert.ToHexStringLower(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
+    }
+
+    /// <summary>Enabled idle edges after each commit. Carry all resource reservations across dispatch.</summary>
+    public ImmutableArray<int> DispatchGaps() => CertifyDispatch().Gaps;
+
+    /// <summary>Apply a single-lane allocation to both operators of the approved two-lane pool.</summary>
+    public CpuWindowPlan ReserveSingleAdder(CancellationToken token = default)
+    {
+        _ = CertifyDispatch(token);
+        var entry = Schedules[0]!;
+        var problem = entry.Problem;
+        var address = problem.Operations.Single(op => op.Id == "sta.form-address");
+        var pc = problem.Operations.Single(op => op.Id == "step.next-pc");
+        var memory = problem.MemoryPorts.Single();
+        var pool = problem.Resources.SingleOrDefault(r => r.Id == address.RequiredResourceId);
+        if (pool is not { Capacity: 2 } || pc.RequiredResourceId != pool.Id ||
+            address.ResultLatencyCycles != 1 || pc.ResultLatencyCycles != 1 ||
+            address.ResourceOccupancyCycles != 1 || pc.ResourceOccupancyCycles != 1 ||
+            entry.Certificate.Assignments.Single(a => a.OperationId == pc.Id).ResourceInstance != 1)
+            throw new VerificationRefusal("HWV1042", "An approved two-lane ADD16 pool with an actual conflicting reservation is required.");
+        var units = problem.Resources.Where(r => r.Id != memory.ResourceId)
+            .Select(r => r.Id == pool.Id ? r with { Capacity = 1 } : r).ToImmutableArray();
+        int interval = problem.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
+        long delay = problem.Operations.Single(op => op.Id == "step.fetch-opcode").CombinationalDelayPicoseconds!.Value;
+        var schedules = Schedules.Select(schedule =>
+        {
+            token.ThrowIfCancellationRequested();
+            return schedule is null ? null : StepStaScheduleV1.CreateSerial(schedule.Problem.BirIntent!, memory,
+                interval, 0, problem.ClockDomain, problem.ClockPeriodPicoseconds, delay, address, pc, units);
+        }).ToImmutableArray();
+        var result = this with { Schedules = schedules };
+        _ = result.CertifyDispatch(token);
+        return result;
+    }
+
+    public CpuWindowSchedule CertifyDispatch(CancellationToken token = default)
+    {
+        if (Schedules.IsDefaultOrEmpty || Schedules.Length != Frames.Length || Schedules[0] is not { } entry)
+            throw new VerificationRefusal("HWV1040", "Window requires a serial entry calendar.");
+        var target = entry.Problem;
+        var memory = target.MemoryPorts.Single();
+        var capacities = target.Resources.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        var slots = entry.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        var form = slots["sta.form-address"];
+        var pc = slots["step.next-pc"];
+        if (form.ResourceId is null || pc.ResourceId is null || form.ResourceInstance != 0 ||
+            pc.ResourceInstance is not (0 or 1) || pc.ResourceInstance == 1 && pc.ResourceId != form.ResourceId ||
+            entry.RetirementCycle > 254)
+            throw new VerificationRefusal("HWV1040", "Missing or unsupported address/PC reservation.");
+        bool fold = form.ResourceId == pc.ResourceId && form.ResourceInstance == pc.ResourceInstance;
+        int interval = capacities[memory.ResourceId].IssueIntervalCycles;
+        int nopRetire = Math.Max(interval, memory.ReadLatencyCycles + 2);
+        int addressInterval = Math.Max(capacities[form.ResourceId].IssueIntervalCycles,
+            target.Operations.Single(row => row.Id == form.OperationId).ResourceOccupancyCycles);
+        int pcInterval = Math.Max(capacities[pc.ResourceId].IssueIntervalCycles,
+            target.Operations.Single(row => row.Id == pc.OperationId).ResourceOccupancyCycles);
+        int operandInterval = 0;
+        if (OperandAddress is { } operand)
+        {
+            if (operand is not { Id: "sta.operand-address", ResultLatencyCycles: 1,
+                    ResourceModelKnown: true, ResourceOccupancyCycles: 1,
+                    CombinationalDelayPicoseconds: >= 0 } ||
+                operand.CombinationalDelayPicoseconds > target.ClockPeriodPicoseconds ||
+                operand.RequiredResourceId is not { } resourceId ||
+                resourceId == memory.ResourceId || resourceId == form.ResourceId || resourceId == pc.ResourceId ||
+                !capacities.TryGetValue(resourceId, out var unit) || unit.Capacity != 1 ||
+                unit.IssueIntervalCycles < 1 || unit.IssueIntervalCycles > interval)
+                throw new VerificationRefusal("HWV1040", "Operand address requires a distinct single-lane, one-cycle unit with bounded II and delay.");
+            operandInterval = unit.IssueIntervalCycles;
+            int lowSlot = slots["sta.read-low"].StartCycle - 1;
+            int highSlot = slots["sta.read-high"].StartCycle - 1;
+            if (lowSlot < 0 || highSlot - lowSlot < operandInterval ||
+                lowSlot < target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles ||
+                highSlot - slots["sta.read-low"].StartCycle <
+                    target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles)
+                throw new VerificationRefusal("HWV1040", "Operand address transfers do not fit the certified read calendar.");
+        }
+        int nextFetch = 0, addressFree = 0, pcFree = 0, memoryFree = 0, operandFree = 0;
+        var gaps = ImmutableArray.CreateBuilder<int>(Frames.Length);
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            bool store = Frames[i].Write is not null;
+            if (store != (Schedules[i] is not null) || Schedules[i] is { } variant &&
+                (!variant.Problem.Resources.SequenceEqual(target.Resources) ||
+                 !variant.Problem.Operations.SequenceEqual(target.Operations) ||
+                 !variant.Problem.MemoryPorts.SequenceEqual(target.MemoryPorts) ||
+                 !variant.Certificate.Assignments.SequenceEqual(entry.Certificate.Assignments) ||
+                 variant.Problem.ClockDomain != target.ClockDomain ||
+                 variant.Problem.ClockPeriodPicoseconds != target.ClockPeriodPicoseconds ||
+                 variant.RetirementCycle != entry.RetirementCycle))
+                throw new VerificationRefusal("HWV1040", "Every memory and functional unit needs the same target across dispatch.");
+
+            int pcSlot = store ? pc.StartCycle : nopRetire - 1;
+            int start = Math.Max(nextFetch, Math.Max(memoryFree, pcFree - pcSlot));
+            if (store) start = Math.Max(start, addressFree - form.StartCycle);
+            if (store && OperandAddress is not null)
+                start = Math.Max(start, operandFree - (slots["sta.read-low"].StartCycle - 1));
+            if (store && fold && pcSlot - form.StartCycle < addressInterval)
+                throw new VerificationRefusal("HWV1040", "Address and PC overlap on the selected shared lane.");
+            if (i > 0) gaps.Add(checked(start - nextFetch));
+            memoryFree = start + (store ? slots["sta.write-accumulator"].StartCycle : 0) + interval;
+            pcFree = start + pcSlot + pcInterval;
+            if (store) addressFree = start + form.StartCycle + addressInterval;
+            if (store && OperandAddress is not null)
+                operandFree = start + slots["sta.read-high"].StartCycle - 1 + operandInterval;
+            if (fold) addressFree = pcFree;
+            nextFetch = start + (store ? entry.RetirementCycle : nopRetire) + 1;
+        }
+        gaps.Add(0);
+        if (gaps.Any(delay => delay is < 0 or > 255))
+            throw new VerificationRefusal("HWV1040", "Dispatch gap exceeds the controller counter.");
+        return CpuWindowSchedule.Compose(this, gaps.MoveToImmutable(), token);
+    }
+}
+
+public sealed record ClockedWindowRetirement(int Ordinal, ImmutableDictionary<string, ulong> FinalState,
+    ImmutableArray<ClockedStaBusSample> Bus, int EnabledEdges);

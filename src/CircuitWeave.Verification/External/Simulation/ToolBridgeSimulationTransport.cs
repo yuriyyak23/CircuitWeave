@@ -24,13 +24,15 @@ public sealed class ToolBridgeSimulationTransport(
             !ExternalSimulationDigests.IsSha256(expectedSha) ||
             command.Arguments is null || command.Arguments.Count is > 128 ||
             command.Arguments.Any(a => a is null || a.Length > 8192) ||
+            (command.MaxCapturedCharacters != 262_144 &&
+                (command.ToolId != "vvp" || command.MaxCapturedCharacters != 2_097_152)) ||
             command.Timeout < TimeSpan.FromMilliseconds(100) ||
             command.Timeout > TimeSpan.FromMinutes(5))
             throw new InvalidOperationException("CW-INT-11: incomplete approved Icarus/VVP transport contract.");
 
         ToolInvocationResult result = await bridge.InvokeAsync(
             new ToolInvocation(command.ToolId, command.Arguments.ToArray(),
-                command.WorkingDirectory, command.Timeout, 262_144), ct)
+                command.WorkingDirectory, command.Timeout, command.MaxCapturedCharacters), ct)
             .ConfigureAwait(false);
         if (result is null || result.Audit is null ||
             result.ToolId != command.ToolId || result.ExecutableSha256 != expectedSha ||

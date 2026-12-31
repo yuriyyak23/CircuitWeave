@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -11,6 +12,34 @@ public sealed record AdmittedStepOracleBridgeResult(Guid AttemptId, bool Matched
 /// <summary>Fail-closed boundary for an admitted step and its oracle inputs.</summary>
 public static class AdmittedStepOracleBridge
 {
+    /// <summary>Compare the admitted Step and the clocked bus transcript with the same pinned STA oracle.</summary>
+    public static (AdmittedStepOracleBridgeResult Comparison, ClockedStaReplayResult? Replay) CompareClocked(
+        AdmittedStepAttemptResult? attempt, ClockedStateEvaluator? evaluator, ClockedStaReplayInputs? inputs,
+        CancellationToken token = default)
+    {
+        var comparison = Compare(inputs?.AttemptId ?? Guid.Empty, attempt, token);
+        if (!comparison.Matched)
+            return (comparison, null);
+        if (evaluator is null || inputs is null)
+            return (new(comparison.AttemptId, false, "FG-STA-HWIR", "Missing clocked graph or bus inputs."), null);
+
+        var artifacts = attempt!.Artifacts!;
+        var image = artifacts.InputImageBytes.ToArray();
+        try
+        {
+            var expected = PinnedStaOracle.Evaluate(inputs.AttemptId,
+                artifacts.MemoryBoundaryCheckpointBytes.ToArray(), artifacts.MemoryBoundaryCheckpointSha256,
+                image, artifacts.InputImageSha256, attempt.InputProgramCounter!.Value, attempt.InputAccumulator!.Value,
+                artifacts.SourceBytes.ToArray(), artifacts.SourceSha256,
+                artifacts.EffectMapBytes.ToArray(), artifacts.EffectMapSha256, token);
+            return (comparison, ClockedStaReplay.Observe(evaluator, inputs, expected, image, token));
+        }
+        catch (VerificationRefusal refusal)
+        {
+            return (new(inputs.AttemptId, false, refusal.Code, refusal.Message), null);
+        }
+    }
+
     /// <summary>Compares a caller-supplied expectation with the attempt; this does not establish its provenance.</summary>
     public static AdmittedStepOracleBridgeResult Compare(PinnedStaOracleResult? expected,
         AdmittedStepAttemptResult? attempt, CancellationToken cancellationToken = default)

@@ -1,0 +1,298 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CircuitWeave.Verification.External;
+using CircuitWeave.Verification.External.Simulation;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>
+/// Reopens a matched EXT03 trace and independently reconstructs CPU bus effects.
+/// Transport invocation and bytecode hashes are retained observations. Their raw
+/// executable identity, audit input and bytecode are outside this reader's inputs.
+/// </summary>
+public static class CpuWindowRtlTraceReader
+{
+    private static readonly Regex Row = new(@"\ACWEXT03\|([0-9]+)\|([0-9a-fA-F]+)\z",
+        RegexOptions.CultureInvariant);
+
+    public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        ExternalSimulationRequest request, ExternalSimulationObservation observation, CancellationToken token = default) =>
+        Read(plan, initialImage, request, observation, holdPendingWrite: false, token);
+
+    public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        ExternalSimulationRequest request, ExternalSimulationObservation observation, bool holdPendingWrite,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            Require(plan is not null && request is not null && observation is not null, "Missing input.");
+            string expectation = CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames);
+            var scenario = CpuWindowRtlScenario.Build(plan, initialImage, expectation, holdPendingWrite, token);
+            string planHash = ExternalSimulationDigests.PlanSha256(scenario);
+            string clockHash = ExternalSimulationDigests.ClockSha256(scenario);
+            Require(request.Scenario is { } supplied && supplied.Clocked &&
+                supplied.ClockContractText == ExternalSimulationDigests.CpuWindowClockContract &&
+                SameScenario(supplied, scenario, token) &&
+                request.TestPlanDigest == planHash && request.TimingContractDigest == clockHash &&
+                request.RequestedWaveformFormats is { Count: 0 }, "Scenario or timing differs.");
+            Require(request.TopModule == "cw_cpu_window" &&
+                ExternalSimulationDigests.IsSha256(request.SourceSha256) &&
+                ExternalSimulationDigests.IsSha256(request.RtlSetDigest) &&
+                observation.Status == ExternalSimulationStatus.Matched && observation.ExitCode == 0 &&
+                !observation.Truncated && observation.DiagnosticCode == "CWEXT03-VECTORS-MATCHED" &&
+                observation.FailureReason is null && observation.WaveformSha256 is null &&
+                observation.CoverageSha256 is null && observation.SourceSha256 == request.SourceSha256 &&
+                observation.RtlSha256 == request.RtlSetDigest && observation.VectorSha256 == planHash &&
+                observation.ClockSha256 == clockHash && ExternalSimulationDigests.IsSha256(observation.BytecodeSha256),
+                "Observation pins or status differ.");
+            Require(observation.CocotbDriverSha256 == ExternalSimulationDigests.Text(CocotbScenarioDriver.SourceCpuWindow),
+                "Driver digest differs.");
+            Require(observation.HarnessSha256 == ExternalSimulationDigests.Text(Harness(request.TopModule, scenario)),
+                "Harness digest differs.");
+            string directory = observation.ArtifactDirectory ?? "";
+            Require(Path.IsPathFullyQualified(request.WorkingDirectory) &&
+                Path.GetFullPath(request.WorkingDirectory) == request.WorkingDirectory &&
+                Path.IsPathFullyQualified(directory) && Path.GetFullPath(directory) == directory &&
+                Path.GetDirectoryName(directory) == request.WorkingDirectory &&
+                Path.GetFileName(directory).StartsWith("cw-ext03-", StringComparison.Ordinal) &&
+                Guid.TryParseExact(Path.GetFileName(directory)[9..], "N", out _), "Invalid run directory.");
+            string rtl = Path.Combine(directory, "candidate.sv");
+            string tb = Path.Combine(directory, "cw_ext03_tb.sv");
+            string binary = Path.Combine(directory, "simulation.vvp");
+            string[][] argv = [["-V"], ["-V"], ["-g2012", "-s", "cw_ext03_tb", "-o", binary, rtl, tb], ["-n", binary]];
+            string[] stages = ["iverilog-version", "vvp-version", "iverilog-compile", "vvp-execute"];
+            ExternalSimulationToolPin?[] pins = [request.Iverilog, request.Vvp, request.Iverilog, request.Vvp];
+            Require(observation.Steps is { Count: 4 } && observation.Samples is not null &&
+                observation.Samples.Count == scenario.Vectors.Count, "Incomplete trace.");
+            for (int i = 0; i < 4; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var step = observation.Steps[i];
+                var pin = pins[i];
+                string tool = i is 0 or 2 ? "iverilog" : "vvp";
+                Require(step is not null && pin is not null && pin.ToolId == tool &&
+                    ExternalSimulationDigests.IsSha256(pin.BinarySha256) &&
+                    ExternalSimulationDigests.IsSha256(pin.VersionTranscriptSha256) &&
+                    !string.IsNullOrWhiteSpace(pin.ExactVersion) &&
+                    step.Stage == stages[i] && step.ToolId == tool && step.BinarySha256 == pin.BinarySha256 &&
+                    step.ExactVersion == pin.ExactVersion && step.VersionTranscriptSha256 == pin.VersionTranscriptSha256 &&
+                    step.WorkingDirectory == directory && step.Arguments is not null && step.Arguments.SequenceEqual(argv[i]) &&
+                    step.ArgumentsSha256 == ExternalSimulationDigests.Text(JsonSerializer.Serialize(argv[i])) &&
+                    step.ExitCode == 0 && !step.Truncated && ExternalSimulationDigests.IsSha256(step.InvocationSha256) &&
+                    step.StandardOutput is not null && step.StandardError is not null &&
+                    step.StandardOutput.Length <= (i == 3 ? 2_097_152 : 262_144) && step.StandardError.Length <= 262_144 &&
+                    step.StdoutSha256 == ExternalSimulationDigests.Text(step.StandardOutput) &&
+                    step.StderrSha256 == ExternalSimulationDigests.Text(step.StandardError), "Invalid tool transcript.");
+                if (i < 2)
+                    Require(pin.VersionTranscriptSha256 == ExternalSimulationDigests.Text(step.StandardOutput + "\n" + step.StandardError) &&
+                        (step.StandardOutput + "\n" + step.StandardError).Contains(pin.ExactVersion, StringComparison.Ordinal),
+                        "Version transcript differs.");
+                if (i == 2) Require(step.StandardOutput.Length == 0 && step.StandardError.Length == 0, "Compiler diagnostics.");
+                if (i == 3) Require(step.StandardError.Length == 0 && step.StandardOutput.Length <= 2_097_152 &&
+                    observation.TestReportSha256 == step.StdoutSha256, "Runtime diagnostics or report differs.");
+            }
+            string transcript = JsonSerializer.Serialize(observation.Steps.Select(s => new
+            {
+                s.Stage, s.ToolId, s.BinarySha256, s.ExactVersion,
+                s.VersionTranscriptSha256, s.ArgumentsSha256, s.WorkingDirectory,
+                s.StdoutSha256, s.StderrSha256, s.ExitCode, s.Truncated, s.InvocationSha256
+            }));
+            Require(observation.ToolInvocationSha256 == ExternalSimulationDigests.Text(transcript), "Transcript digest differs.");
+
+            string[] lines = observation.Steps[3].StandardOutput.Split('\n');
+            if (lines.Length > 0 && lines[^1] == "") lines = lines[..^1];
+            Require(lines.Length == scenario.Vectors.Count, "Unexpected trace row count.");
+            var outputs = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+                .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+            int width = outputs.Sum(p => p.Width);
+            var states = new Dictionary<string, ulong>[lines.Length];
+            for (int i = 0; i < lines.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                Match m = Row.Match(lines[i].TrimEnd('\r'));
+                Require(m.Success && m.Groups[1].Value == i.ToString(CultureInfo.InvariantCulture), "Malformed trace row.");
+                string hex = m.Groups[2].Value.ToLowerInvariant();
+                Require(hex.Length == (width + 3) / 4, "Invalid aggregate width.");
+                BigInteger packed = BigInteger.Parse("0" + hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+                Require((packed >> width).IsZero, "Aggregate exceeds width.");
+                string expected = ExternalSimulationDigests.PackOutputs(scenario.Ports, scenario.Vectors[i].ExpectedOutputs);
+                var sample = observation.Samples[i];
+                Require(sample is not null && sample.Index == i && sample.ActualHex == hex &&
+                    sample.ExpectedHex == expected && hex == expected, "Trace differs from independent vector.");
+                var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+                for (int j = outputs.Length - 1; j >= 0; j--)
+                {
+                    var p = outputs[j];
+                    values.Add(p.Name, (ulong)(packed & ((BigInteger.One << p.Width) - 1)));
+                    packed >>= p.Width;
+                }
+                states[i] = values;
+            }
+            return Reconstruct(plan, initialImage, scenario, states, holdPendingWrite, token);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (VerificationRefusal) { throw; }
+        catch (Exception ex) when (ex is ArgumentException or InvalidDataException or InvalidOperationException or
+            NullReferenceException or KeyNotFoundException or OverflowException or FormatException or IndexOutOfRangeException)
+        { throw new VerificationRefusal("HWV1044", "Invalid CPU window RTL trace: " + ex.Message); }
+    }
+
+    private static ImmutableArray<CpuWindowFrame> Reconstruct(CpuWindowPlan plan, ReadOnlyMemory<byte> initial,
+        ExternalSimulationScenario scenario, Dictionary<string, ulong>[] states, bool holdPendingWrite,
+        CancellationToken token)
+    {
+        byte[] image = initial.ToArray();
+        var dispatch = plan.CertifyDispatch(token);
+        var memory = plan.Schedules[0]!.Problem.MemoryPorts.Single();
+        int interval = plan.Schedules[0]!.Problem.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
+        var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
+        int row = 4; // The disabled hold follows the enabled start edge.
+        Require(scenario.Vectors[0].Inputs["reset"] == "1" && scenario.Vectors[2].Inputs["start"] == "1" &&
+            scenario.Vectors[4].Inputs["enable"] == "0" && states[2].SequenceEqual(states[4]), "Reset/start/hold differs.");
+        for (int i = 0; i < plan.Frames.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = plan.Frames[i];
+            string initialSha = ExternalSimulationDigests.Sha256(image);
+            bool sta = frame.Write is not null;
+            var schedule = plan.Schedules[i];
+            // Arithmetic may share a cycle with a bus operation, so index only bus slots.
+            var busSlots = schedule?.Certificate.Assignments.Where(a => a.OperationId is "step.fetch-opcode" or
+                "sta.read-low" or "sta.read-high" or "sta.write-accumulator").ToDictionary(a => a.StartCycle, a => a.OperationId);
+            int retire = sta ? schedule!.RetirementCycle : Math.Max(interval, memory.ReadLatencyCycles + 2);
+            var reads = ImmutableArray.CreateBuilder<StaOracleRead>();
+            StaOracleWrite? write = null;
+            var responses = new Dictionary<int, byte>();
+            for (int c = 0; c <= retire; c++)
+            {
+                token.ThrowIfCancellationRequested();
+                var prior = states[row];
+                string? op = sta ? (busSlots!.TryGetValue(c, out var value) ? value : null) :
+                    c == 0 ? "step.fetch-opcode" : null;
+                bool request = op is not null, store = op == "sta.write-accumulator";
+                Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
+                    prior["ordinal"] == (ulong)i && prior["fault"] == 0 &&
+                    prior["request"] == (request ? 1UL : 0UL) && prior["write"] == (store ? 1UL : 0UL), "Bus control differs.");
+                if (store && i == 0 && holdPendingWrite)
+                {
+                    int holdFirst = row + 1;
+                    int holdSecond = row + 2;
+                    Require(holdSecond < states.Length &&
+                        scenario.Vectors[holdFirst].Inputs["clk"] == "0" &&
+                        scenario.Vectors[holdSecond].Inputs["clk"] == "1" &&
+                        scenario.Vectors[holdFirst].Inputs["reset"] == "0" &&
+                        scenario.Vectors[holdSecond].Inputs["reset"] == "0" &&
+                        scenario.Vectors[holdFirst].Inputs["enable"] == "0" &&
+                        scenario.Vectors[holdSecond].Inputs["enable"] == "0" &&
+                        scenario.Vectors[holdFirst].Inputs["start"] == "0" &&
+                        scenario.Vectors[holdSecond].Inputs["start"] == "0" &&
+                        scenario.Vectors[holdFirst].Inputs["response_valid"] == "0" &&
+                        scenario.Vectors[holdSecond].Inputs["response_valid"] == "0" &&
+                        scenario.Vectors[holdFirst].Inputs["read_data"] == "00" &&
+                        scenario.Vectors[holdSecond].Inputs["read_data"] == "00" &&
+                        states[holdFirst].SequenceEqual(prior) &&
+                        states[holdSecond].SequenceEqual(prior),
+                        "Pending write changed during the disabled hold.");
+                    row += 2;
+                }
+                int next = row + 2;
+                Require(next < states.Length && scenario.Vectors[next].Inputs["clk"] == "1" &&
+                    scenario.Vectors[next].Inputs["enable"] == "1" && scenario.Vectors[next].Inputs["reset"] == "0",
+                    "Missing enabled rising edge.");
+                if (request)
+                {
+                    ushort address = checked((ushort)prior["address"]);
+                    if (store)
+                    {
+                        byte data = checked((byte)prior["write_data"]);
+                        Require(write is null && frame.Write == new StaOracleWrite(address, data), "Unexpected write.");
+                        write = new(address, data);
+                        image[address] = data;
+                    }
+                    else
+                    {
+                        byte data = image[address];
+                        Require(reads.Count < frame.Reads.Length && frame.Reads[reads.Count] == new StaOracleRead(address, data) &&
+                            responses.TryAdd(checked(c + memory.ReadLatencyCycles), data), "Unexpected read.");
+                        reads.Add(new(address, data));
+                    }
+                }
+                bool valid = responses.Remove(c, out byte response);
+                var inputs = scenario.Vectors[next].Inputs;
+                Require(inputs["response_valid"] == (valid ? "1" : "0") &&
+                    inputs["read_data"] == (valid ? response : (byte)0).ToString("x2"), "Response timing differs.");
+                row = next;
+            }
+            var retired = states[row];
+            string resultSha = ExternalSimulationDigests.Sha256(image);
+            Require(retired["retired"] == 1 && retired["ordinal"] == (ulong)i + 1 &&
+                retired["pc"] == frame.NextPc && retired["cycles"] == (ulong)frame.Cycles &&
+                retired["opcode"] == (sta ? 0x32UL : 0UL) && retired["fault"] == 0 &&
+                reads.Count == frame.Reads.Length && write == frame.Write && responses.Count == 0 &&
+                initialSha == frame.InitialImageSha256 && resultSha == frame.ResultImageSha256, "Retirement differs.");
+            frames.Add(frame with { ProgramCounter = checked((ushort)frame.ProgramCounter), NextPc = checked((ushort)retired["pc"]),
+                Cycles = checked((int)retired["cycles"]), Reads = reads.ToImmutable(), Write = write,
+                InitialImageSha256 = initialSha, ResultImageSha256 = resultSha });
+            for (int gap = 0; gap < dispatch.Gaps[i]; gap++)
+            {
+                row += 2;
+                Require(row < states.Length && states[row]["ordinal"] == (ulong)i + 1 &&
+                    states[row]["pc"] == frame.NextPc && states[row]["retired"] == 0 &&
+                    states[row]["fault"] == 0, "Dispatch gap differs.");
+            }
+        }
+        Require(row + 2 == states.Length - 1 && states[^1]["retired"] == 0 &&
+            states[^1]["request"] == 0 && states[^1]["fault"] == 0, "Unexpected trailing edge.");
+        Require(CpuWindowPlan.ExpectationDigest(plan.AttemptId, frames.ToImmutable()) ==
+            CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames), "Retirement digest differs.");
+        return frames.ToImmutable();
+    }
+
+    private static bool SameScenario(ExternalSimulationScenario supplied, ExternalSimulationScenario expected,
+        CancellationToken token)
+    {
+        if (supplied.Ports is null || supplied.Vectors is null ||
+            supplied.Ports.Count != expected.Ports.Count || supplied.Vectors.Count != expected.Vectors.Count ||
+            !supplied.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)
+                .SequenceEqual(expected.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))) return false;
+        static bool SameMap(IReadOnlyDictionary<string, string>? a, IReadOnlyDictionary<string, string> b) =>
+            a is not null && a.Count == b.Count && b.All(pair => a.TryGetValue(pair.Key, out var value) && value == pair.Value);
+        for (int i = 0; i < expected.Vectors.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var a = supplied.Vectors[i];
+            var b = expected.Vectors[i];
+            if (a is null || !SameMap(a.Inputs, b.Inputs) || !SameMap(a.ExpectedOutputs, b.ExpectedOutputs)) return false;
+        }
+        return true;
+    }
+
+    private static string Harness(string top, ExternalSimulationScenario scenario)
+    {
+        var ports = scenario.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        string output = "{" + string.Join(",", ports.Where(p => p.Direction == ExternalSimulationDirection.Output).Select(p => p.Name)) + "}";
+        var sb = new System.Text.StringBuilder("`timescale 1ns/1ps\nmodule cw_ext03_tb;\n");
+        foreach (var p in ports)
+            sb.Append(p.Direction == ExternalSimulationDirection.Input ? "reg " : "wire ")
+                .Append('[').Append(p.Width - 1).Append(":0] ").Append(p.Name).Append(";\n");
+        sb.Append(top).Append(" dut (").Append(string.Join(", ", ports.Select(p => "." + p.Name + "(" + p.Name + ")")))
+            .Append(");\ninitial begin\n");
+        for (int i = 0; i < scenario.Vectors.Count; i++)
+        {
+            foreach (var p in ports.Where(p => p.Direction == ExternalSimulationDirection.Input).OrderBy(p => p.Name == "clk" ? 1 : 0))
+                sb.Append(' ').Append(p.Name).Append(" = ").Append(p.Width).Append("'h")
+                    .Append(scenario.Vectors[i].Inputs[p.Name]).Append(";\n");
+            sb.Append(" #1; $display(\"CWEXT03|").Append(i).Append("|%h\", ").Append(output).Append(");\n");
+        }
+        return sb.Append(" $finish_and_return(0);\nend\nendmodule\n").ToString();
+    }
+
+    private static void Require(bool condition, string reason)
+    {
+        if (!condition) throw new VerificationRefusal("HWV1044", reason);
+    }
+}

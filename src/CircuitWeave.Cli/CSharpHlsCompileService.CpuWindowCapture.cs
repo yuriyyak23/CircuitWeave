@@ -1,0 +1,179 @@
+using System.Collections.Immutable;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Verification;
+using CircuitWeave.Verification.External.Simulation;
+using CircuitWeave.Verification.IndependentLadder;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace CircuitWeave.Cli;
+
+/// <summary>Exact canonical BIR bytes and any corresponding STA reader inputs.</summary>
+public sealed record CpuWindowCapturedArtifact(byte[] CanonicalBir, StepMemorySemanticReaderPins? StorePins);
+
+/// <summary>Independently pinned capture inputs for an ordered CPU window.</summary>
+public sealed record CpuWindowCapturedInput(string SnapshotSha256, Guid AttemptId,
+    HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
+    byte[] InitialImage, ImmutableArray<CpuWindowFrame> Frames, string ExpectationSha256,
+    ImmutableArray<CpuWindowCapturedArtifact> Artifacts, CpuWindowTarget Target,
+    string DedicatedHwirSha256, string SharedHwirSha256);
+
+/// <summary>Exact candidate HWIR for review before an independent artifact pin is supplied.</summary>
+public sealed record CpuWindowVariantPreview(string SemanticId, string HwirSha256,
+    ImmutableArray<byte> Hwir, int EnabledEdges);
+
+/// <summary>In-memory CPU comparison preview with no retained checkpoint.</summary>
+public sealed record CpuWindowPairPreview(Guid AttemptId, string RequestSha256, string SnapshotSha256,
+    string ExpectationSha256, CpuWindowVariantPreview Dedicated, CpuWindowVariantPreview Shared);
+
+public sealed partial class CSharpHlsCompileService
+{
+    private sealed record BoundCpuWindowCapture(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
+        HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
+        byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts);
+
+    /// <summary>Connect the ordinary pinned C# request reader to the bounded CPU pair and its stage store.</summary>
+    public static Task<CpuWindowCheckpointHandle> CompareAndRetainCapturedCpuWindowPairAsync(
+        CompilerStageStore store, ReadOnlyMemory<byte> requestBytes, string expectedRequestSha256,
+        CpuWindowCapturedInput input, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(input);
+        if (!ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256) ||
+            !ExternalSimulationDigests.IsSha256(input.SharedHwirSha256) ||
+            input.DedicatedHwirSha256 == input.SharedHwirSha256)
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-HWIR", "Retention requires independent HWIR pins for both distinct variants.");
+        var bound = BindCpuWindowCapture(requestBytes, expectedRequestSha256, input, token);
+        return CompareAndRetainScheduledCpuWindowPairAsync(store, bound.Frontend, bound.Step, bound.ProcessOp, bound.Sta, bound.Nop,
+            bound.Toolchain, expectedRequestSha256, input.SnapshotSha256, input.AttemptId, bound.InitialImage,
+            input.Frames, input.ExpectationSha256, bound.Artifacts, input.Target,
+            input.DedicatedHwirSha256, input.SharedHwirSha256, token);
+    }
+
+    /// <summary>Materialize and replay both HWIR candidates for independent review.</summary>
+    public static CpuWindowPairPreview PreviewCapturedCpuWindowPair(ReadOnlyMemory<byte> requestBytes,
+        string expectedRequestSha256, CpuWindowCapturedInput input, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        bool pinsAbsent = string.IsNullOrEmpty(input.DedicatedHwirSha256) && string.IsNullOrEmpty(input.SharedHwirSha256);
+        if (!pinsAbsent && (!ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256) ||
+            !ExternalSimulationDigests.IsSha256(input.SharedHwirSha256) ||
+            input.DedicatedHwirSha256 == input.SharedHwirSha256))
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-HWIR", "Preview accepts an empty pair or two distinct expected HWIR pins.");
+
+        var bound = BindCpuWindowCapture(requestBytes, expectedRequestSha256, input, token);
+        var first = bound.Frontend.ExtractPinnedCpuWindowPair(input.AttemptId, bound.Step, bound.ProcessOp,
+            bound.Sta, bound.Nop, bound.InitialImage, input.Frames, input.ExpectationSha256, bound.Artifacts,
+            input.Target, bound.Toolchain, out var firstPlan, out var second, out var secondPlan, token);
+        if (!first.Accepted || first.Validated is null || firstPlan is null ||
+            second is not { Accepted: true, Validated: { } alternate } || secondPlan is null)
+            throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW",
+                first.Diagnostics.FirstOrDefault()?.Message ?? "CPU pair materialization refused.");
+
+        CpuWindowVariantPreview Observe(HwValidatedDesign design, CpuWindowPlan plan, string expected)
+        {
+            token.ThrowIfCancellationRequested();
+            byte[] bytes = new CanonicalHwirSerializer().Serialize(design);
+            string sha = ExternalSimulationDigests.Sha256(bytes);
+            if (bytes.Length is < 1 or > 8 * 1024 * 1024 || !pinsAbsent && sha != expected)
+                throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW-HWIR", "The canonical candidate exceeds its budget or differs from its expected pin.");
+            var graph = ClockedStateEvaluator.Open(bytes, sha, token);
+            var frames = CpuWindowBusReplay.Observe(graph, plan, bound.InitialImage, token);
+            if (CpuWindowPlan.ExpectationDigest(input.AttemptId, frames) != input.ExpectationSha256)
+                throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW-TRACE", "Candidate replay differs from the independent CPU trace.");
+            return new(plan.SemanticId, sha, ImmutableArray.CreateRange(bytes), plan.CertifyDispatch(token).EnabledEdges);
+        }
+
+        var a = Observe(first.Validated, firstPlan, input.DedicatedHwirSha256);
+        var b = Observe(alternate, secondPlan, input.SharedHwirSha256);
+        if (a.HwirSha256 == b.HwirSha256)
+            throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW-HWIR", "CPU preview requires distinct variant artifacts.");
+        return new(input.AttemptId, expectedRequestSha256, input.SnapshotSha256, input.ExpectationSha256, a, b);
+    }
+
+    private static BoundCpuWindowCapture BindCpuWindowCapture(ReadOnlyMemory<byte> requestBytes,
+        string expectedRequestSha256, CpuWindowCapturedInput input, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        token.ThrowIfCancellationRequested();
+        if (!ExternalSimulationDigests.IsSha256(expectedRequestSha256) ||
+            !ExternalSimulationDigests.IsSha256(input.SnapshotSha256) ||
+            input.InitialImage is not { Length: 65_536 } ||
+            input.Artifacts.IsDefault || input.Artifacts.Length is < 2 or > 64 ||
+            CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) != input.ExpectationSha256 ||
+            input.Frames.Length != input.Artifacts.Length)
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Expected exact request and snapshot pins and one bounded CPU trace and artifact set.");
+
+        var parsed = CSharpHlsRequestReaderV2.ReadForProduction(requestBytes.Span, expectedRequestSha256,
+            out var transition, token);
+        if (parsed is not { Status: "Ready", Inputs: { } inputs, Request: { } request, SelectedRoot: { } root } ||
+            transition is not null || parsed.PackedTransition is not null || parsed.RamTransition is not null)
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-REQUEST",
+                $"Expected an ordinary pinned C# request with an exact Step root ({parsed.Code}).");
+        if (parsed.SnapshotDigest != input.SnapshotSha256 ||
+            request.Toolchain.RoslynVersion != typeof(CSharpCompilation).Assembly.GetName().Version?.ToString())
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-SNAPSHOT", "The compiler snapshot pin or loaded Roslyn version differs.");
+        if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations ||
+            request.Snapshot.GeneratorAttestation is not null || request.Snapshot.GeneratorObservation is not null ||
+            request.Snapshot.GeneratedSources is { Count: > 0 } ||
+            request.Snapshot.GeneratorInputs?.Analyzers is { Count: > 0 } ||
+            request.Snapshot.ProjectReferences?.Any(RequiresGeneratorAuthority) == true)
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-GENERATOR",
+                "This CPU entry requires a compiler snapshot whose generator authority is unnecessary.");
+
+        var toolchain = new HwToolchainIdentity(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
+            request.ProfileId, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
+        var companion = CSharpHlsCompanionResolverV1.Resolve(Convert.FromBase64String(request.Companion.Base64),
+            input.SnapshotSha256, request.SourceIdentity.Repository, request.SourceIdentity.Commit, inputs, toolchain, token);
+        var selected = companion.Bindings.SingleOrDefault(binding => binding.BindingId == root.RootId)?.Source;
+        HardwareBindingSource FreezeBinding(HardwareBindingSource? binding)
+        {
+            if (binding is null || binding.Assembly != root.AssemblyName ||
+                binding.Repository != request.SourceIdentity.Repository || binding.Commit != request.SourceIdentity.Commit ||
+                binding.ParameterTypes is null || binding.ParameterTypes.Count > 16 ||
+                !ExternalSimulationDigests.IsSha256(binding.SourceDigest) ||
+                !ExternalSimulationDigests.IsSha256(binding.SymbolDigest))
+                throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BINDING", "CPU method bindings must be pinned in the same captured compilation.");
+            return binding with { ParameterTypes = binding.ParameterTypes.ToImmutableArray() };
+        }
+
+        var step = FreezeBinding(input.Step);
+        if (selected is null || step.Path != selected.Path || step.Type != selected.Type || step.Member != selected.Member ||
+            step.MemberKind != selected.MemberKind || step.GenericArity != selected.GenericArity ||
+            step.ReturnType != selected.ReturnType || step.SourceDigest != selected.SourceDigest ||
+            step.SymbolDigest != selected.SymbolDigest ||
+            !step.ParameterTypes.SequenceEqual(selected.ParameterTypes, StringComparer.Ordinal))
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BINDING", "The independent Step binding differs from the selected exact companion.");
+        var processOp = FreezeBinding(input.ProcessOp);
+        var sta = FreezeBinding(input.Sta);
+        var nop = input.Nop is null ? null : FreezeBinding(input.Nop);
+
+        var artifacts = ImmutableArray.CreateBuilder<CpuWindowArtifact>(input.Artifacts.Length);
+        long totalBytes = input.InitialImage.Length;
+        foreach (CpuWindowCapturedArtifact artifact in input.Artifacts)
+        {
+            token.ThrowIfCancellationRequested();
+            if (artifact?.CanonicalBir is not { Length: > 0 and <= 16 * 1024 * 1024 } bir)
+                throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Expected bounded exact BIR bytes for each retirement.");
+            totalBytes += bir.Length + (long)(artifact.StorePins?.EffectMapBytes.Length ?? 0);
+            if (totalBytes > 36L * 1024 * 1024)
+                throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BIR", "Captured BIR and effect maps exceed the retention budget.");
+            var pins = artifact.StorePins is { } stored
+                ? stored with { SourceBytes = stored.SourceBytes.ToArray(), EffectMapBytes = stored.EffectMapBytes.ToArray() }
+                : null;
+            artifacts.Add(new(ImmutableArray.CreateRange(bir), pins));
+        }
+
+        var frontend = new BoundedRoslynHardwareFrontend(inputs);
+        return new(frontend, toolchain, step, processOp, sta, nop, input.InitialImage.ToArray(), artifacts.MoveToImmutable());
+    }
+
+    private static bool RequiresGeneratorAuthority(CSharpHlsProjectNodeSnapshotV1 node) =>
+        node.GeneratorAttestation is not null || node.GeneratorObservation is not null ||
+        node.GeneratedSources is { Count: > 0 } || node.GeneratorInputs?.Analyzers is { Count: > 0 } ||
+        node.ProjectReferences?.Any(RequiresGeneratorAuthority) == true;
+}
+
