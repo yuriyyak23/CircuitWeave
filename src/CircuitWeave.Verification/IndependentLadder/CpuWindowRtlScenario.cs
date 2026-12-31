@@ -9,20 +9,30 @@ public static class CpuWindowRtlScenario
 {
     public static ExternalSimulationScenario Build(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         string expectedTraceSha256, CancellationToken token = default) =>
-        Build(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, token);
+        BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, holdBoundaries: false,
+            missingHighResponse: false, token);
 
     /// <summary>Hold every store, read response and retirement boundary for one disabled edge.</summary>
     public static ExternalSimulationScenario BuildWithBoundaryHolds(CpuWindowPlan plan,
         ReadOnlyMemory<byte> initialImage, string expectedTraceSha256, CancellationToken token = default) =>
-        BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, holdBoundaries: true, token);
+        BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, holdBoundaries: true,
+            missingHighResponse: false, token);
+
+    /// <summary>Diagnostic trace for a missing high-byte response and sticky controller fault.</summary>
+    public static ExternalSimulationScenario BuildWithMissingHighResponse(CpuWindowPlan plan,
+        ReadOnlyMemory<byte> initialImage, string expectedTraceSha256, CancellationToken token = default)
+        => BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite: false, holdBoundaries: false,
+            missingHighResponse: true, token);
 
     /// <summary>Optionally hold the first pending write for one disabled edge before accepting it.</summary>
     public static ExternalSimulationScenario Build(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         string expectedTraceSha256, bool holdPendingWrite, CancellationToken token)
-        => BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite, holdBoundaries: false, token);
+        => BuildCore(plan, initialImage, expectedTraceSha256, holdPendingWrite, holdBoundaries: false,
+            missingHighResponse: false, token);
 
     private static ExternalSimulationScenario BuildCore(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
-        string expectedTraceSha256, bool holdPendingWrite, bool holdBoundaries, CancellationToken token)
+        string expectedTraceSha256, bool holdPendingWrite, bool holdBoundaries, bool missingHighResponse,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         static void Require(bool ok, string why)
@@ -32,12 +42,16 @@ public static class CpuWindowRtlScenario
         static string Sha(byte[] image) => Convert.ToHexStringLower(SHA256.HashData(image));
         Require(plan is not null && initialImage.Length == 65536 && ExternalSimulationDigests.IsSha256(expectedTraceSha256) &&
             CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames) == expectedTraceSha256, "invalid independent pins.");
+        Require(!missingHighResponse || plan.Frames[0].Write is not null,
+            "the diagnostic requires a first STA frame.");
         var dispatch = plan.CertifyDispatch(token);
         var target = plan.Schedules[0]!.Problem;
         var memory = target.MemoryPorts.Single();
         int latency = memory.ReadLatencyCycles;
         int pcLatency = target.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles
             ?? throw new VerificationRefusal("HWV1043", "CPU window RTL scenario: missing PC result latency.");
+        int addressLatency = target.Operations.Single(op => op.Id == "sta.form-address").ResultLatencyCycles
+            ?? throw new VerificationRefusal("HWV1043", "CPU window RTL scenario: missing address result latency.");
         Require(latency is >= 0 and <= 30, "unsupported memory latency.");
         byte[] image = initialImage.ToArray();
         var vectors = new List<ExternalSimulationVector>();
@@ -107,7 +121,11 @@ public static class CpuWindowRtlScenario
             var slots = schedule?.Certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
             int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
-            int? addressIssue = sta ? slots!["sta.form-address"] : null;
+            int? addressCapture = sta ? checked(slots!["sta.form-address"] + addressLatency - 1) : null;
+            int? operandLowCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
+                ? checked(slots!["sta.read-low"] - 1) : null;
+            int? operandHighCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
+                ? checked(slots!["sta.read-high"] - 1) : null;
             var responses = new Dictionary<int, int>();
             for (int c = 0; c <= retire; c++, edges++)
             {
@@ -143,10 +161,33 @@ public static class CpuWindowRtlScenario
                 bool low = sta && phase == slots!["sta.read-low"] + latency + 1;
                 bool high = sta && phase == slots!["sta.read-high"] + latency + 1;
                 Require(valid == (fetch || low || high), $"response at {i}/{c}.");
+                if (missingHighResponse && i == 0 && sta && high)
+                {
+                    Require(valid && data == reads[2].Value && state["fault"] == 0,
+                        "the expected high-byte response is unavailable.");
+                    // The response is deliberately absent. Keep its data pin at the
+                    // expected byte so the diagnostic isolates valid/ready handling.
+                    HoldBoundary(0, data);
+                    Sample(0, 0, 1, 0, 0, data);
+                    state["phase"] = 0;
+                    state["request"] = 0;
+                    state["write"] = 0;
+                    state["retired"] = 0;
+                    state["fault"] = 1;
+                    Sample(1, 0, 1, 0, 0, data);
+                    // A retry with a valid byte must leave the faulted state sticky.
+                    Sample(0, 0, 1, 1, 1, data);
+                    Sample(1, 0, 1, 1, 1, data);
+                    token.ThrowIfCancellationRequested();
+                    return new(ExternalSimulationDigests.CpuWindowPorts, vectors.ToImmutableArray(), true,
+                        ExternalSimulationDigests.CpuWindowClockContract);
+                }
                 bool done = c == retire;
                 bool acceptingWrite = op == "sta.write-accumulator";
                 if ((acceptingWrite && i == 0 && holdPendingWrite) ||
-                    (holdBoundaries && (acceptingWrite || valid || done || pcLatency == 2 && c == pcCapture)))
+                    (holdBoundaries && (acceptingWrite || valid || done ||
+                        pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
+                        c == operandLowCapture || c == operandHighCapture)))
                     HoldBoundary(valid ? 1 : 0, valid ? data : 0);
                 int gap = dispatch.Gaps[i];
                 bool immediate = done && i + 1 < plan.Frames.Length && gap == 0;
@@ -155,7 +196,7 @@ public static class CpuWindowRtlScenario
                     if (fetch) state["opcode"] = data;
                     if (low) state["low"] = data;
                     if (high) state["high"] = data;
-                    if (addressIssue == c) state["address"] = write!.Address;
+                    if (addressCapture == c) state["address"] = write!.Address;
                     if (pcCapture == c) state["next_pc"] = frame.NextPc;
                     state["retired"] = done ? 1 : 0;
                     if (done)

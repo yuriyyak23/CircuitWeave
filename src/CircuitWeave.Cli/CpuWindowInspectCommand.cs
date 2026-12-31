@@ -7,7 +7,7 @@ using CircuitWeave.Verification.IndependentLadder;
 
 namespace CircuitWeave.Cli;
 
-internal static class CpuWindowInspectCommand
+internal static partial class CpuWindowInspectCommand
 {
     private static readonly JsonSerializerOptions PinOptions = new()
     {
@@ -237,22 +237,28 @@ internal static class CpuWindowInspectCommand
         });
     }
 
-    internal static async Task<int> RunRtlAsync(string[] args)
+    private static Dictionary<string, string> CaptureOptions(string[] args, params string[] captureNames)
     {
         string[] required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256",
-            "--rtl-capture", "--rtl-capture-sha256"];
+            .. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
-                throw new InvalidDataException("Expected one value for each inspect-cpu-rtl option.");
+                throw new InvalidDataException($"Expected one value for each {args[1]} option.");
         }
         if (options.Count != required.Length ||
             !ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--pins-sha256"]) ||
-            !ExternalSimulationDigests.IsSha256(options["--rtl-capture-sha256"]))
+            captureNames.Any(name => !ExternalSimulationDigests.IsSha256(options[name + "-sha256"])))
             throw new InvalidDataException("Expected stage root, exact pins and lowercase SHA-256 digests.");
+        return options;
+    }
+
+    internal static async Task<int> RunRtlAsync(string[] args)
+    {
+        var options = CaptureOptions(args, "--rtl-capture");
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -283,7 +289,19 @@ internal static class CpuWindowInspectCommand
                 rawTranscriptPin = variant.Status == ExternalSimulationStatus.Matched
                     ? variant.ToolObservation?.ToolInvocationSha256 : null
             };
-            Console.WriteLine(JsonSerializer.Serialize(new
+            object report = observation.MissingHighResponseProbe ? new
+            {
+                schemaVersion = "cw.cpu-window-rtl-fault-inspection/v1",
+                scope = "CandidateOnly",
+                manifestSha256 = options["--manifest-sha256"],
+                attemptId = expected.AttemptId,
+                profile = "missing-high-response",
+                bothFaultResponsesVerified = observation.BothFaultResponsesVerified,
+                dedicated = Describe(observation.Dedicated),
+                shared = Describe(observation.Shared),
+                qualification = "NotRun",
+                physicalPpa = "NotRun"
+            } : new
             {
                 schemaVersion = "cw.cpu-window-rtl-inspection/v1",
                 scope = "CandidateOnly",
@@ -294,8 +312,9 @@ internal static class CpuWindowInspectCommand
                 shared = Describe(observation.Shared),
                 qualification = "NotRun",
                 physicalPpa = "NotRun"
-            }));
-            return observation.BothMatched ? 0 : 2;
+            };
+            Console.WriteLine(JsonSerializer.Serialize(report));
+            return observation.BothMatched || observation.BothFaultResponsesVerified ? 0 : 2;
         }
         catch (VerificationRefusal refusal)
         {
@@ -321,13 +340,13 @@ internal static class CpuWindowInspectCommand
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         long length = input.Length;
         if (length is < 1 || length > maximumBytes)
-            throw new InvalidDataException("RTL capture exceeds its byte budget.");
+            throw new InvalidDataException("Capture exceeds its byte budget.");
         byte[] bytes = new byte[checked((int)length)];
         input.ReadExactly(bytes);
         token.ThrowIfCancellationRequested();
         if (input.ReadByte() != -1 || input.Length != length ||
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedSha)
-            throw new InvalidDataException("RTL capture bytes differ from the independently pinned file.");
+            throw new InvalidDataException("Capture bytes differ from the independently pinned file.");
         return bytes;
     }
 

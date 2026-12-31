@@ -92,6 +92,10 @@ public static class CpuWindowBusReplay
 
         _ = CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames);
         var dispatch = plan.CertifyDispatch(token);
+        int pcLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "step.next-pc")
+            .ResultLatencyCycles!.Value;
+        int addressLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "sta.form-address")
+            .ResultLatencyCycles!.Value;
         var gaps = dispatch.Gaps;
         var reservations = dispatch.Reservations.Where(row => row.ResourceId == target.ResourceId)
             .ToDictionary(row => row.IssueCycle);
@@ -99,6 +103,13 @@ public static class CpuWindowBusReplay
             .ToDictionary(row => checked(row.CompletionCycle - 1));
         var pcIssues = dispatch.Reservations.Where(row => row.OperationId.EndsWith(".step.next-pc", StringComparison.Ordinal))
             .ToDictionary(row => row.IssueCycle);
+        var delayedAddressIssues = dispatch.Reservations.Where(row =>
+            row.OperationId.EndsWith(".sta.form-address", StringComparison.Ordinal) && addressLatency == 2)
+            .Select(row => row.IssueCycle).ToHashSet();
+        var delayedOperandIssues = dispatch.Reservations.Where(row => plan.OperandAddress?.ResultLatencyCycles == 2 &&
+            (row.OperationId.EndsWith(".sta.low-address", StringComparison.Ordinal) ||
+             row.OperationId.EndsWith(".sta.high-address", StringComparison.Ordinal)))
+            .Select(row => row.IssueCycle).ToHashSet();
         int edge = 0;
         var observations = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
         var signals = new Dictionary<string, ulong>(StringComparer.Ordinal)
@@ -114,14 +125,46 @@ public static class CpuWindowBusReplay
         state = graph.Evaluate(state, signals, enabled: true, reset: false, token);
         signals["start"] = 0;
 
+        static bool SameState(IReadOnlyDictionary<string, ulong> left, IReadOnlyDictionary<string, ulong> right) =>
+            left.Count == right.Count &&
+            left.All(output => right.TryGetValue(output.Key, out ulong value) && value == output.Value);
+
         // A disabled edge advances neither the physical calendar nor the RAM.
         // Present the same inputs again on the enabled edge, including valid data.
         void RequireHold(int frame, int cycle)
         {
             var held = graph.Evaluate(state, signals, enabled: false, reset: false, token);
-            if (state.Any(output => !held.TryGetValue(output.Key, out ulong value) || value != output.Value))
+            if (!SameState(state, held))
                 throw Refuse($"Frame {frame} changed across a disabled edge at {cycle}.");
             state = held;
+        }
+
+        // Evaluate from the current register snapshot without advancing the good
+        // trace or mutating its memory. This also covers faults after earlier
+        // retirements, using the bytes of the current committed image.
+        void CheckResponseRefusal(int frame, int cycle, ulong valid, ulong data, bool checkDisabledEdge)
+        {
+            var bad = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                ["start"] = 0, ["response_valid"] = valid, ["read_data"] = data
+            };
+            if (checkDisabledEdge && !SameState(state, graph.Evaluate(state, bad, enabled: false, reset: false, token)))
+                throw Refuse($"Frame {frame} latched a response fault on a disabled edge at {cycle}.");
+
+            void RequireFault(IReadOnlyDictionary<string, ulong> observed)
+            {
+                if (observed["fault"] != 1 || observed["request"] != 0 || observed["write"] != 0 ||
+                    observed["retired"] != 0 || observed["phase"] != 0 || observed["gap"] != 0 ||
+                    observed["pc"] != state["pc"] || observed["ordinal"] != state["ordinal"] ||
+                    observed["cycles"] != state["cycles"] || observed["opcode"] != state["opcode"] ||
+                    observed["low"] != state["low"] || observed["high"] != state["high"])
+                    throw Refuse($"Frame {frame} did not suppress retirement and writes after a bad response at {cycle}.");
+            }
+
+            var faulted = graph.Evaluate(state, bad, enabled: true, reset: false, token);
+            RequireFault(faulted);
+            bad["start"] = bad["response_valid"] = 1;
+            RequireFault(graph.Evaluate(faulted, bad, enabled: true, reset: false, token));
         }
 
         for (int i = 0; i < plan.Frames.Length; i++)
@@ -152,6 +195,7 @@ public static class CpuWindowBusReplay
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>(sta ? 3 : 1);
             StaOracleWrite? write = null;
             var responses = new Dictionary<int, byte>();
+            bool checkedUnsolicitedResponse = false;
             int retirement = sta ? plan.Schedules[i]!.RetirementCycle :
                 CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             for (int c = 0; c <= retirement; c++, edge++)
@@ -163,7 +207,7 @@ public static class CpuWindowBusReplay
                     throw Refuse($"Frame {i} has unexpected control before edge {c}.");
                 if (pcIssues.TryGetValue(edge, out var pcIssue) &&
                     (pcIssue.OperationId != FormattableString.Invariant($"i{i}.step.next-pc") ||
-                     state["pc"] != pc || state["opcode"] != opcode))
+                     state["opcode"] != opcode))
                     throw Refuse($"Frame {i} PC FU operands differ at issue edge {edge}.");
                 string? op = null;
                 if (sta) calendars[i]!.TryGetValue(c, out op);
@@ -209,9 +253,42 @@ public static class CpuWindowBusReplay
                 bool response = responses.Remove(c, out byte responseData);
                 signals["response_valid"] = response ? 1UL : 0UL;
                 signals["read_data"] = response ? responseData : 0UL;
+                if (response)
+                {
+                    CheckResponseRefusal(i, c, 0, responseData, checkDisabledEdge: false);
+                    CheckResponseRefusal(i, c, 1, (byte)(responseData ^ 1), checkDisabledEdge: true);
+                }
+                else if (!checkedUnsolicitedResponse && c < retirement && write is null)
+                {
+                    CheckResponseRefusal(i, c, 1, 0, checkDisabledEdge: false);
+                    checkedUnsolicitedResponse = true;
+                }
                 if (!isWrite && (response || c == retirement)) RequireHold(i, c);
                 ulong previousNextPc = state["next_pc"];
-                state = graph.Evaluate(state, signals, enabled: true, reset: false, token);
+                ulong previousAddress = state["address"];
+                bool HasAddressOperands() => sta && state["opcode"] == opcode && reads.Count == 3 &&
+                    state["low"] == reads[1].Value && state["high"] == reads[2].Value;
+                bool delayedAddressIssue = delayedAddressIssues.Contains(edge);
+                bool delayedOperandIssue = delayedOperandIssues.Contains(edge);
+                if (delayedAddressIssue && !HasAddressOperands())
+                    throw Refuse($"The address FU operands differ at issue edge {edge}.");
+                var next = graph.Evaluate(state, signals, enabled: true, reset: false, token);
+                if (write is not null)
+                {
+                    // This command is already registered and accepted on this edge.
+                    // A late response cannot retroactively suppress its retirement.
+                    var late = new Dictionary<string, ulong>(StringComparer.Ordinal)
+                    {
+                        ["start"] = 0, ["response_valid"] = 1, ["read_data"] = 0xff
+                    };
+                    if (!SameState(next, graph.Evaluate(state, late, enabled: true, reset: false, token)))
+                        throw Refuse($"Frame {i} changed an accepted store due to a late response at {c}.");
+                }
+                state = next;
+                if (delayedAddressIssue && (!HasAddressOperands() || state["address"] != previousAddress || state["request"] != 0))
+                    throw Refuse($"The address FU changed state before completion at edge {edge}.");
+                if (delayedOperandIssue && (state["opcode"] != opcode || state["address"] != previousAddress || state["request"] != 0))
+                    throw Refuse($"The operand request appeared before its address completed at edge {edge}.");
                 if (arithmetic.Remove(edge, out var unit))
                 {
                     int operandOffset = unit.OperationId == FormattableString.Invariant($"i{i}.sta.low-address") ? 1 :
@@ -221,6 +298,7 @@ public static class CpuWindowBusReplay
                         if (!sta || plan.OperandAddress is not { } addressUnit ||
                             unit.ResourceId != addressUnit.RequiredResourceId || unit.ResourceInstance != 0 ||
                             unit.OccupancyCycles != addressUnit.ResourceOccupancyCycles ||
+                            unit.CompletionCycle != unit.IssueCycle + addressUnit.ResultLatencyCycles ||
                             state["request"] != 1 || state["write"] != 0 ||
                             state["address"] != unchecked((ushort)(pc + operandOffset)) ||
                             state["next_pc"] != previousNextPc)
@@ -228,14 +306,13 @@ public static class CpuWindowBusReplay
                     }
                     else if (unit.OperationId == FormattableString.Invariant($"i{i}.sta.form-address"))
                     {
-                        if (!sta || expectedWrite is null || state["address"] != expectedWrite.Address ||
+                        if (!HasAddressOperands() || expectedWrite is null || state["address"] != expectedWrite.Address ||
                             state["next_pc"] != previousNextPc)
                             throw Refuse($"The address FU capture differs at edge {edge}.");
                     }
                     else if (unit.OperationId != FormattableString.Invariant($"i{i}.step.next-pc") ||
-                        unit.CompletionCycle != unit.IssueCycle + target.Operations.Single(op =>
-                            op.Id == "step.next-pc").ResultLatencyCycles ||
-                        target.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles is not (1 or 2) ||
+                        unit.CompletionCycle != unit.IssueCycle + pcLatency ||
+                        state["opcode"] != opcode ||
                         state["next_pc"] != expected.NextPc)
                         throw Refuse($"The PC FU capture differs at edge {edge}.");
                 }

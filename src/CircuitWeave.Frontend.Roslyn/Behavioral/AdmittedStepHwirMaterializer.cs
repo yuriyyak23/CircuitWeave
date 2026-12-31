@@ -27,7 +27,9 @@ internal static class AdmittedStepHwirMaterializer
         var slots = plan.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         var addressUnit = slots["sta.form-address"];
         var pcUnit = slots["step.next-pc"];
+        var addressProfile = plan.Problem.Operations.Single(op => op.Id == addressUnit.OperationId);
         var pcProfile = plan.Problem.Operations.Single(op => op.Id == pcUnit.OperationId);
+        int addressLatency = addressProfile.ResultLatencyCycles ?? 0;
         int pcLatency = pcProfile.ResultLatencyCycles ?? 0;
         bool commonPool = addressUnit.ResourceId == pcUnit.ResourceId;
         bool share = commonPool && pcUnit.ResourceInstance == 0;
@@ -38,9 +40,9 @@ internal static class AdmittedStepHwirMaterializer
                 (op.ResourceOccupancyCycles is < 1 or > 32 ||
                     window is null && op.ResourceOccupancyCycles != 1)))
             throw new InvalidDataException("The selected CPU controller cannot honor the address or PC reservation.");
-        if (plan.Problem.Operations.Single(op => op.Id == addressUnit.OperationId).ResultLatencyCycles != 1 ||
+        if (addressLatency is not (1 or 2) || addressLatency > addressProfile.ResourceOccupancyCycles ||
             pcLatency is not (1 or 2) || pcLatency > pcProfile.ResourceOccupancyCycles ||
-            window is null && pcLatency != 1)
+            window is null && (addressLatency != 1 || pcLatency != 1))
             throw new InvalidDataException("The selected CPU controller cannot honor the address or PC completion.");
 
         const string clock = "clk";
@@ -179,7 +181,7 @@ internal static class AdmittedStepHwirMaterializer
         // The admitted mapping proves byte -> int promotions, shift by eight, OR and unchecked truncation.
         string high32 = Op("zext", wide, "cw_q_high");
         string shifted = Op("shl32_mask5", wide, high32, Constant(8, wide));
-        string assemble = IsStorePath(At(addressUnit.StartCycle + 1));
+        string captureAddress = IsStorePath(At(addressUnit.StartCycle + addressLatency));
         string address, pcResult;
         if (commonPool)
         {
@@ -189,8 +191,12 @@ internal static class AdmittedStepHwirMaterializer
             string right = Op("trunc", word, shifted);
             if (share)
             {
-                string lhs = Select(assemble, left, "cw_q_pc", word);
-                string rhs = Select(assemble, right, delta, word);
+                // The operand bytes are registered before issue and held through
+                // capture. Both enabled slots select the same address operands.
+                string useAddress = addressLatency == 1 ? captureAddress :
+                    Or(IsStorePath(At(addressUnit.StartCycle + 1)), captureAddress);
+                string lhs = Select(useAddress, left, "cw_q_pc", word);
+                string rhs = Select(useAddress, right, delta, word);
                 address = pcResult = Op("add", word, lhs, rhs);
             }
             else
@@ -214,18 +220,22 @@ internal static class AdmittedStepHwirMaterializer
         Drive("write_data", octet, Constant(stage.Accumulator, octet), stage.Accumulator);
         // Load the registered store address on the form-address completion edge.
         // For a later store slot the address register holds its previous value.
-        string busAddress = Select(assemble, address, "cw_q_address", word);
+        string busAddress = Select(captureAddress, address, "cw_q_address", word);
         if (window?.OperandAddress is { } operand)
         {
             // A separate ADD16 is reserved for the two PC-relative operand reads.
             // Unsigned word addition wraps exactly as the source ushort conversion.
-            if (operand.Id != "sta.operand-address" || operand.ResultLatencyCycles != 1 ||
+            if (operand.Id != "sta.operand-address" || operand.ResultLatencyCycles is not (1 or 2) ||
+                operand.ResourceOccupancyCycles < operand.ResultLatencyCycles ||
                 operand.ResourceOccupancyCycles is < 1 or > 32 || !operand.ResourceModelKnown ||
                 operand.RequiredResourceId is null || operand.RequiredResourceId == memory.ResourceId ||
                 operand.RequiredResourceId == addressUnit.ResourceId || operand.RequiredResourceId == pcUnit.ResourceId ||
                 plan.Problem.Resources.SingleOrDefault(r => r.Id == operand.RequiredResourceId) is not { Capacity: 1 })
-                throw new InvalidDataException("Operand address requires a distinct single-cycle ADD16 resource.");
-            string offset = Select(readLow, Constant(1, word), Constant(2, word), word);
+                throw new InvalidDataException("Operand address requires a distinct ADD16 with a bounded result latency.");
+            // The high offset is the default. Keep the low offset selected across
+            // its entire reservation and publish either address only at capture.
+            string lowOffset = operand.ResultLatencyCycles == 2 ? Or(IsStorePath(At(Slot(1) - 1)), readLow) : readLow;
+            string offset = Select(lowOffset, Constant(1, word), Constant(2, word), word);
             string operandAddress = Op("add", word, "cw_q_pc", offset);
             busAddress = Select(Or(readLow, readHigh), operandAddress, busAddress, word);
         }

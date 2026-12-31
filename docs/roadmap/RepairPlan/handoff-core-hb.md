@@ -3632,3 +3632,59 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C603-WHOLE-CPU v1 · Proposed
 
 Редактор Codex Core. HEAD 3938e24567d1414000d515f31356effbb5b16b5d плюс локальные C593–C602. FG-05/06/14. Core Scheduling владеет CpuWindowContracts.cs и CpuWindowSchedule.cs, Core Roslyn — AdmittedStepHwirMaterializer.cs, Core Verification — CpuWindowBusReplay.cs, CpuWindowRtlScenario.cs и CpuWindowRtlTraceReader.cs. PC ADD16 получает задержку результата 1 или 2 с занятостью не ниже задержки. Контроллер удерживает зарегистрированные PC и opcode, захватывает результат перед retirement. STA form-address и адреса операндов однотактные. Сохраняются ограничения периода, формат checkpoint, порты и схема EXT03. Выполнение требует независимо закреплённых входов CPU и target, для RTL также Host custody и ToolBridge.
+
+### CW-C603-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. Bus replay проверяет PC и opcode на выдаче и захват на CompletionCycle. EXT03 читает тот же NOP retirement и при двухтактном PC проверяет остановку перед захватом в профиле boundary holds. MaterializeBus откладывает захват до фронта из сертификата. Однотактная комбинационная проверка периода действует для обоих профилей. Release BuildConfirmed. Выполнение NotRun. [C603](../../TEST_TODO.md#c603--whole-cpu--pc-latency).
+
+### CW-C604-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 с локальной сверкой C603. FG-05/06/14. Владельцы: Core Scheduling — CpuWindowContracts.cs, Core Roslyn — AdmittedStepHwirMaterializer.cs и PinnedCpuWindow.cs, Core Verification — CpuWindowTopology.cs и EXT03, Core Orchestration — CpuWindowCheckpointReader.cs. Для STA form-address разрешена задержка 1 или 2 при занятости не меньше задержки. Общий ADD16 выбирает операнды STA с выдачи до захвата. Запись появляется после захвата. Сохраняются формат checkpoint, порты, схема EXT03 и проверка задержки по периоду. CPU и target закрепляют входы, Host/Linux предоставляет ToolBridge и custody.
+
+### CW-C604-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. Топология HWIR сверяет выдачу и захват двухтактного адреса с календарём при компиляции и холодном чтении. Bus replay проверяет удержание байтов и адреса до захвата. EXT03 использует тот же фронт и добавляет остановку перед ним в профиле boundary holds. Release BuildConfirmed, исполнение NotRun. [C604](../../TEST_TODO.md#c604--whole-cpu--sta-address-latency).
+
+### CW-C605-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 с локальными C603–C604. FG-05/06/12/14. Владельцы Core Scheduling, Roslyn, Orchestration и Verification. Заняты CpuWindowContracts.cs, CpuWindowSchedule.cs, AdmittedStepHwirMaterializer.cs, PinnedCpuWindow.cs, CpuWindowCheckpointReader.cs, CpuWindowTopology.cs и EXT03. Выделенный operand ADD16 резервируется за 1 или 2 такта до чтения с проверкой готовности предыдущего ответа, II и занятости. Операнды удерживаются до захвата. Действуют прежние порты, pins и схема EXT03. CPU/target закрепляют входы, Host/Linux предоставляет ToolBridge и custody.
+
+### CW-C605-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. Verification и Core Orchestration проверяют фазы вычисления и захвата адресов в обеих схемах при холодном открытии. Roslyn строит те же условия в HWIR. Календарь учитывает задержку результата, зависимость от предыдущего ответа и резервирование экземпляра. EXT03 проверяет остановку перед захватом. Release BuildConfirmed, исполнение NotRun. [C605](../../TEST_TODO.md#c605--whole-cpu--operand-address-latency).
+
+### CW-C606-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Verification, HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 плюс локальные C603–C605. FG-04/06/12. Занят CpuWindowBusReplay.cs. От текущего состояния до записи проверяются пропуск и подмена ответа, один лишний ответ на кадр и сохранение отказа при повторном start. На фронте принятия STA проверяется, что лишний ответ не отменяет уже выданную запись. Штатный retain и холодное чтение проходят проверки на обеих схемах. Схемы BIR, HWIR, EXT03 и pins не меняются. CPU и target закрепляют входы, внешняя проверка требует Host/Linux.
+
+### CW-C606-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Verification. CpuWindowBusReplay проверяет обе схемы при первом сравнении, retain и холодном открытии. Ответы подменяются в независимых вычислениях из текущего состояния, основная трасса и образ памяти сохраняются. Несовпадение даёт HWV1041. Release BuildConfirmed, исполнение NotRun. [C606](../../TEST_TODO.md#c606--whole-cpu--bus-response-refusal).
+
+### CW-C607-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI/Verification, HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 плюс C603–C606. FG-04/06/12/14. Владельцы: EXT03 builder — CpuWindowRtlScenario.cs, reader — CpuWindowRtlTraceReader.cs, CLI — CSharpHlsCompileService.CpuWindowRtl.cs и CpuWindowInspectCommand.cs. Четвёртый профиль закрепляет пропуск ответа на чтение старшего байта первого STA, включая остановку, активный фронт отказа и попытку повторного start. TestPlanDigest должен выбрать тот же профиль обеих схем. Для диагностики отдельный признак успеха и ноль retirement. Формат capture, точные pins и существующие лимиты сохраняются. CPU и target закрепляют входы, Host/Linux предоставляет approved Bridge и custody.
+
+### CW-C607-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core. ReadMissingHighResponse сверяет точные сырые отсчёты и отдельно проверяет отказ на ожидаемом фронте, удержание при остановке и повторный start. BuildWithMissingHighResponse завершает сценарий после проверки отказа. Capture и inspect выбирают профиль по внешним pins. CLI выдаёт отдельный отчёт с BothFaultResponsesVerified. Release BuildConfirmed, исполнение NotRun. [C607](../../TEST_TODO.md#c607--whole-cpu--rtl-missing-response).
+
+### C608 · FG-07/11 · A12/M13 · Proposed
+
+Редактор Codex Core Orchestration. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 плюс локальные C603–C607. Занят RamInductionAddress.PeriodicShift.cs. В Full-BIR RAM анализ периодических индексов и условий принимает деление Int32/UInt32 на точную допустимую константу внутри выражения со сдвигом. Для UInt32 и степени двойки переносятся только нужные биты числителя, прочие формы требуют точного представления числителя. При недоказанной периодичности действует прежний консервативный порядок. Формат BIR, PA и checkpoint сохраняется. Владелец цели закрепляет RAM layout и timing, Core Verification сверяет независимые адреса, версии памяти и сертификат.
+
+### C608 · FG-07/11 · A12/M13 · SourceReviewed
+
+Редактор Codex Core Orchestration. Full-BIR RAM использует периодический анализ числителя при построении множества адресов и зависимостей RAW/WAR/WAW. Общий TryDivision проверяет точный тип и константу делителя. Бюджеты развёртки и консервативная проверка физического порядка сохраняются. Release CLI BuildConfirmed, исполнение NotRun. [C608](../../TEST_TODO.md#c608--fg-0711--периодическое-деление-адреса).
+
+### CW-C609-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 с локальными C603–C608. FG-13/14. Заняты CpuWindowInspectCommand.cs, Program.cs, ProductionPipelineCommand.cs, CpuWindowPhysicalInspect.cs. Добавляется локальный pipeline inspect-cpu-physical с входом checkpoint, двумя независимыми SHA-256 файлов CpuWindowPhysicalReportInput и прежними pins попытки. Предел 256 MiB на сторону, глубина 32, точные имена JSON, raw bytes base64. Предусмотрен вызов CompareRetainedCpuWindowPhysicalReports с повторной проверкой manifest. Вывод cw.cpu-window-physical-inspection/v1, только ReportOnly, без запуска EDA. Согласование обмена Host/Studio отдельно. Владельцы CPU, target и EDA закрепляют соответствующие входы и происхождение mapped netlist.
+
+### CW-C609-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core CLI. Строгий reader в CpuWindowPhysicalInspect.cs использует два отдельных файла с независимыми pins. CompareRetainedCpuWindowPhysicalReports проверяет профиль, аудит и цепочку стадий каждой стороны. CLI публикует метрики после повторной сверки manifest. При отсутствии общей дельты выводит Blocked и код 2. Связь RTL и входной сети синтеза помечена Unverified. Release BuildConfirmed, обмен NotRun. [C609](../../TEST_TODO.md#c609--whole-cpu--physical-inspection).
+
+### CW-C610-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI/Verification. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 с локальными C603–C609. FG-00/01/03/04/14. Ответственные Core Verification — CpuWindowRuntimeEvidence.cs, CLI — CpuWindowRuntimeInspect.cs, ProductionPipelineCommand.cs, Program.cs. Диагностическое повторное открытие pipeline inspect-cpu-runtime читает закреплённый checkpoint и два отдельно закреплённых файла JSON. cw.cpu-window-state/v1 задаёт AttemptId, RequestSha256, SnapshotSha256, CpuId, RegistersId, MemoryId (различные Guid), State и Image (65536 байт). cw.cpu-window-step-trace/v1 задаёт те же идентификаторы, StateSha256, StepSourceSha256, Steps и FinalImage. Состояние ProgramCounter ushort, Registers ulong (A в старшем байте), StackPointer ushort, IsHalted, InterruptEnabled, InterruptQueueDepth, InterruptEnableDelay, PortsSha256. Шаг Ordinal, Before, After, Reads, Write, Cycles, InitialImageSha256, ResultImageSha256. Лимит 256 KiB на файл, глубина 16, 2…64 кадра. Только локальный диагностический reader, CandidateOnly. Production HB и Studio вне области. CPU владеет исходными наблюдениями и ожиданиями, Host — независимыми pins и custody.

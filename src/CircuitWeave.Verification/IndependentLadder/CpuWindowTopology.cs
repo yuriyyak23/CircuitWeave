@@ -14,7 +14,18 @@ public static class CpuWindowTopology
 
     /// <summary>Also require the independently reserved shared operand-address ADD16 when selected.</summary>
     public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
-        CancellationToken token, bool sharedOperandAddress)
+        CancellationToken token, bool sharedOperandAddress) =>
+        RequireDistinct(dedicated, shared, token, sharedOperandAddress, null);
+
+    /// <summary>Check the two scheduled selector phases when address assembly spans two cycles.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle)
+        => RequireDistinct(dedicated, shared, token, sharedOperandAddress, delayedAddressIssueCycle, null);
+
+    /// <summary>Also check the two scheduled phases for a two-cycle operand-address adder.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
+        (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues)
     {
         ArgumentNullException.ThrowIfNull(dedicated);
         ArgumentNullException.ThrowIfNull(shared);
@@ -44,6 +55,15 @@ public static class CpuWindowTopology
         var bit = new HwBitVectorType(1);
         Graph ga = Build(a, Intern, token), gb = Build(b, Intern, token);
         int Leaf(string name, HwBitVectorType type) => Intern(new("register", type, name));
+        var octet = new HwBitVectorType(8);
+        int Opcode32() => Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+            Intern(new("const", octet, "00110010"))));
+        int AddressPhase(int phase)
+        {
+            int constant = Intern(new("const", octet, Convert.ToString(phase, 2).PadLeft(8, '0')));
+            int at = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet), constant));
+            return Intern(new("op", bit, "and", at, Opcode32()));
+        }
         int pc = Leaf("cw_q_pc", word), addressHold = Leaf("cw_q_address", word), pcHold = Leaf("cw_q_next_pc", word);
         bool Is(int id, string kind, HwBitVectorType type, string detail) => id > 0 &&
             expressions[id] is { } e && e.Kind == kind && e.Type == type && e.Detail == detail;
@@ -59,6 +79,14 @@ public static class CpuWindowTopology
             IsAdd(expressions[id].B) && Is(expressions[expressions[id].B].A, "op", word, "zext") &&
             Is(expressions[expressions[id].B].B, "op", word, "trunc")).Select(id => id), "dedicated address selector");
         Expression am = expressions[addressMux];
+        int sharedControl = am.A;
+        if (delayedAddressIssueCycle is { } issueCycle)
+        {
+            if (issueCycle is < 0 or > 252) Fail("Delayed address issue cycle is outside the controller phase range.");
+            if (am.A != AddressPhase(issueCycle + 2))
+                Fail("Delayed address capture selector must use its scheduled phase and opcode 0x32.");
+            sharedControl = Intern(new("op", bit, "or", AddressPhase(issueCycle + 1), am.A));
+        }
         int addressAdd = am.B;
         Expression aa = expressions[addressAdd];
         int low16 = aa.A, shifted16 = aa.B;
@@ -78,9 +106,9 @@ public static class CpuWindowTopology
             !Is(expressions[delta].B, "const", word, "0000000000000001") ||
             !Is(expressions[delta].C, "const", word, "0000000000000011"))
             Fail("Dedicated PC delta or address assembly selector differs.");
-        int sharedLeft = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == am.A &&
+        int sharedLeft = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == sharedControl &&
             expressions[id].B == low16 && expressions[id].C == pc), "shared left operand mux");
-        int sharedRight = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == am.A &&
+        int sharedRight = Unique(gb.Muxes.Where(id => IsMux(id) && expressions[id].A == sharedControl &&
             expressions[id].B == shifted16 && expressions[id].C == delta), "shared right operand mux");
         int sharedAdd = Unique(gb.Resources.Where(id => IsAdd(id) && expressions[id].A == sharedLeft &&
             expressions[id].B == sharedRight), "shared address and PC adder");
@@ -130,6 +158,29 @@ public static class CpuWindowTopology
                 Is(expressions[expressions[id].B].C, "const", word, "0000000000000010");
             int operandA = Unique(ga.Resources.Where(IsOperandAdder), "dedicated operand-address adder");
             int operandB = Unique(gb.Resources.Where(IsOperandAdder), "shared operand-address adder");
+            if (delayedOperandIssues is { } issues)
+            {
+                if (issues.LowIssueCycle is < 0 or > 252 || issues.HighIssueCycle is < 0 or > 252 ||
+                    issues.HighIssueCycle < issues.LowIssueCycle + 2)
+                    Fail("Delayed operand issue cycles do not fit the controller phases.");
+                int lowCapture = AddressPhase(issues.LowIssueCycle + 2);
+                int expected = Intern(new("op", bit, "or", AddressPhase(issues.LowIssueCycle + 1), lowCapture));
+                int dedicatedOffsetSelect = expressions[operandA].B;
+                int sharedOffsetSelect = expressions[operandB].B;
+                if (!IsMux(dedicatedOffsetSelect) || !IsMux(sharedOffsetSelect) ||
+                    expressions[dedicatedOffsetSelect].A != expected || expressions[sharedOffsetSelect].A != expected)
+                    Fail("A two-cycle operand ADD16 must select offset 1 across its issue and capture phases.");
+                int capture = Intern(new("op", bit, "or", lowCapture, AddressPhase(issues.HighIssueCycle + 2)));
+                void RequireOperandCapture(Graph graph, int adder)
+                {
+                    int mux = Unique(graph.Muxes.Where(id => IsMux(id) && expressions[id].A == capture &&
+                        expressions[id].B == adder), "scheduled operand-address capture");
+                    if (!Contains(graph.Roots["cw_q_address"], mux))
+                        Fail("The operand capture does not feed the address register.");
+                }
+                RequireOperandCapture(ga, operandA);
+                RequireOperandCapture(gb, operandB);
+            }
             if (ga.Resources.Count(id => id == operandA) != 1 || gb.Resources.Count(id => id == operandB) != 1 ||
                 ga.Resources.Concat(gb.Resources).Any(id => IsAdd(id) && expressions[id].A == pc &&
                     (Is(expressions[id].B, "const", word, "0000000000000001") ||

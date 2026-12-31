@@ -67,6 +67,7 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                     });
                 if (plan.OperandAddress is { } operand)
                 {
+                    int latency = operand.ResultLatencyCycles!.Value;
                     var slots = schedule.Certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
                     string lowAddress = prefix + "sta.low-address";
                     string highAddress = prefix + "sta.high-address";
@@ -74,9 +75,9 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                     string highRead = prefix + "sta.read-high";
                     operations.Add(operand with { Id = lowAddress });
                     operations.Add(operand with { Id = highAddress });
-                    placements.Add(new(lowAddress, checked(start + slots["sta.read-low"].StartCycle - 1),
+                    placements.Add(new(lowAddress, checked(start + slots["sta.read-low"].StartCycle - latency),
                         operand.RequiredResourceId, 0));
-                    placements.Add(new(highAddress, checked(start + slots["sta.read-high"].StartCycle - 1),
+                    placements.Add(new(highAddress, checked(start + slots["sta.read-high"].StartCycle - latency),
                         operand.RequiredResourceId, 0));
                     dependencies.Add(new(fetch, lowAddress,
                         target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value,
@@ -84,8 +85,8 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                     dependencies.Add(new(lowRead, highAddress,
                         target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles!.Value,
                         0, ScheduleDependenceKind.Control));
-                    dependencies.Add(new(lowAddress, lowRead, 1, 0, ScheduleDependenceKind.Value));
-                    dependencies.Add(new(highAddress, highRead, 1, 0, ScheduleDependenceKind.Value));
+                    dependencies.Add(new(lowAddress, lowRead, latency, 0, ScheduleDependenceKind.Value));
+                    dependencies.Add(new(highAddress, highRead, latency, 0, ScheduleDependenceKind.Value));
                 }
                 previousWrite = prefix + "sta.write-accumulator";
             }

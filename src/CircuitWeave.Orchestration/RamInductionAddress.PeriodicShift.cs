@@ -122,6 +122,22 @@ internal sealed partial class RamInductionAddress
                     before = definition.Order;
                     continue;
                 }
+                if (definition.Opcode == "Divide" && definition.ScalarOperands is [var dividend, var divisor])
+                {
+                    if (!TryDivision(phase, definition.Order, definition.TypeIdentity, dividend, divisor,
+                            out string division, out int denominator))
+                        return false;
+                    suffix.Add((division, denominator, false));
+                    // A power-of-two unsigned quotient observes only the input
+                    // bits moved into the requested output positions. Signed
+                    // division truncates toward zero and needs the full word.
+                    uint bits = unchecked((uint)denominator);
+                    observed = division == "UnsignedDivide" && BitOperations.IsPow2(bits)
+                        ? observed << BitOperations.TrailingZeroCount(bits) : uint.MaxValue;
+                    value = dividend;
+                    before = definition.Order;
+                    continue;
+                }
                 if (definition.Opcode is not ("BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or "Add" or "Subtract" or "Multiply") ||
                     definition.ScalarOperands is not [var a, var b]) return false;
                 if (WordType(phase, a, definition.Order) != definition.TypeIdentity ||

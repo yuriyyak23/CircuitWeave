@@ -733,7 +733,9 @@ public static class Program
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
                   pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> [--include-calendar true]
                   pipeline compare-cpu-window --stage-root <absolute-directory> --manifest-sha256 <pin> --pins <absolute-json> --pins-sha256 <pin> --baseline-manifest-sha256 <pin> --baseline-pins <absolute-json> --baseline-pins-sha256 <pin> --change <target|compilation> [--include-calendar true]
+                  pipeline inspect-cpu-physical --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --dedicated-physical <absolute-json> --dedicated-physical-sha256 <external-pin> --shared-physical <absolute-json> --shared-physical-sha256 <external-pin>
                   pipeline inspect-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin>
+                  pipeline inspect-cpu-runtime --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --runtime-state <absolute-json> --runtime-state-sha256 <external-pin> --step-trace <absolute-json> --step-trace-sha256 <external-pin>
                   pipeline retain-cpu-window --stage-root <absolute-directory> --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>
                   pipeline preview-cpu-window --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin>
                       Replay a local CPU checkpoint and report candidate retirements and calendars.

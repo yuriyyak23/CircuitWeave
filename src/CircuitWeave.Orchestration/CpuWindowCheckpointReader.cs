@@ -81,8 +81,13 @@ internal static class CpuWindowCheckpointReader
                 Require(validation.Accepted && validation.Validated is not null, "Strict HWIR validation refused.");
                 return validation.Validated!;
             }
+            var entry = dedicated.Plan.Schedules[0]!;
+            int Slot(string id) => entry.Certificate.Assignments.Single(row => row.OperationId == id).StartCycle;
+            var delayedAddressIssue = entry.Problem.Operations.Single(op => op.Id == "sta.form-address").ResultLatencyCycles == 2
+                ? (int?)Slot("sta.form-address") : null;
             CpuWindowTopology.RequireDistinct(ValidateDesign(dedicated.Hwir, token), ValidateDesign(shared.Hwir, token),
-                token, dedicated.Plan.OperandAddress is not null);
+                token, dedicated.Plan.OperandAddress is not null, delayedAddressIssue,
+                dedicated.Plan.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null);
 
             byte[] memory = image.ToArray();
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);

@@ -15,7 +15,12 @@ public sealed record CpuWindowRtlVariantObservation(ExternalSimulationStatus Sta
 public sealed record CpuWindowRtlPairObservation(CpuWindowCheckpointHandle Checkpoint,
     CpuWindowRtlVariantObservation Dedicated, CpuWindowRtlVariantObservation Shared)
 {
-    public bool BothMatched => Dedicated.Status == ExternalSimulationStatus.Matched &&
+    public bool MissingHighResponseProbe { get; init; }
+
+    public bool BothMatched => !MissingHighResponseProbe && BothVectorsMatched;
+    public bool BothFaultResponsesVerified => MissingHighResponseProbe && BothVectorsMatched;
+
+    private bool BothVectorsMatched => Dedicated.Status == ExternalSimulationStatus.Matched &&
         Shared.Status == ExternalSimulationStatus.Matched;
 }
 
@@ -29,7 +34,7 @@ public sealed record CpuWindowRtlCapture(Guid AttemptId, string ManifestSha256,
 
 public sealed partial class CSharpHlsCompileService
 {
-    private enum CpuHoldPolicy { StartOnly, FirstWrite, AllBoundaries }
+    private enum CpuRtlProfile { StartOnly, FirstWrite, AllBoundaries, MissingHighResponse }
 
     /// <summary>Observe both retained controllers through the approved external simulation transport.</summary>
     public static Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlAsync(
@@ -125,26 +130,30 @@ public sealed partial class CSharpHlsCompileService
         var checkpoint = OpenScheduledCpuWindowCheckpoint(store, manifestSha256, expected, token);
         byte[] image = checkpoint.InitialImage.ToArray();
         string source = Convert.ToHexStringLower(SHA256.HashData(checkpoint.StepSource.AsSpan()));
-        (ExternalSimulationScenario Scenario, CpuHoldPolicy Policy) SelectScenario(CpuWindowPlan plan, string expectedPlan)
+        (ExternalSimulationScenario Scenario, CpuRtlProfile Profile) SelectScenario(CpuWindowPlan plan, string expectedPlan)
         {
             if (!ExternalSimulationDigests.IsSha256(expectedPlan))
                 throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "Missing independent scenario digest.");
+            var missing = CpuWindowRtlScenario.BuildWithMissingHighResponse(plan, image, expected.ExpectationSha256, token);
+            if (ExternalSimulationDigests.PlanSha256(missing) == expectedPlan)
+                return (missing, CpuRtlProfile.MissingHighResponse);
             var baseline = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, token);
             if (ExternalSimulationDigests.PlanSha256(baseline) == expectedPlan)
-                return (baseline, CpuHoldPolicy.StartOnly);
+                return (baseline, CpuRtlProfile.StartOnly);
             var withHold = CpuWindowRtlScenario.Build(plan, image, expected.ExpectationSha256, true, token);
             if (ExternalSimulationDigests.PlanSha256(withHold) == expectedPlan)
-                return (withHold, CpuHoldPolicy.FirstWrite);
+                return (withHold, CpuRtlProfile.FirstWrite);
             var boundaries = CpuWindowRtlScenario.BuildWithBoundaryHolds(plan, image, expected.ExpectationSha256, token);
             if (ExternalSimulationDigests.PlanSha256(boundaries) != expectedPlan)
                 throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PINS", "No supported CPU scenario matches the independent plan pin.");
-            return (boundaries, CpuHoldPolicy.AllBoundaries);
+            return (boundaries, CpuRtlProfile.AllBoundaries);
         }
 
         var firstScenario = SelectScenario(checkpoint.Dedicated.Plan, dedicatedRequest.TestPlanDigest);
         var secondScenario = SelectScenario(checkpoint.Shared.Plan, sharedRequest.TestPlanDigest);
-        if (firstScenario.Policy != secondScenario.Policy)
-            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same bus hold policy.");
+        if (firstScenario.Profile != secondScenario.Profile)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR", "CPU variants require the same pinned RTL scenario profile.");
+        bool missingHighResponse = firstScenario.Profile == CpuRtlProfile.MissingHighResponse;
 
         ExternalSimulationRequest Prepare(ExternalSimulationRequest request, ExternalSimulationScenario scenario,
             CpuWindowVariantPins side)
@@ -207,10 +216,16 @@ public sealed partial class CSharpHlsCompileService
                     return new(raw.Status == ExternalSimulationStatus.Mismatched
                             ? ExternalSimulationStatus.Mismatched : ExternalSimulationStatus.Blocked,
                         raw.DiagnosticCode, raw.FailureReason, raw, []);
-                var retirements = firstScenario.Policy == CpuHoldPolicy.AllBoundaries
+                if (missingHighResponse)
+                {
+                    CpuWindowRtlTraceReader.ReadMissingHighResponse(plan, image, request, raw, token);
+                    return new(ExternalSimulationStatus.Matched, "FG-CPU-WINDOW-RTL-FAULT-OBSERVED",
+                        null, raw, []);
+                }
+                var retirements = firstScenario.Profile == CpuRtlProfile.AllBoundaries
                     ? CpuWindowRtlTraceReader.ReadWithBoundaryHolds(plan, image, request, raw, token)
                     : CpuWindowRtlTraceReader.Read(plan, image, request, raw,
-                        firstScenario.Policy == CpuHoldPolicy.FirstWrite, token);
+                        firstScenario.Profile == CpuRtlProfile.FirstWrite, token);
                 if (CpuWindowPlan.ExpectationDigest(expected.AttemptId, retirements) != expected.ExpectationSha256)
                     throw new VerificationRefusal("FG-CPU-WINDOW-RTL-TRACE", "The actual retirement stream differs from the independent expectation.");
                 return new(ExternalSimulationStatus.Matched, "FG-CPU-WINDOW-RTL-OBSERVED",
@@ -231,6 +246,6 @@ public sealed partial class CSharpHlsCompileService
         var a = await Observe(checkpoint.Dedicated.Plan, first, capture?.Dedicated.Observation).ConfigureAwait(false);
         var b = await Observe(checkpoint.Shared.Plan, second, capture?.Shared.Observation).ConfigureAwait(false);
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
-        return new(checkpoint.Handle, a, b);
+        return new(checkpoint.Handle, a, b) { MissingHighResponseProbe = missingHighResponse };
     }
 }

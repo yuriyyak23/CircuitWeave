@@ -206,7 +206,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     entry with { Schedule = alternate.Schedules[0]! }, toolchain, origin, token, alternate, admittedReads);
                 var checkedDesign = new FailClosedHardwareIrValidator().Validate(second, token);
                 if (!checkedDesign.Accepted || checkedDesign.Validated is null) return checkedDesign;
-                CpuWindowTopology.RequireDistinct(validation.Validated, checkedDesign.Validated, token, program.OperandAddress is not null);
+                int Slot(string id) => program.Schedules[0]!.Certificate.Assignments.Single(a => a.OperationId == id).StartCycle;
+                CpuWindowTopology.RequireDistinct(validation.Validated, checkedDesign.Validated, token,
+                    program.OperandAddress is not null, target.Address.ResultLatencyCycles == 2 ? Slot("sta.form-address") : null,
+                    program.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null);
                 shared = alternate;
                 sharedDesign = checkedDesign;
             }

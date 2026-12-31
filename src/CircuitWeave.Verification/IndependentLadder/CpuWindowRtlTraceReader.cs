@@ -20,22 +20,32 @@ public static class CpuWindowRtlTraceReader
 
     public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         ExternalSimulationRequest request, ExternalSimulationObservation observation, CancellationToken token = default) =>
-        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false, boundaryHolds: false, token);
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false,
+            boundaryHolds: false, missingHighResponse: false, token);
 
     public static ImmutableArray<CpuWindowFrame> Read(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         ExternalSimulationRequest request, ExternalSimulationObservation observation, bool holdPendingWrite,
         CancellationToken token = default) =>
-        ReadCore(plan, initialImage, request, observation, holdPendingWrite, boundaryHolds: false, token);
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite,
+            boundaryHolds: false, missingHighResponse: false, token);
 
     /// <summary>Read a trace whose pending bus effects and retirement edges each include disabled boundary holds.</summary>
     public static ImmutableArray<CpuWindowFrame> ReadWithBoundaryHolds(CpuWindowPlan plan,
         ReadOnlyMemory<byte> initialImage, ExternalSimulationRequest request,
         ExternalSimulationObservation observation, CancellationToken token = default) =>
-        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false, boundaryHolds: true, token);
+        ReadCore(plan, initialImage, request, observation, holdPendingWrite: false,
+            boundaryHolds: true, missingHighResponse: false, token);
+
+    /// <summary>Validate the missing-high-response fault and retry diagnostic trace.</summary>
+    public static void ReadMissingHighResponse(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
+        ExternalSimulationRequest request, ExternalSimulationObservation observation,
+        CancellationToken token = default) =>
+        _ = ReadCore(plan, initialImage, request, observation, holdPendingWrite: false,
+            boundaryHolds: false, missingHighResponse: true, token);
 
     private static ImmutableArray<CpuWindowFrame> ReadCore(CpuWindowPlan plan, ReadOnlyMemory<byte> initialImage,
         ExternalSimulationRequest request, ExternalSimulationObservation observation, bool holdPendingWrite,
-        bool boundaryHolds, CancellationToken token)
+        bool boundaryHolds, bool missingHighResponse, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
@@ -44,7 +54,9 @@ public static class CpuWindowRtlTraceReader
             string expectation = CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames);
             var scenario = boundaryHolds
                 ? CpuWindowRtlScenario.BuildWithBoundaryHolds(plan, initialImage, expectation, token)
-                : CpuWindowRtlScenario.Build(plan, initialImage, expectation, holdPendingWrite, token);
+                : missingHighResponse
+                    ? CpuWindowRtlScenario.BuildWithMissingHighResponse(plan, initialImage, expectation, token)
+                    : CpuWindowRtlScenario.Build(plan, initialImage, expectation, holdPendingWrite, token);
             string planHash = ExternalSimulationDigests.PlanSha256(scenario);
             string clockHash = ExternalSimulationDigests.ClockSha256(scenario);
             Require(request.Scenario is { } supplied && supplied.Clocked &&
@@ -147,6 +159,11 @@ public static class CpuWindowRtlTraceReader
                 }
                 states[i] = values;
             }
+            if (missingHighResponse)
+            {
+                ValidateMissingHighResponse(plan, initialImage, scenario, states, token);
+                return ImmutableArray<CpuWindowFrame>.Empty;
+            }
             return Reconstruct(plan, initialImage, scenario, states, holdPendingWrite, boundaryHolds, token);
         }
         catch (OperationCanceledException) { throw; }
@@ -165,6 +182,8 @@ public static class CpuWindowRtlTraceReader
         var memory = plan.Schedules[0]!.Problem.MemoryPorts.Single();
         int pcLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "step.next-pc").ResultLatencyCycles
             ?? throw new VerificationRefusal("HWV1043", "Missing PC result latency.");
+        int addressLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "sta.form-address").ResultLatencyCycles
+            ?? throw new VerificationRefusal("HWV1043", "Missing address result latency.");
         var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
         int row = 4; // The disabled hold follows the enabled start edge.
         Require(scenario.Vectors[0].Inputs["reset"] == "1" && scenario.Vectors[2].Inputs["start"] == "1" &&
@@ -181,6 +200,15 @@ public static class CpuWindowRtlTraceReader
                 "sta.read-low" or "sta.read-high" or "sta.write-accumulator").ToDictionary(a => a.StartCycle, a => a.OperationId);
             int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
+            int addressIssue = sta
+                ? schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.form-address").StartCycle : -1;
+            int? addressCapture = sta ? checked(addressIssue + addressLatency - 1) : null;
+            int? operandLowCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
+                ? checked(schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.read-low").StartCycle - 1)
+                : null;
+            int? operandHighCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
+                ? checked(schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.read-high").StartCycle - 1)
+                : null;
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>();
             StaOracleWrite? write = null;
             var responses = new Dictionary<int, byte>();
@@ -194,6 +222,12 @@ public static class CpuWindowRtlTraceReader
                 Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
                     prior["ordinal"] == (ulong)i && prior["fault"] == 0 &&
                     prior["request"] == (request ? 1UL : 0UL) && prior["write"] == (store ? 1UL : 0UL), "Bus control differs.");
+                if (sta && c >= addressIssue)
+                {
+                    ulong expectedAddress = c <= addressCapture!.Value
+                        ? unchecked((ushort)(frame.ProgramCounter + 2)) : frame.Write!.Address;
+                    Require(prior["address"] == expectedAddress, "STA address changed outside its capture cycle.");
+                }
                 if (request)
                 {
                     ushort address = checked((ushort)prior["address"]);
@@ -213,7 +247,9 @@ public static class CpuWindowRtlTraceReader
                 }
                 bool valid = responses.Remove(c, out byte response);
                 if ((store && i == 0 && holdPendingWrite) ||
-                    (boundaryHolds && (store || valid || c == retire || pcLatency == 2 && c == pcCapture)))
+                    (boundaryHolds && (store || valid || c == retire ||
+                        pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
+                        c == operandLowCapture || c == operandHighCapture)))
                 {
                     int holdLow = row + 1;
                     int holdHigh = row + 2;
@@ -267,6 +303,77 @@ public static class CpuWindowRtlTraceReader
         Require(CpuWindowPlan.ExpectationDigest(plan.AttemptId, frames.ToImmutable()) ==
             CpuWindowPlan.ExpectationDigest(plan.AttemptId, plan.Frames), "Retirement digest differs.");
         return frames.ToImmutable();
+    }
+
+    private static void ValidateMissingHighResponse(CpuWindowPlan plan, ReadOnlyMemory<byte> initial,
+        ExternalSimulationScenario scenario, Dictionary<string, ulong>[] states, CancellationToken token)
+    {
+        Require(plan.Frames.Length >= 2 && plan.Frames[0].Write is not null &&
+            !plan.Frames[0].Reads.IsDefault && plan.Frames[0].Reads.Length == 3 &&
+            initial.Length == 65_536 && scenario.Vectors.Count >= 10,
+            "Missing-high-response diagnostic requires a bounded STA window and retry suffix.");
+        CpuWindowFrame frame = plan.Frames[0];
+        var schedule = plan.Schedules[0] ?? throw new VerificationRefusal("HWV1044", "Missing STA calendar.");
+        int highIssue = schedule.Certificate.Assignments.Single(a => a.OperationId == "sta.read-high").StartCycle;
+        int latency = schedule.Problem.MemoryPorts.Single().ReadLatencyCycles;
+        int responseCycle = checked(highIssue + latency);
+        int suffix = states.Length - 6;
+        Require(suffix == checked(5 + 2 * responseCycle) && scenario.Vectors.Count == states.Length,
+            "Missing-high-response trace has an invalid suffix length.");
+
+        bool Input(int row, string name, string expected) => scenario.Vectors[row].Inputs.TryGetValue(name, out string? value) && value == expected;
+        bool Stable(Dictionary<string, ulong> expected, Dictionary<string, ulong> actual) =>
+            expected.Count == actual.Count && expected.All(pair => actual.TryGetValue(pair.Key, out ulong value) && value == pair.Value);
+        byte highByte = frame.Reads[2].Value;
+        bool pendingHighRead = false;
+        for (int row = 4; row < suffix; row++)
+        {
+            token.ThrowIfCancellationRequested();
+            var state = states[row];
+            Require(state["write"] == 0 && state["retired"] == 0,
+                "Diagnostic prefix accepted a write or retirement before the missing response.");
+            if (state["phase"] == (ulong)highIssue + 1 && state["request"] == 1 && state["write"] == 0 &&
+                state["address"] == frame.Reads[2].Address && state["pc"] == frame.ProgramCounter &&
+                state["ordinal"] == 0 && state["fault"] == 0)
+                pendingHighRead = true;
+        }
+        var before = states[suffix];
+        Require(pendingHighRead && before["phase"] == (ulong)(highIssue + latency + 1) &&
+            before["pc"] == frame.ProgramCounter && before["ordinal"] == 0 && before["fault"] == 0 &&
+            before["request"] == (latency == 0 ? 1UL : 0UL) && before["write"] == 0 && before["retired"] == 0 &&
+            (latency != 0 || before["address"] == frame.Reads[2].Address),
+            "The trace did not reach the pending high-byte response boundary.");
+
+        for (int row = suffix; row < suffix + 2; row++)
+        {
+            Require(Input(row, "reset", "0") && Input(row, "enable", "0") && Input(row, "start", "0") &&
+                Input(row, "response_valid", "0") && Input(row, "read_data", highByte.ToString("x2")) &&
+                Stable(before, states[row]), "Disabled missing-response hold changed state or bus inputs.");
+        }
+        Require(Input(suffix, "clk", "0") && Input(suffix + 1, "clk", "1") &&
+            Input(suffix + 2, "clk", "0") && Input(suffix + 3, "clk", "1") &&
+            Input(suffix + 2, "reset", "0") && Input(suffix + 3, "reset", "0") &&
+            Input(suffix + 2, "enable", "1") && Input(suffix + 3, "enable", "1") &&
+            Input(suffix + 2, "start", "0") && Input(suffix + 3, "start", "0") &&
+            Input(suffix + 2, "response_valid", "0") && Input(suffix + 3, "response_valid", "0") &&
+            Input(suffix + 2, "read_data", highByte.ToString("x2")) &&
+            Input(suffix + 3, "read_data", highByte.ToString("x2")),
+            "Missing-response fault edge has the wrong enabled retry inputs.");
+        var fault = states[suffix + 3];
+        var expectedFault = new Dictionary<string, ulong>(before, StringComparer.Ordinal)
+        {
+            ["phase"] = 0, ["request"] = 0, ["write"] = 0, ["retired"] = 0, ["fault"] = 1
+        };
+        Require(Stable(expectedFault, fault), "Missing high response did not fault without accepting a write or retirement.");
+        Require(Input(suffix + 4, "clk", "0") && Input(suffix + 5, "clk", "1") &&
+            Input(suffix + 4, "reset", "0") && Input(suffix + 5, "reset", "0") &&
+            Input(suffix + 4, "enable", "1") && Input(suffix + 5, "enable", "1") &&
+            Input(suffix + 4, "start", "1") && Input(suffix + 5, "start", "1") &&
+            Input(suffix + 4, "response_valid", "1") && Input(suffix + 5, "response_valid", "1") &&
+            Input(suffix + 4, "read_data", highByte.ToString("x2")) &&
+            Input(suffix + 5, "read_data", highByte.ToString("x2")) &&
+            Stable(fault, states[suffix + 4]) && Stable(fault, states[suffix + 5]),
+            "Fault was not sticky across the enabled retry.");
     }
 
     private static bool IsCanonicalLinuxPath(string? path)
