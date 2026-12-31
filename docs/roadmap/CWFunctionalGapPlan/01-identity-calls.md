@@ -2,34 +2,14 @@
 
 ## FG-01 · GAP-01 — object identity, instances и aliasing
 
-| Поле | План |
-|---|---|
-| Владелец, приоритет | Core Semantic Core / Roslyn frontend; P0. Studio владеет только будущей визуализацией диагностики. |
-| Текущая → целевая поддержка | Ограниченные receivers, same-receiver/disjoint-bank профили и отказ при неизвестном alias. Этот срез расширяет packed-state путь только для точного вызова instance-помощника на выбранном receiver и передачи scalar result в local assignment вызывающего метода, представленное как simple assignment в Roslyn CFG. До конечной compile-time heap и общей identity-модели для Cpu.Step путь не доведён. |
-| Зависимости и точные входы | Roslyn typed symbols/CFG, constructor initialization, все достижимые методы, конечные allocation sites/counts, field paths, memory regions/views/accesses, entry point/target/semantic profile. FG-02 читает identities и alias proofs. |
-| Ожидаемые результаты | Версионируемая Core-модель logical object identity и экземпляра; карта heap/storage, provenance allocation site, границы регионов; межпроцедурные `MustAlias`, `MayAlias`, `ProvenDisjoint`, Unknown summaries; source spans и диагностические reason codes. Schema/DTO меняется только владельцем контракта после согласования. |
-| Инварианты и ограничения | Разные bounded instances не сливаются; identity транзитивна; отсутствие disjoint proof не трактуется как disjoint. Поля сохраняют layout, type и width. Разрешены только finite statically bounded objects. Reflection, GC, finalizers, неограниченный `new` и произвольная CLR heap semantics вне subset. Bounds/Unknown alias дают отказ до BIR/HWIR с точным местом причины. |
-| Приёмка | Различить alias и независимые экземпляры, сохранить копирование struct и упорядоченные эффекты через вызов. При неизвестном receiver или escape проверить типизированный отказ. |
+Core Roslyn связывает точные символы в одной Compilation. Идентичности receiver, storage и backing region сохраняются через вызовы и обращения к памяти. Поддержанные копии значений получают самостоятельное SSA-состояние. При неизвестном alias, неподтверждённом receiver или escape требуется типизированный отказ. Для Whole CPU Step, ProcessOp и STA используют одну цепочку идентичностей CPU, Registers и Memory. [Фаза 03](03-cpu-schedule.md)
 
 ## FG-02 · GAP-02 — instance calls, межпроцедурный BIR и порядок эффектов
 
-| Поле | План |
-|---|---|
-| Владелец, приоритет | Core Semantic Core, BIR и semantic verification; P0. Studio — consumer BIR и diagnostics. |
-| Текущая → целевая поддержка | Bounded helper calls и ограниченный BIR. Точный packed-state helper может передать скалярный результат в локальную переменную вызывающего метода, сохраняя порядок записей состояния. Для составных сравнений в логических условиях действует [профиль Ф02](02-control-memory.md). |
-| Зависимости и точные входы | FG-01 object/storage identities и alias proofs; Roslyn CFG/symbol binding; constructor semantics; ref/out mode; call graph; memory state; diagnostics/source provenance для неподдерживаемых узлов. |
-| Ожидаемые результаты | Typed BIR с межпроцедурным call/lowering, receiver identity, параметрами/результатами, control edges, effect tokens и source provenance; summaries чтений/записей storage, fault и termination boundary. Inlining допустим только при сохранении наблюдаемой семантики. |
-| Семантические инварианты, границы | Допуск требует pinned exact non-virtual target, точного receiver binding и конечного helper expansion. Ссылочный receiver должен удовлетворять выбранному non-null profile; mutable struct helper на readonly struct root отвергается. Результат допустим только при присваивании local точного возвращаемого типа, которое Roslyn CFG представляет как simple assignment. Helper SSA клонируется с remap входного state и value arguments; выходные state writes коммитятся в порядке вызова. Перед созданием `Select` проверяются обе стороны условия. Доказательства диапазонов собраны в [Ф06](06-numerics.md). Общие ref/out, call graph summaries, fault/termination boundary и доказательства alias между произвольными receiver не реализованы. Неизвестный target/effect получает отказ. Делегаты, Func/Action/closures и interface calls ограниченного конечного набора остаются GAP-15. |
-| Приёмка и evidence | Production diff: `PackedInstanceHelperBinder.cs` разрешает scalar-return helper; `RoslynPackedStateProjection.cs` связывает exact helper и требует точный scalar local destination; `PackedStateExecutableGraph.cs` сопоставляет результат SSA и записи состояния в одном месте вызова. |
+Точные локальные вызовы раскрываются в отдельном кадре с сохранением вычисления аргументов, копий значений, порядка эффектов и версий памяти. В числовых helpers checked-операции требуют доказанного диапазона каждого промежуточного значения. Динамические цели и рекурсивный вызов требуют отдельного допуска. [Фазы 06](06-numerics.md) · [09](09-bounded-runtime.md)
+
+Следующая проверка Core — закреплённые тела C# и BIR с общим receiver и раздельными копиями значений, отказ при подмене символа, alias или backing region. Общая композиция нескольких корней остаётся задачей [FG-08](05-hierarchy-channels.md).
+
+[Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
 
 <a id="c23"></a><a id="c24"></a><a id="c25"></a><a id="c27"></a><a id="c28"></a><a id="c29"></a><a id="c30"></a><a id="c31"></a><a id="c37"></a><a id="c38"></a>
-## Граница реализации
-
-- Receiver-bound helper и packed-state SSA поддерживают конкретные невиртуальные вызовы по точному символу в одной Compilation. При встраивании сохраняются аргументы и их порядок, версии локальных значений, state writes, принадлежность `break` к switch и области выхода.
-- Ограниченные локальные варианты с чистыми ветвями требуют определённого SSA-значения на каждом достижимом пути. Для скалярных операций и checked/unchecked действует [числовой профиль](06-numerics.md).
-- В [адресных методах RAM](02-control-memory.md) каждый вызов получает собственные копии аргументов Int32. Roslyn связывает их с точными параметрами одной Compilation в порядке вычисления C#. Локальная запись меняет только копию текущего вызова. Передача массива через такой метод исключена.
-- Захват receiver до вычисления индекса или аргументов обязателен для ограниченных array access и `Array.Copy`. Общая модель alias summaries, ref/out и escaping targets остаётся задачей FG-01/02.
-
-**Следующий результат.** Один typed body в общей Compilation с привязкой receiver/storage, summary чтений и записей, source spans и отказом при неизвестном target. Передать его в [управление и память](02-control-memory.md).
-
-[Identity](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/CoreObjectIdentity.cs) · [Проекция эффектов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateTransitionEventProjector.cs) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)

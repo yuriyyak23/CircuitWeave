@@ -13,6 +13,7 @@
 
 | Пул | Владелец | Ближайший результат |
 |---|---|---|
+| G0 · Проверки чистого checkout | Core CI + владельцы входных артефактов | По внешнему аудиту на Core `4f98fb665e23a83643de14e77a405119edae4321` P06 и architecture job net11-scaffold отказали из-за отсутствующего `samples/HybridCPU/bindings.v0.2.json`. P15 отказал по старому пути `07_EXECUTION_PACKAGES.md`, документ теперь в архиве. Согласовать источники входов и проверить чистый checkout. Локальный повтор NotRun. [P06](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931636) · [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931634) · [P15](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931653) |
 | F00/FW · Host custody | HB/Host + Deployment | same-AttemptId bundle с OwnerId, CustodyId, LeaseId, DeadlineUtc, source/canonical artifacts и pins; до этого `Blocked` |
 | P2 · Studio admission | Studio + Core/HB | live ExpectedContext, approved bridge DLL/SHA и durable ACK; reader остаётся CandidateOnly |
 | R1/R2/U3 · retention/recovery | HB/Core/Studio | fresh/resumed comparison и CAS/ACK evidence одной попытки |
