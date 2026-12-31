@@ -3914,3 +3914,10 @@ src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BF0CF34DDA7BE0
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E6B129C10B73F1A7AB15F84BF8BBDB2E63BC04A55042A7301E7C6B18B3CC0229
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BCA899BC7058AA4927F20B7BF863A5359E4D1FF1F2059C5A2B275D1E1A10B777
 ```
+
+## C523 · FG-02/10 · T01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `af69a84c8af542d003c7b51a0813c03bef988246` с локальными C521–C523. Входы — RoslynScalarOperationFacts, BehavioralScalarOperationRules и RoslynScalarEffectPreflight. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для int x сверить `checked((byte)((x & 31) + 1))` при x = 0, 31, −1 и Int32.MinValue. Ожидать 1, 32, 32 и 1. Повторить с константой слева от AND, с long и с изменением знаковости при той же ширине. Сверить точные Roslyn-типы, один вычисленный операнд, битовое преобразование BIR/HWIR. Для индекса RAM отдельно проверить размер банка и порядок доступа.
+- [ ] Ожидать HWR0404 для `checked((byte)((x & 255) + 1))` и отрицательного возможного результата. Проверить отказ для перегрузки, lifted, неизвестного диапазона, переполнения до приведения и цепочки вложенных проверяемых приведений без доказательства. Сверить сохранение полного диапазона при старом безопасном расширении и прежнее сужение unchecked.
