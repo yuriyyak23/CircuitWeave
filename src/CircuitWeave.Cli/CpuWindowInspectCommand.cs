@@ -334,7 +334,7 @@ internal static partial class CpuWindowInspectCommand
         }
     }
 
-    private static byte[] ReadPinnedJson(string path, string expectedSha, int maximumBytes, CancellationToken token)
+    internal static byte[] ReadPinnedJson(string path, string expectedSha, int maximumBytes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!ExternalSimulationDigests.IsSha256(expectedSha) || !Path.IsPathFullyQualified(path) ||

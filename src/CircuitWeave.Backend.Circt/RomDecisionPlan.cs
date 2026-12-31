@@ -16,6 +16,7 @@ internal sealed class RomDecisionPlan
     internal int Root { get; private set; }
     internal string? AddressOpcode { get; private set; }
     internal int AddressCost { get; private set; }
+    internal ulong? AddressMultiplier { get; private set; }
     internal int NodeCount => steps.Count + tests.Sum(test => test > 0 ? 2 : 3)
         + (tests.Any(test => test < 0) ? 1 : 0);
 
@@ -105,6 +106,32 @@ internal sealed class RomDecisionPlan
             {
                 best.AddressOpcode = add ? "add" : subtract ? "sub" : "xor";
                 best.AddressCost = cost;
+            }
+        }
+
+        // A non-unit power-of-two stride is equivalent to a shift. Count
+        // both its literal and the scaled-index operation before proving it.
+        int scaledCost = cost + 2;
+        int selectedCost = best.AddressOpcode is null ? best.NodeCount : best.AddressCost;
+        if (words.Length > 1 && scaledCost < selectedCost)
+        {
+            ulong mask = ulong.MaxValue >> (64 - resultWidth);
+            ulong basis = Convert.ToUInt64(words[0], 2);
+            ulong stride = unchecked(Convert.ToUInt64(words[1], 2) - basis) & mask;
+            if (stride > 1 && BitOperations.IsPow2(stride))
+            {
+                bool matches = true;
+                for (int i = 1; i < words.Length && matches; i++)
+                {
+                    ulong expected = Convert.ToUInt64(words[i], 2);
+                    matches = (unchecked(basis + stride * (ulong)i) & mask) == expected;
+                }
+                if (matches)
+                {
+                    best.AddressOpcode = "add";
+                    best.AddressMultiplier = stride;
+                    best.AddressCost = scaledCost;
+                }
             }
         }
         return best;

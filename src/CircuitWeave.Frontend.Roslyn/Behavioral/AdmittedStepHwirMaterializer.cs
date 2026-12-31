@@ -120,10 +120,11 @@ internal static class AdmittedStepHwirMaterializer
         {
             // Software may start again after every physical resource has drained.
             cooldown = Math.Max(plan.Problem.Resources.Max(r => r.IssueIntervalCycles),
-                plan.Problem.Operations.Max(op => op.ResourceOccupancyCycles));
-            if (window is null || hasCma || overlappedPc || window.OperandAddress is not null ||
+                Math.Max(plan.Problem.Operations.Max(op => op.ResourceOccupancyCycles),
+                    window?.OperandAddress?.ResourceOccupancyCycles ?? 0));
+            if (window is null || hasCma || overlappedPc || window.UsesEarlyOperandAddress() ||
                 cooldown is < 1 or > 255)
-                throw new InvalidDataException("Unsupported live Step reservation.");
+                throw new InvalidDataException("Live Step requires a serial, non-speculative reservation.");
             string empty = Op("eq", bit, "cw_q_gap", zeroByte);
             launch = And(And(And(At(0), empty), "start"), Not("cw_q_fault"));
         }

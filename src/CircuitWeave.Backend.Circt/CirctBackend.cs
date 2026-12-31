@@ -10,8 +10,15 @@ namespace CircuitWeave.Backend.Circt;
 public sealed class CirctMlirLowerer : IHardwareMlirLowerer
 {
     public HardwareMlirModule LowerToMlir(HwValidatedDesign design,
-        HardwareBackendOptions options, CancellationToken cancellationToken = default) =>
-        new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
+        HardwareBackendOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(design);
+        ArgumentNullException.ThrowIfNull(options);
+        if (design.Design?.Toolchain.HardwareLanguageProfile is
+            "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset)
+            return new ClockedSeqCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
+        return new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
+    }
 }
 
 public sealed class CirctCliBackend : IHardwareBackend

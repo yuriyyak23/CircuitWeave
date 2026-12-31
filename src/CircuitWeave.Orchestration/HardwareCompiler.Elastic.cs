@@ -8,7 +8,36 @@ namespace CircuitWeave.Orchestration;
 
 /// <summary>Unpublished elastic stage and its content-addressed checkpoint.</summary>
 public sealed record ElasticStageResult(ElasticPipelineCandidate Candidate, CompilerStageGraph Stages,
-    string CheckpointSha256);
+    string CheckpointSha256)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal ElasticTransferAuthorization? TransferAuthorization { get; init; }
+
+    /// <summary>Replay an independently captured transfer trace against this exact retained wrapper.</summary>
+    public ElasticTransferReplayResult ReplayRetainedTransfers(ElasticTransferInputs input,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ElasticTransferAuthorization authorization = TransferAuthorization ??
+            throw new InvalidDataException("Elastic result was not issued from a retained checkpoint.");
+        if (!ReferenceEquals(Candidate, authorization.Candidate) ||
+            !ReferenceEquals(Stages, authorization.Stages) ||
+            !StringComparer.Ordinal.Equals(CheckpointSha256, authorization.CheckpointSha256) ||
+            !ReferenceEquals(Candidate.HandshakePlan, authorization.Plan))
+            throw new InvalidDataException("Elastic result no longer matches its retained checkpoint authorization.");
+        return ElasticTransferReplay.Replay(authorization.Plan, input, authorization.OriginalInvocation, token);
+    }
+}
+
+internal sealed class ElasticTransferAuthorization(ElasticPipelineCandidate candidate, CompilerStageGraph stages,
+    string checkpointSha256, ElasticHandshakePlan plan, Guid originalInvocation)
+{
+    internal ElasticPipelineCandidate Candidate { get; } = candidate;
+    internal CompilerStageGraph Stages { get; } = stages;
+    internal string CheckpointSha256 { get; } = checkpointSha256;
+    internal ElasticHandshakePlan Plan { get; } = plan;
+    internal Guid OriginalInvocation { get; } = originalInvocation;
+}
 
 public sealed partial class HardwareCompiler
 {
@@ -33,7 +62,7 @@ public sealed partial class HardwareCompiler
             "circuitweave.elastic-checkpoint/v1", wrapperModule, outputStages, plan.ArchitectureSha256,
             compilation.Profile.CheckpointSha256!, sidecar, wrapper));
         string address = store.Retain(next, payload, token);
-        return new(candidate, next, address);
+        return Authorize(candidate, next, address, compilation.Invocation);
     }
 
     private sealed record ElasticCheckpoint(string Schema, string WrapperModule, int OutputStages,
@@ -145,7 +174,20 @@ public sealed partial class HardwareCompiler
         if (!canonical.AsSpan().SequenceEqual(saved.Sidecar))
             throw new InvalidDataException("Noncanonical elastic sidecar.");
         token.ThrowIfCancellationRequested();
-        return new(candidate, graph, checkpointSha256);
+        return Authorize(candidate, graph, checkpointSha256, original);
+    }
+
+    private static ElasticStageResult Authorize(ElasticPipelineCandidate candidate, CompilerStageGraph graph,
+        string checkpointSha256, Guid originalInvocation)
+    {
+        ElasticHandshakePlan plan = candidate.HandshakePlan ??
+            throw new InvalidDataException("Missing elastic plan.");
+        if (originalInvocation == Guid.Empty)
+            throw new InvalidDataException("Elastic checkpoint has no valid original invocation.");
+        return new ElasticStageResult(candidate, graph, checkpointSha256)
+        {
+            TransferAuthorization = new(candidate, graph, checkpointSha256, plan, originalInvocation)
+        };
     }
 
     private Guid ValidateElasticSidecar(CompilerStageGraph graph, ElasticCheckpoint saved, string hwir, string rtl)

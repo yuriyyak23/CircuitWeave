@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Verification.IndependentLadder;
 
@@ -21,7 +22,8 @@ public static class LiveCpuStepReplay
         Require(initialImage.Length == 65_536 && witness.AttemptId != Guid.Empty &&
             !witness.Frames.IsDefault && witness.Frames.Length is >= 2 and <= 64 &&
             !witness.Schedules.IsDefault && witness.Schedules.Length == witness.Frames.Length &&
-            witness.CmaComplement is null, "Invalid live STA/NOP profile.");
+            witness.CmaComplement is null && !witness.UsesEarlyOperandAddress(),
+            "Invalid live STA/NOP profile.");
         Require(graph.SemanticId == witness.SemanticId + "_live_sta_nop_v1",
             "The live Step graph identity differs.");
 
@@ -60,11 +62,55 @@ public static class LiveCpuStepReplay
             Require(state.All(pair => held[pair.Key] == pair.Value), "Live Step changed state on a disabled edge.");
         }
 
+        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle)
+        {
+            var probe = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                ["start"] = 0, ["response_valid"] = valid, ["read_data"] = data
+            };
+            var held = graph.Evaluate(state, probe, enabled: false, reset: false, token);
+            Require(state.All(pair => held[pair.Key] == pair.Value),
+                $"Invalid response changed disabled Step {frame} at edge {cycle}.");
+
+            void RequireFaulted(IReadOnlyDictionary<string, ulong> observed)
+            {
+                Require(observed["fault"] == 1 && observed["phase"] == 0 &&
+                    observed["request"] == 0 && observed["write"] == 0 && observed["retired"] == 0 &&
+                    observed["pc"] == state["pc"] && observed["accumulator"] == state["accumulator"] &&
+                    observed["ordinal"] == state["ordinal"] && observed["cycles"] == state["cycles"] &&
+                    observed["opcode"] == state["opcode"] && observed["low"] == state["low"] &&
+                    observed["high"] == state["high"],
+                    $"Invalid response did not stop Step {frame} at edge {cycle}.");
+            }
+
+            var faulted = graph.Evaluate(state, probe, enabled: true, reset: false, token);
+            RequireFaulted(faulted);
+            probe["start"] = 1;
+            probe["response_valid"] = 0;
+            probe["read_data"] = 0;
+            RequireFaulted(graph.Evaluate(faulted, probe, enabled: true, reset: false, token));
+        }
+
+        Require(witness.Schedules[0] is not null, "Missing initial STA calendar for live replay.");
         var entry = witness.Schedules[0]!;
-        int edgeLimit = Math.Max(entry.RetirementCycle, CpuWindowSchedule.NopRetirementCycle(entry)) + 1;
+        int Slot(StepStaScheduleV1? schedule, string operationId)
+        {
+            Require(schedule is not null && schedule.Certificate is not null &&
+                !schedule.Certificate.Assignments.IsDefault,
+                $"Missing certified schedule for {operationId}.");
+            var matches = schedule!.Certificate.Assignments
+                .Where(assignment => assignment.OperationId == operationId).ToArray();
+            Require(matches.Length == 1 && matches[0].StartCycle is >= 0 and <= 254,
+                $"Expected one bounded certified slot for {operationId}.");
+            return matches[0].StartCycle;
+        }
+        int staStoreSlot = Slot(entry, "sta.write-accumulator");
+        int edgeLimit = Math.Max(witness.Schedules.Where(schedule => schedule is not null)
+            .Max(schedule => schedule!.RetirementCycle), CpuWindowSchedule.NopRetirementCycle(entry)) + 1;
         Require(edgeLimit is >= 1 and <= 255, "Unsupported live Step edge budget.");
         int cooldown = Math.Max(entry.Problem.Resources.Max(r => r.IssueIntervalCycles),
-            entry.Problem.Operations.Max(op => op.ResourceOccupancyCycles));
+            Math.Max(entry.Problem.Operations.Max(op => op.ResourceOccupancyCycles),
+                witness.OperandAddress?.ResourceOccupancyCycles ?? 0));
 
         for (int i = 0; i < witness.Frames.Length; i++)
         {
@@ -95,11 +141,34 @@ public static class LiveCpuStepReplay
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>(3);
             StaOracleWrite? write = null;
             var responses = new Dictionary<int, byte>();
+            bool checkedUnsolicitedResponse = false;
+            byte dispatchedOpcode = image[pc];
+            Require(dispatchedOpcode is 0x00 or 0x32, "The live memory contains an unsupported dispatched opcode.");
+            bool staBranch = dispatchedOpcode == 0x32;
+            var frameSchedule = staBranch ? witness.Schedules[i] : entry;
+            int fetchSlot = Slot(frameSchedule, "step.fetch-opcode");
+            int lowSlot = staBranch ? Slot(frameSchedule, "sta.read-low") : int.MaxValue;
+            int highSlot = staBranch ? Slot(frameSchedule, "sta.read-high") : int.MaxValue;
+            int storeSlot = staBranch ? Slot(frameSchedule, "sta.write-accumulator") : staStoreSlot;
+            Require(fetchSlot == 0 && (!staBranch ||
+                lowSlot > fetchSlot && highSlot > lowSlot && storeSlot > highSlot &&
+                storeSlot < frameSchedule!.RetirementCycle),
+                $"The certified serial slots are not ordered from the explicit start edge at frame {i}.");
+            int retirementSlot = staBranch
+                ? frameSchedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(entry);
             for (int cycle = 0; cycle < edgeLimit; cycle++)
             {
                 token.ThrowIfCancellationRequested();
-                Require(state["phase"] != 0 && state["pc"] == pc && state["ordinal"] == (ulong)i &&
+                Require(state["phase"] == (ulong)cycle + 1 && state["pc"] == pc && state["ordinal"] == (ulong)i &&
                     state["accumulator"] == accumulator, $"Architectural state changed before retirement {i}.");
+                bool fetchIssue = cycle == fetchSlot;
+                bool lowIssue = staBranch && cycle == lowSlot;
+                bool highIssue = staBranch && cycle == highSlot;
+                bool storeIssue = staBranch && cycle == storeSlot;
+                bool scheduledIssue = fetchIssue || lowIssue || highIssue || storeIssue;
+                Require((state["request"] == 1) == scheduledIssue &&
+                    (state["write"] == 1) == storeIssue,
+                    $"Live Step bus issue differs from the certified calendar at Step {i}, edge {cycle}.");
                 StaOracleWrite? acceptedWrite = null;
                 if (state["request"] == 1)
                 {
@@ -116,7 +185,10 @@ public static class LiveCpuStepReplay
                     {
                         Require(write is null && reads.Count < 3 &&
                             (reads.Count == 0 || reads[0].Value == 0x32) &&
-                            address == unchecked((ushort)(pc + reads.Count)), $"Unexpected read at Step {i}.");
+                            address == unchecked((ushort)(pc + reads.Count)) &&
+                            (fetchIssue && reads.Count == 0 || lowIssue && reads.Count == 1 ||
+                                highIssue && reads.Count == 2),
+                            $"Unexpected or mistimed read at Step {i}.");
                         byte value = image[address];
                         reads.Add(new(address, value));
                         Require(responses.TryAdd(cycle + latency, value), "Multiple reads share a response edge.");
@@ -126,11 +198,26 @@ public static class LiveCpuStepReplay
                     Require(state["write"] == 0, "Write asserted without a request.");
 
                 bool valid = responses.Remove(cycle, out byte data);
+                // Probe from the same pre-edge state. Only the normal edge below
+                // advances the trace or commits a store to the image.
+                if (valid)
+                {
+                    RequireResponseFault(0, data, i, cycle);
+                    if (cycle == latency)
+                        RequireResponseFault(1, 0xFF, i, cycle);
+                }
+                else if (cycle < staStoreSlot && !checkedUnsolicitedResponse)
+                {
+                    RequireResponseFault(1, 0, i, cycle);
+                    checkedUnsolicitedResponse = true;
+                }
                 inputs["response_valid"] = valid ? 1UL : 0UL;
                 inputs["read_data"] = data;
                 Hold();
                 state = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
                 Require(state["fault"] == 0, $"The live controller refused the response at Step {i}, edge {cycle}.");
+                Require((state["retired"] == 1) == (cycle == retirementSlot),
+                    $"Live Step retirement differs from the certified calendar at Step {i}, edge {cycle}.");
                 if (acceptedWrite is { } store)
                 {
                     write = store;

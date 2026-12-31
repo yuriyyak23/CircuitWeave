@@ -21,6 +21,8 @@
 
 C622/C623 добавляют код mixed semantic preview и пары HWIR с общими BIR pins, отдельным FU CMA и переносом A. Реальное mixed исполнение этими статусами не подтверждено: текущий SEM1 guard закрепляет только STA/NOP vectors. C624 добавляет codec v2 для CMA, холодный reader и writer, а также общий профиль EXT03 для mixed RTL. Исходники `SourceReviewed`, финальная Release CLI сборка `BuildConfirmed`; локальный C624 WriterReady относится к коду. Mixed preview, retain/cold-open, RTL исполнение и импорт трассы остаются `NotRun` до независимых смешанных SEM1/SEM2 vectors и Core admission. Полная модель CPU, runtime и квалификация открыты. [Фаза 03](03-cpu-schedule.md) · [SEM1/SEM2](SEM1-SEM2-independent-vectors.md)
 
+Architecture 4.0 расширена планом углублённого применения CIRCT по FG-05…14. Первая проверка — один синхронный регистр с active-high reset приоритетнее enable, таблицей фронтов и независимыми traces через native и CIRCT SV. Clocked CIRCT lowering и parity имеют статус `NotRun`. [Решение и область](architecture-4-circt.md) · [Фаза 08](08-ppa-backends.md#fg-14--расширяемые-output-backends) · [Очередь parity](../../TEST_TODO.md#fg-14--clocked-nativecirct-sv-parity)
+
 RW-47 / T28 прошёл SourceReviewed и Release BuildConfirmed. В checkpoint graph v2 ключи Compilation/BIR отделены от календарей и физических артефактов; `compare-cpu-window` проверяет закреплённые пары, но не выполняет повторную компиляцию или retain. Повторный retain, cold-open с новыми pins, инвариант A/B и обмен остаются `NotRun`; граф v1 требует повторного retain. Сквозной прогон зависит от capture и независимых ожиданий владельца CPU, профилей и HWIR pins владельца цели, а также custody и утверждённого инструмента Host/Linux. [Текущая очередь RepairPlan](../RepairPlan/CURRENT.md)
 
 ## Ближайшие открытые пакеты
@@ -34,6 +36,6 @@ RW-47 / T28 прошёл SourceReviewed и Release BuildConfirmed. В checkpoint
 | Сквозной прогон · FG-00/13/14/S01…08 | Владелец CPU передаёт независимые ожидания, владелец цели закрепляет параметры и pins, Host/Linux предоставляет custody и утверждённые инструменты. Core проверяет пару RTL и сопоставимость PPA. Studio Integration/UIv2 читает результат по согласованному handoff. [Фаза 00](00-capture-studio.md) · [Фаза 08](08-ppa-backends.md) |
 | Независимые FG-07…12/15/16 | Брать строки матрицы с доступными входами, пока сквозной прогон ждёт владельцев. Для каждой строки определить штатного потребителя, наблюдаемый эффект и диагностический отказ. [Матрица](matrix.md) |
 
-[Матрица](matrix.md) · [Команды и результаты проверок](../../TEST_TODO.md#cw-functional-gap-acceptance) · [Core/HB](../RepairPlan/handoff-core-hb.md) · [Studio](../RepairPlan/handoff-studio.md) · [ADR-0031](../../adr/ADR-0031-optional-qualification.md)
+[Матрица](matrix.md) · [Architecture 4.0 + CIRCT](architecture-4-circt.md) · [Команды и результаты проверок](../../TEST_TODO.md#cw-functional-gap-acceptance) · [Core/HB](../RepairPlan/handoff-core-hb.md) · [Studio](../RepairPlan/handoff-studio.md) · [ADR-0031](../../adr/ADR-0031-optional-qualification.md)
 
 Сопоставление T/RW из внешнего аудита от 01.01.2027 используется как навигация. Статусы плана основаны на текущих штатных вызовах и записанных проверках. Метод сверки и адресные сценарии приведены в [инженерном промпте](../Prompts/CWFunctionalGapPlan-iterative-engineering.md#как-применять-внешний-аудит).

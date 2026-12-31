@@ -76,7 +76,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         try
         {
             bool hasCma = expectations.Any(frame => frame?.IsCma() == true);
-            if (liveStep && (hasCma || target.OperandAddress is not null || target.OverlapNextPc ||
+            if (liveStep && (hasCma || target.OverlapNextPc ||
                 !expectations.Any(frame => frame is { Write: null })))
                 return Refuse("FG03-LIVE-STEP: expected an admitted STA/NOP pair of branches and a serial, non-speculative target.");
             if (hasCma != (target.CmaComplement is not null))

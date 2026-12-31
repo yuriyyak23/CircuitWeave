@@ -54,8 +54,13 @@ public sealed partial class CSharpHlsCompileService
     private static async Task<CSharpHlsCompileResponse> ElasticResultAsync(HardwareCompiler domain,
         CompilationResult<HardwareVariantResult> core, string module, int stages,
         string semanticId, string birId, string scheduleInputSha256, string producerImageSha256,
-        string producerSourceSnapshotSha256, CompilerStageStore? store, string? replay, CancellationToken token)
+        string producerSourceSnapshotSha256, CompilerStageStore? store, string? replay, CancellationToken token,
+        string? transferTracePath = null, string? transferTraceSha256 = null)
     {
+        bool inspectTransfers = transferTracePath is not null || transferTraceSha256 is not null;
+        if (inspectTransfers && (transferTracePath is null || transferTraceSha256 is null ||
+            store is null || replay is null))
+            throw new InvalidDataException("Pinned elastic transfer inspection requires a retained replay and both trace pins.");
         ElasticStageResult? retained = null;
         if (store is not null)
         {
@@ -71,6 +76,28 @@ public sealed partial class CSharpHlsCompileService
             : domain.LowerBufferedElasticAsync(core, module, stages, token)).ConfigureAwait(false);
         ElasticHandshakePlan plan = wrapper.HandshakePlan ?? throw new InvalidDataException("Missing elastic architecture.");
         byte[] checkpoint = plan.EncodeCheckpoint();
+        if (inspectTransfers)
+        {
+            byte[] traceBytes = CpuWindowInspectCommand.ReadPinnedJson(transferTracePath!, transferTraceSha256!,
+                16 * 1024 * 1024, token);
+            ElasticTransferInputs inputs = ReadElasticTransferInputs(traceBytes);
+            ElasticTransferReplayResult observed = retained!.ReplayRetainedTransfers(inputs, token);
+            byte[] inspection = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "cw.elastic-transfer-inspection/v1", status = "CandidateOnly", stage = "ElasticTransferInspection",
+                originalInvocation = inputs.Invocation, currentInvocation = core.Invocation,
+                requestSha256 = core.RequestSha256, snapshotSha256 = core.SnapshotSha256,
+                coreCheckpointSha256 = core.Profile.CheckpointSha256, coreHwirSha256 = core.HwirSha256,
+                coreRtlSha256 = plan.RtlSha256, wrapperSha256 = plan.WrapperSha256,
+                elasticCheckpointSha256 = retained.CheckpointSha256, plan.ArchitectureSha256,
+                traceSha256 = transferTraceSha256, observed.Accepted, observed.Retired, observed.Dropped, observed.Edges,
+                publication = "NotRun", verification = "NotRun", independentlyVerified = false
+            }, JsonSerializerOptions.Web);
+            if (inspection.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - 2)
+                throw new InvalidDataException("Elastic transfer inspection report exceeds the response budget.");
+            token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(inspection));
+        }
         if (retained is not null)
         {
             // The retained address names the original envelope. The fresh invocation
@@ -117,5 +144,54 @@ public sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("Elastic stage report exceeds the response budget.");
         token.ThrowIfCancellationRequested();
         return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
+    }
+
+    private static ElasticTransferInputs ReadElasticTransferInputs(byte[] bytes)
+    {
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 32 });
+        RequireProperties(document.RootElement, "invocation", "wrapperSha256", "acceptedInputs", "expectedOutputs", "trace");
+        JsonElement root = document.RootElement;
+        RequireTupleArray(root.GetProperty("acceptedInputs"));
+        RequireTupleArray(root.GetProperty("expectedOutputs"));
+        JsonElement trace = root.GetProperty("trace");
+        if (trace.ValueKind != JsonValueKind.Array || trace.GetArrayLength() is < 1 or > 65_536)
+            throw new InvalidDataException("Elastic trace rows are outside the supported bound.");
+        foreach (JsonElement row in trace.EnumerateArray())
+        {
+            RequireProperties(row, "reset", "inValid", "inReady", "input", "outValid", "outReady", "output");
+            RequireNullableTuple(row.GetProperty("input"));
+            RequireNullableTuple(row.GetProperty("output"));
+        }
+        return JsonSerializer.Deserialize<ElasticTransferInputs>(bytes,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })
+            ?? throw new InvalidDataException("Expected pinned elastic transfer inputs.");
+    }
+
+    private static void RequireTupleArray(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() > 65_536)
+            throw new InvalidDataException("Elastic expectation tuples are outside the supported bound.");
+        foreach (JsonElement tuple in element.EnumerateArray()) RequireNullableTuple(tuple, allowNull: false);
+    }
+
+    private static void RequireNullableTuple(JsonElement element, bool allowNull = true)
+    {
+        if (allowNull && element.ValueKind == JsonValueKind.Null) return;
+        RequireProperties(element, "fields");
+        JsonElement fields = element.GetProperty("fields");
+        if (fields.ValueKind != JsonValueKind.Array || fields.GetArrayLength() > 1024 ||
+            fields.EnumerateArray().Any(field => field.ValueKind != JsonValueKind.String))
+            throw new InvalidDataException("Elastic trace tuple fields have an invalid shape.");
+    }
+
+    private static void RequireProperties(JsonElement element, params string[] expected)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Elastic trace object has an invalid shape.");
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonProperty property in element.EnumerateObject())
+            if (!names.Add(property.Name)) throw new InvalidDataException("Elastic trace contains a duplicate property.");
+        if (names.Count != expected.Length || expected.Any(name => !names.Contains(name)))
+            throw new InvalidDataException("Elastic trace object has unexpected or missing properties.");
     }
 }

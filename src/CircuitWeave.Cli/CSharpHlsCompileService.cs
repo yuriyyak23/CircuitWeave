@@ -192,7 +192,7 @@ public sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--bridge-ledger-sha256")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-trace" or "--elastic-trace-sha256" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -346,7 +346,8 @@ public sealed partial class CSharpHlsCompileService
         bool elastic = persistentElastic || format == "elastic-v1";
         bool scalarMapping = format is "scalar-mapping-v3" or "scalar-mapping-v4";
         bool stageV2 = scalarMapping || format == "scalar-stage-v2";
-        bool transitionStage = format == "transition-stage-v1";
+        bool clockedMlir = format == "clocked-mlir-v1";
+        bool transitionStage = format == "transition-stage-v1" || clockedMlir;
         bool foldedPublication = format == "ram-folded-publication-v1";
         bool birBoundWriteback = format == "ram-writeback-v2";
         bool sharedMappingWriteback = format == "ram-writeback-v9" ||
@@ -447,6 +448,11 @@ public sealed partial class CSharpHlsCompileService
              optional.ContainsKey("--resume-schedule") || compatible) ||
             persistentElastic && !optional.ContainsKey("--stage-store"))
             return new(CompilerOutcome.Refused, "Elastic v2 requires a stage store and at most one explicit replay pin.", true);
+        bool hasElasticTrace = optional.TryGetValue("--elastic-trace", out string? elasticTracePath);
+        bool hasElasticTracePin = optional.TryGetValue("--elastic-trace-sha256", out string? elasticTraceSha256);
+        if (hasElasticTrace != hasElasticTracePin ||
+            hasElasticTrace && (!persistentElastic || elasticPin is null || !Digest(elasticTraceSha256)))
+            return new(CompilerOutcome.Refused, "Elastic trace inspection requires a pinned trace and --resume-elastic.", true);
         if (elastic != optional.ContainsKey("--elastic-stages") || elastic != optional.ContainsKey("--elastic-module") ||
             elastic && (!ValidElasticOptions(optional, out outputStages) || compatible))
             return new(CompilerOutcome.Refused, "Expected one fixed CandidateOnly RTL stop with a pinned schedule, wrapper module and 0..16 output stages.", true);
@@ -1196,6 +1202,20 @@ public sealed partial class CSharpHlsCompileService
                     if (candidate is null || candidate.HwirSha256 != transitionResult.HwirSha256 ||
                         emitClocked != (candidate.RtlSha256 is not null) || transitionResult.ManifestSha256 is not null)
                         throw new InvalidDataException("Incomplete transition stage.");
+                    if (clockedMlir)
+                    {
+                        var mlir = new CirctMlirLowerer().LowerToMlir(candidate.OpenDesign(),
+                            new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>()), _token);
+                        string inspection = JsonSerializer.Serialize(new
+                        {
+                            schema = "circuitweave.clocked-mlir-result/v1", status = "CandidateOnly",
+                            transitionResult.Invocation, transitionResult.RequestSha256, transitionResult.SnapshotSha256,
+                            transitionResult.HwirSha256, hwirBytes = candidate.CopyHwir(),
+                            mlir.Text, mlir.ContentDigest, nativeRtlBytes = candidate.CopyRtl(), candidate.RtlSha256,
+                            verification = "NotRun", publication = "NotRun"
+                        }, JsonSerializerOptions.Web);
+                        return new(CompilerOutcome.CandidateOnly, inspection) { TransitionStage = transitionResult };
+                    }
                     string payload = JsonSerializer.Serialize(new
                     {
                         schema = "circuitweave.transition-stage-result/v1", status = "CandidateOnly",
@@ -1350,7 +1370,7 @@ public sealed partial class CSharpHlsCompileService
                         return await ElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
                             graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,
                             producerSourceSnapshotSha256, persistentElastic ? checkpointStore : null,
-                            elasticPin?.ToLowerInvariant(), _token).ConfigureAwait(false);
+                            elasticPin?.ToLowerInvariant(), _token, elasticTracePath, elasticTraceSha256).ConfigureAwait(false);
                     var report = new
                     {
                         schema = "circuitweave.compiler-stage-result/v1",

@@ -129,6 +129,15 @@ internal static class RomHwirExpansion
                     expanded.Add(new HwOperationNode(index, unsigned.Width < word.Width ? "zext" : "trunc",
                         [address], word, Origin: rom.Origin));
                 }
+                if (plan.AddressMultiplier is { } multiplier)
+                {
+                    string literal = Fresh();
+                    expanded.Add(new HwConstantNode(literal, word,
+                        Convert.ToString(unchecked((long)multiplier), 2).PadLeft(word.Width, '0'), rom.Origin));
+                    string scaled = Fresh();
+                    expanded.Add(new HwOperationNode(scaled, "mul", [index, literal], word, Origin: rom.Origin));
+                    index = scaled;
+                }
                 string basis = Fresh();
                 expanded.Add(new HwConstantNode(basis, word, rom.Words[0], rom.Origin));
                 string data = full && word == rom.ResultType ? rom.Id : Fresh();

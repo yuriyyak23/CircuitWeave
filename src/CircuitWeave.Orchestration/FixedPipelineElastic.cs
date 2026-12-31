@@ -88,6 +88,10 @@ public sealed class ElasticHandshakePlan
         .Where(p => p.Direction == HwPortDirection.Output && p.Name != "in_ready")
         .Sum(p => (long)p.Type.Width));
 
+    /// <summary>Compare independently captured ready/valid edges and tuple expectations with this issued wrapper.</summary>
+    public ElasticTransferReplayResult ReplayTransfers(ElasticTransferInputs input, CancellationToken token = default) =>
+        ElasticTransferReplay.Replay(this, input, token);
+
     public bool RegisteredOutput => OutputStages != 0;
     public int LatencyEnabledEdges => ValidStages.Length + OutputStages;
     public int MaximumInflight => LatencyEnabledEdges;
