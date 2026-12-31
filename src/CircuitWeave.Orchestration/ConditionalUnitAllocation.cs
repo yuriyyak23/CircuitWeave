@@ -8,16 +8,16 @@ namespace CircuitWeave.Orchestration;
 
 public sealed record ConditionalOperandBinding(int Slot, string InputMux, string TrueInput, string FalseInput);
 
-/// <summary>Source operations and timing of a physical unit selected before scheduling.</summary>
+/// <summary>Source operations, physical operand muxes and timing of a unit selected before scheduling.
+/// Identical data paths have no operand muxes.</summary>
 public sealed record ConditionalUnitBinding(string ResourceId, string Opcode, string TrueValue, string FalseValue,
     string SelectorValue, ImmutableArray<ConditionalOperandBinding> Operands, string ResultValue,
     long DelayPicoseconds, int ResultLatencyCycles, int OccupancyCycles, int IssueIntervalCycles, int Capacity);
 
 internal static class ConditionalUnitAllocation
 {
-    // For a pure, wrapping, total function F, p ? F(x,b) : F(y,b) is
-    // F(p ? x : y,b). Both arms must be private to the same select. The new
-    // muxes consume the original select's exact type and resource profile.
+    // Both arms of a pure wrapping operation must be private to the same
+    // select. The new muxes consume its exact type and resource profile.
     internal static PreparedHardwareSchedule Allocate(PreparedHardwareSchedule source,
         HardwareScheduleRequest request, CancellationToken token)
     {
@@ -51,31 +51,44 @@ internal static class ConditionalUnitAllocation
             if (!select.Signature.StartsWith("Select:", StringComparison.Ordinal) ||
                 select.OperandValueIds is not [var guard, var yes, var no] || yes == no ||
                 !logical.TryGetValue(yes, out BehavioralScheduleOperationV1? left) || !logical.TryGetValue(no, out BehavioralScheduleOperationV1? right) ||
-                left.Signature != right.Signature || left.OperandValueIds.Count != 2 || right.OperandValueIds.Count != 2 ||
+                left.Signature != right.Signature || left.OperandValueIds.Count is not (1 or 2) ||
+                right.OperandValueIds.Count != left.OperandValueIds.Count ||
                 logicalUses[yes].Count() != 1 || logicalUses[no].Count() != 1 ||
                 uses[yes].Count() != 1 || uses[no].Count() != 1 ||
-                profiles[left.OperationId].RequiredResourceId is not { } resource ||
-                demand[resource] <= capacity[resource] ||
+                profiles[left.OperationId] is not { RequiredResourceId: { } resource, ResourceModelKnown: true,
+                    CombinationalDelayPicoseconds: { } delay, ResultLatencyCycles: { } latency } unit ||
+                profiles[right.OperationId] != (unit with { Id = right.OperationId }) ||
                 nodes.GetValueOrDefault(select.ResultValueId) is not HwOperationNode
                     { Opcode: "mux", Operands: [var predicate, var onTrue, var onFalse], Faults: HwFaultSemantics.None } mux ||
                 predicate != Signal(guard) || onTrue != yes || onFalse != no ||
                 nodes.GetValueOrDefault(yes) is not HwOperationNode a ||
                 nodes.GetValueOrDefault(no) is not HwOperationNode b ||
-                a.Opcode != b.Opcode || a.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor") ||
+                a.Opcode != b.Opcode ||
+                (a.Operands.Count == 1 ? a.Opcode != "not" :
+                    a.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor")) ||
                 a.Faults != HwFaultSemantics.None || b.Faults != HwFaultSemantics.None ||
                 a.Overflow != HwOverflowMode.Wrap || b.Overflow != HwOverflowMode.Wrap ||
                 a.ResultType != b.ResultType || a.ResultType != mux.ResultType ||
                 !a.Operands.SequenceEqual(left.OperandValueIds.Select(Signal), StringComparer.Ordinal) ||
                 !b.Operands.SequenceEqual(right.OperandValueIds.Select(Signal), StringComparer.Ordinal))
                 continue;
-            int[] slots = Enumerable.Range(0, 2).Where(i => a.Operands[i] != b.Operands[i]).ToArray();
-            if (slots.Length == 0 || slots.Any(i =>
-                    TypeOf(a.Operands[i]) != mux.ResultType || TypeOf(b.Operands[i]) != mux.ResultType) ||
-                profiles[select.OperationId].RequiredResourceId is not { } muxResource)
+            // Align commutative operands only when that reduces routing.
+            bool swapFalse = a.Operands.Count == 2 && (a.Opcode is "add" or "mul" or "and" or "or" or "xor") &&
+                a.Operands[0] != b.Operands[0] && a.Operands[1] != b.Operands[1] &&
+                (a.Operands[0] == b.Operands[1] || a.Operands[1] == b.Operands[0]);
+            int FalseSlot(int slot) => swapFalse ? 1 - slot : slot;
+            int[] slots = Enumerable.Range(0, a.Operands.Count).Where(i => a.Operands[i] != b.Operands[FalseSlot(i)]).ToArray();
+            string? muxResource = profiles[select.OperationId].RequiredResourceId;
+            bool unitOverCapacity = demand[resource] > capacity[resource];
+            bool muxOverCapacity = muxResource is not null && demand[muxResource] > capacity[muxResource];
+            if (!unitOverCapacity && (slots.Length != 0 || !muxOverCapacity))
                 continue;
             // A second distinct operand needs a second real mux. Do not consume
             // spare arithmetic capacity by pretending that routing is free.
-            if (slots.Length == 2 && (muxResource == resource || demand[muxResource] >= capacity[muxResource]))
+            if (slots.Length != 0 && (muxResource is null ||
+                slots.Any(i => TypeOf(a.Operands[i]) != mux.ResultType ||
+                    TypeOf(b.Operands[FalseSlot(i)]) != mux.ResultType) ||
+                slots.Length == 2 && (muxResource == resource || demand[muxResource] >= capacity[muxResource])))
                 continue;
             string[] args = a.Operands.ToArray();
             string[] data = left.OperandValueIds.ToArray();
@@ -84,14 +97,15 @@ internal static class ConditionalUnitAllocation
             ImmutableArray<ConditionalOperandBinding>.Builder routing = ImmutableArray.CreateBuilder<ConditionalOperandBinding>();
             foreach (int slot in slots)
             {
+                int falseSlot = FalseSlot(slot);
                 string inputId = FormattableString.Invariant($"fu_input_{bindings.Count}_{slot}");
                 while (!names.Add(inputId)) inputId += "_";
                 args[slot] = inputId;
                 data[slot] = inputId;
-                hardwareGroup.Add(mux with { Id = inputId, Operands = [predicate, a.Operands[slot], b.Operands[slot]] });
+                hardwareGroup.Add(mux with { Id = inputId, Operands = [predicate, a.Operands[slot], b.Operands[falseSlot]] });
                 scheduledGroup.Add(select with { ResultValueId = inputId,
-                    OperandValueIds = [guard, left.OperandValueIds[slot], right.OperandValueIds[slot]] });
-                routing.Add(new(slot, inputId, left.OperandValueIds[slot], right.OperandValueIds[slot]));
+                    OperandValueIds = [guard, left.OperandValueIds[slot], right.OperandValueIds[falseSlot]] });
+                routing.Add(new(slot, inputId, left.OperandValueIds[slot], right.OperandValueIds[falseSlot]));
             }
             hardwareGroup.Add(a with { Id = mux.Id, Operands = args, Origin = mux.Origin });
             scheduledGroup.Add(left with { ResultValueId = mux.Id, OperandValueIds = data });
@@ -99,13 +113,12 @@ internal static class ConditionalUnitAllocation
             physical.Add(mux.Id, scheduledGroup);
             removed.Add(yes);
             removed.Add(no);
-            ScheduleOperationProfile unit = profiles[left.OperationId];
             ScheduleResourceCapacity pool = source.Problem.Resources.Single(row => row.Id == resource);
             bindings.Add(new(resource, a.Opcode, yes, no, guard, routing.ToImmutable(), mux.Id,
-                unit.CombinationalDelayPicoseconds!.Value, unit.ResultLatencyCycles!.Value,
+                delay, latency,
                 unit.ResourceOccupancyCycles, pool.IssueIntervalCycles, pool.Capacity));
             demand[resource]--;
-            demand[muxResource] += slots.Length - 1;
+            if (muxResource is not null) demand[muxResource] += slots.Length - 1;
         }
         if (bindings.Count == 0) return source;
 

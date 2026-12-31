@@ -2393,6 +2393,19 @@ internal static class RoslynScalarOperationFacts
                 }
                 if (step.Operation is ICompoundAssignmentOperation update)
                     return ApplyCompound(update, stepDepth);
+                if (step.Operation is IIncrementOrDecrementOperation { IsChecked: true } increment)
+                {
+                    if (OwnedScalarExpressions.UpdateTarget(increment, out bool checkedRangeProof) is not { } target ||
+                        !checkedRangeProof || current.GetValueOrDefault(target.Local) is not { } previous ||
+                        RoslynBehavioralScalarBuilder.ScalarType(target.Local.Type) is not { IsBoolean: false } storage)
+                        return false;
+                    int delta = increment.Kind == OperationKind.Increment ? 1 : -1;
+                    var domain = IntegralDomain(storage);
+                    var range = (Min: previous.Min + delta, Max: previous.Max + delta);
+                    if (range.Min < domain.Min || range.Max > domain.Max) return false;
+                    current[target.Local] = range;
+                    return true;
+                }
                 if (step.Operation is not ISimpleAssignmentOperation
                     { IsRef: false, Target: ILocalReferenceOperation { Local: var targetLocal }, Value: var rhs } ||
                     !current.ContainsKey(targetLocal) ||
@@ -2405,7 +2418,7 @@ internal static class RoslynScalarOperationFacts
             bool ApplyCompound(ICompoundAssignmentOperation update, int stepDepth)
             {
                 var current = locals!;
-                if (OwnedScalarExpressions.UpdateTarget(update) is not
+                if (OwnedScalarExpressions.UpdateTarget(update, out bool checkedRangeProof) is not
                         { Local: { RefKind: RefKind.None, IsConst: false } local } target ||
                     !SymbolEqualityComparer.Default.Equals(local.Type, target.Type) ||
                     !SymbolEqualityComparer.Default.Equals(local.Type, update.Type) ||
@@ -2415,11 +2428,11 @@ internal static class RoslynScalarOperationFacts
                     !CanReadHelperValue(update.Value))
                     return false;
 
-                bool shift = BehavioralScalarExpressionLowerer.SupportsCompoundShift(update);
+                bool shift = BehavioralScalarExpressionLowerer.SupportsCompoundShift(update, checkedRangeProof);
                 var promoted = storage;
                 if (storage.Width is 8 or 16)
                 {
-                    if (!shift && !BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update))
+                    if (!shift && !BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update, checkedRangeProof))
                         return false;
                     promoted = rightType;
                 }
@@ -2801,7 +2814,9 @@ internal static class RoslynScalarOperationFacts
             if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false } binary &&
                 RoslynBehavioralScalarBuilder.ScalarType(binary.Type) is { IsBoolean: false })
             {
-                if (TryUnsignedPowerOfTwoDivisor(binary, out _) || TrySignedPowerOfTwoOrNegativeDivisor(binary, out _))
+                if (TryUnsignedPowerOfTwoDivisor(binary, out _) || TrySignedPowerOfTwoOrNegativeDivisor(binary, out _) ||
+                    IsSafeConstantDivisionOrRemainder(binary) ||
+                    IsSafeCheckedConstantDivisionOrRemainder(binary))
                     return IsPureScalarValue(binary.LeftOperand, depth + 1);
 
                 bool exactArithmetic = !binary.IsChecked &&

@@ -7,6 +7,9 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Materializes a previously captured straight RAM boundary without Roslyn access.</summary>
 internal static class PersistentStraightRamMaterializer
 {
+    private readonly record struct AddressShape(int Ordinal, bool HasOffset,
+        System.Numerics.BigInteger OffsetBits, int Mask);
+
     internal static HwValidationResult Materialize(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, string moduleName, string semanticId,
         string clockPort, string readDataPort, HwToolchainIdentity toolchain,
@@ -55,12 +58,14 @@ internal static class PersistentStraightRamMaterializer
             return orderedInputPorts[ordinal];
         }
 
-        int readMask = AddressMask(read.IndexValueId);
-        int writeMask = AddressMask(write.IndexValueId);
-        if (readMask < 0 || readMask >= target.ElementCount || writeMask < 0 || writeMask >= target.ElementCount ||
+        if (!TryAddress(read.IndexValueId, out AddressShape readAddressShape) ||
+            !TryAddress(write.IndexValueId, out AddressShape writeAddressShape) ||
             (operations[0] is BehavioralMemoryReadOperation) !=
                 (target.ReadDuringWrite == HwReadDuringWrite.OldData))
             return Refuse("RAM BIR mask ranges or read/write collision ordering do not match its validated memory contract.");
+
+        int readMask = readAddressShape.Mask;
+        int writeMask = writeAddressShape.Mask;
 
         List<HwPortContract> ports = new List<HwPortContract>
         {
@@ -70,12 +75,14 @@ internal static class PersistentStraightRamMaterializer
         {
             if (string.IsNullOrWhiteSpace(orderedInputPorts[ordinal])) continue;
             BehavioralScalarType type = boundary.Parameters[ordinal].Type;
-            bool addressInput = IsArgumentFor(read.IndexValueId, ordinal) || IsArgumentFor(write.IndexValueId, ordinal);
-            bool needsMask = addressInput &&
-                ((IsArgumentFor(read.IndexValueId, ordinal) && readMask != target.ElementCount - 1) ||
-                 (IsArgumentFor(write.IndexValueId, ordinal) && writeMask != target.ElementCount - 1));
+            bool readUses = readAddressShape.Ordinal == ordinal;
+            bool writeUses = writeAddressShape.Ordinal == ordinal;
+            bool addressInput = readUses || writeUses;
+            bool needsS32 = addressInput &&
+                (readUses && (readAddressShape.HasOffset || readMask != target.ElementCount - 1) ||
+                 writeUses && (writeAddressShape.HasOffset || writeMask != target.ElementCount - 1));
             HwBitVectorType wireType = addressInput
-                ? needsMask ? new(32, HwSignedness.Signed) : new(System.Numerics.BitOperations.Log2((uint)target.ElementCount))
+                ? needsS32 ? new(32, HwSignedness.Signed) : new(System.Numerics.BitOperations.Log2((uint)target.ElementCount))
                 : type.ClrType switch
             {
                 "int" when type.Width == 32 && type.IsSigned => new(32, HwSignedness.Signed),
@@ -98,36 +105,68 @@ internal static class PersistentStraightRamMaterializer
             while (!reserved.Add(candidate)) candidate += "_";
             return candidate;
         }
-        int AddressMask(string valueId)
+        bool TryAddress(string valueId, out AddressShape shape)
         {
-            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
-                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[1], out BehavioralInstruction? constant) ||
-                constant.Opcode != BehavioralOpcode.Constant || constant.ConstantBits is not { } bits ||
-                bits < 0 || bits > int.MaxValue)
-                return -1;
-            int mask = checked((int)bits);
-            return definitions.TryGetValue(operation.Operands[0], out BehavioralInstruction? argument) &&
-                argument.Opcode == BehavioralOpcode.Argument && argument.ArgumentOrdinal is int ordinal &&
-                (uint)ordinal < (uint)orderedInputPorts.Count ? mask : -1;
-        }
-        bool IsArgumentFor(string valueId, int ordinal)
-        {
-            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
-                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[0], out BehavioralInstruction? argument))
+            shape = default;
+            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? operation) ||
+                operation.Opcode != BehavioralOpcode.BitwiseAnd || operation.Operands.Count != 2 ||
+                operation.Type != new BehavioralScalarType("int", 32, true, false) ||
+                !definitions.TryGetValue(operation.Operands[1], out BehavioralInstruction? maskConstant) ||
+                maskConstant.Opcode != BehavioralOpcode.Constant ||
+                maskConstant.Type != new BehavioralScalarType("int", 32, true, false) ||
+                maskConstant.ConstantBits is not { } maskBits || maskBits < 0 ||
+                maskBits > uint.MaxValue || maskBits >= target.ElementCount ||
+                !definitions.TryGetValue(operation.Operands[0], out BehavioralInstruction? addressValue))
                 return false;
-            return argument.Opcode == BehavioralOpcode.Argument && argument.ArgumentOrdinal == ordinal;
+
+            bool hasOffset = addressValue.Opcode == BehavioralOpcode.Add;
+            System.Numerics.BigInteger offsetBits = default;
+            BehavioralInstruction? argument = addressValue;
+            if (hasOffset)
+            {
+                if (addressValue.Operands.Count != 2 ||
+                    addressValue.Type != new BehavioralScalarType("int", 32, true, false) ||
+                    !definitions.TryGetValue(addressValue.Operands[0], out argument) ||
+                    argument.Opcode != BehavioralOpcode.Argument ||
+                    !definitions.TryGetValue(addressValue.Operands[1], out BehavioralInstruction? offsetConstant) ||
+                    offsetConstant.Opcode != BehavioralOpcode.Constant ||
+                    offsetConstant.Type != new BehavioralScalarType("int", 32, true, false) ||
+                    offsetConstant.ConstantBits is not { } bits || bits < 0 || bits > uint.MaxValue)
+                    return false;
+                offsetBits = bits;
+            }
+            if (argument is null || argument.Opcode != BehavioralOpcode.Argument ||
+                argument.Type != new BehavioralScalarType("int", 32, true, false) ||
+                argument.ArgumentOrdinal is not int ordinal || (uint)ordinal >= (uint)orderedInputPorts.Count)
+                return false;
+            shape = new AddressShape(ordinal, hasOffset, offsetBits, (int)maskBits);
+            return true;
         }
-        string Address(string valueId, int mask, string role)
+        string Address(AddressShape shape, string role)
         {
-            BehavioralInstruction operation = definitions[valueId];
-            int ordinal = definitions[operation.Operands[0]].ArgumentOrdinal!.Value;
-            string port = orderedInputPorts[ordinal];
-            if (mask == target.ElementCount - 1) return port;
+            string port = orderedInputPorts[shape.Ordinal];
+            bool sourceNeedsS32 =
+                (readAddressShape.Ordinal == shape.Ordinal &&
+                    (readAddressShape.HasOffset || readAddressShape.Mask != target.ElementCount - 1)) ||
+                (writeAddressShape.Ordinal == shape.Ordinal &&
+                    (writeAddressShape.HasOffset || writeAddressShape.Mask != target.ElementCount - 1));
+            if (!shape.HasOffset && shape.Mask == target.ElementCount - 1 && !sourceNeedsS32) return port;
+            string addressSource = port;
+            if (shape.HasOffset)
+            {
+                string offsetId = Fresh(role + "_offset_constant");
+                string addId = Fresh(role + "_offset_address");
+                nodes.Add(new HwConstantNode(offsetId, new(32, HwSignedness.Signed),
+                    Convert.ToString((uint)shape.OffsetBits, 2).PadLeft(32, '0'), origin));
+                nodes.Add(new HwOperationNode(addId, "add", [port, offsetId],
+                    new(32, HwSignedness.Signed), HwOverflowMode.Wrap, HwFaultSemantics.None, origin));
+                addressSource = addId;
+            }
             string constantId = Fresh(role + "_mask_constant");
             string operationId = Fresh(role + "_masked_address");
             nodes.Add(new HwConstantNode(constantId, new(32, HwSignedness.Signed),
-                Convert.ToString(mask, 2).PadLeft(32, '0'), origin));
-            nodes.Add(new HwOperationNode(operationId, "and", [port, constantId],
+                Convert.ToString(shape.Mask, 2).PadLeft(32, '0'), origin));
+            nodes.Add(new HwOperationNode(operationId, "and", [addressSource, constantId],
                 new(32, HwSignedness.Signed), Origin: origin));
             return operationId;
         }
@@ -135,8 +174,8 @@ internal static class PersistentStraightRamMaterializer
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string readAddress = Address(read.IndexValueId, readMask, "ram_read");
-            string writeAddress = Address(write.IndexValueId, writeMask, "ram_write");
+            string readAddress = Address(readAddressShape, "ram_read");
+            string writeAddress = Address(writeAddressShape, "ram_write");
             HwMemoryContract memoryContract = new HwMemoryContract(target.ElementCount, target.ElementType.Width,
                 1, 1, 1, target.ReadDuringWrite, clockPort, false);
             HwRam1R1WNode ram = new HwRam1R1WNode(Fresh("ram_state"), memoryContract, clockPort,

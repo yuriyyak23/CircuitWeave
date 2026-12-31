@@ -258,8 +258,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         RequireCapacity(nextPc, units, nextPc.Id);
         var schedule = StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
             clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
-        ScheduleCertificateCheck calendarCheck = schedule.CheckMemoryCalendar(intent, memoryTiming,
-            issueIntervalCycles, maximumWaitCycles, checked(memoryTiming.ReadLatencyCycles + 1));
+        ScheduleCertificateCheck calendarCheck = schedule.CheckTargetCalendar(intent, memoryTiming,
+            issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds, memoryDelayPicoseconds,
+            address, nextPc, units);
         if (!calendarCheck.Feasible)
             throw new InvalidDataException(calendarCheck.Refusal ?? "The serial memory calendar was refused.");
         token.ThrowIfCancellationRequested();

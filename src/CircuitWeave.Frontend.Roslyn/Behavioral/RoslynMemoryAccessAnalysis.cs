@@ -873,7 +873,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
         Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null,
         Dictionary<IInvocationOperation, int>? copyBounds = null,
-        Func<SyntaxTree, bool>? pinStandaloneHelperSource = null)
+        Func<SyntaxTree, bool>? pinStandaloneHelperSource = null,
+        Func<IOperation, int?>? exactAddressMask = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
@@ -1075,6 +1076,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out int mask, allowExpression: true))
                         length = (ulong)mask + 1;
+                    else if (exactAddressMask?.Invoke(boundedAddress) is int exactMask && exactMask >= 0 &&
+                             (ulong)exactMask < view.Extent)
+                        length = (ulong)exactMask + 1;
                     else if (receivers is not null && TrySliceRange(boundedAddress, receivers, view.Extent,
                                  out ulong composedOffset, out ulong composedLength, composed: true))
                     {
@@ -1596,8 +1600,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return true;
     }
 
-    private static bool TryStripAddressMasks(ref IOperation index, out int bits,
-        Func<IOperation, bool>? isAllowedConstant = null)
+    private static bool TryStripAddressMasks(ref IOperation index, out int bits)
     {
         // Fold built-in int masks around one formal. A sparse mask is a safe
         // range bound for SSA and is materialized as an exact HWIR AND operation.
@@ -1612,14 +1615,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
                 IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) break;
-            if (bitwise.RightOperand.ConstantValue is { HasValue: true, Value: int right } &&
-                isAllowedConstant?.Invoke(bitwise.RightOperand) != false)
+            if (bitwise.RightOperand.ConstantValue is { HasValue: true, Value: int right })
             {
                 bits &= right;
                 index = bitwise.LeftOperand;
             }
-            else if (bitwise.LeftOperand.ConstantValue is { HasValue: true, Value: int left } &&
-                isAllowedConstant?.Invoke(bitwise.LeftOperand) != false)
+            else if (bitwise.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
             {
                 bits &= left;
                 index = bitwise.RightOperand;

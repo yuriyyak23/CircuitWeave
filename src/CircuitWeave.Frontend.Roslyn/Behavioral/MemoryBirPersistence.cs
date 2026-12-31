@@ -47,7 +47,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
             request.MemoryAliasing, request.Toolchain, out BehavioralFunctionBoundary? boundary, out _, out CyclicRamBirCapture? cyclicCapture,
             deferFsm: false, deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers,
-            memoryBackings: request.MemoryBackings);
+            memoryBackings: request.MemoryBackings, bindFrontendInputs: request.RequireFrontendInputPin);
         if (!validation.Accepted || cyclicCapture is not { } captured)
             return new(validation, null);
         if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
@@ -396,7 +396,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 request.AdditionalImages, request.MemoryAliasing, request.Toolchain,
                 out _, out _, out CyclicRamBirCapture? expected, deferFsm: false,
                 deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers,
-                memoryBackings: request.MemoryBackings);
+                memoryBackings: request.MemoryBackings, bindFrontendInputs: true);
             if (!reprojection.Accepted || expected is null ||
                 expected.MaximumEnabledEdges != entry.MaximumEnabledEdges || expected.Origin != entry.Origin ||
                 !expected.OrderedInputPorts.SequenceEqual(entry.OrderedInputPorts, StringComparer.Ordinal))

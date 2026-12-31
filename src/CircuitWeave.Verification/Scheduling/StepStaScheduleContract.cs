@@ -9,6 +9,39 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
     public const int ExpectedRetirementCycle = 13;
 
     /// <summary>
+    /// Reopens a serial candidate against the caller's target, including the FU
+    /// rows in problem-digest order. CheckMemoryCalendar alone checks memory
+    /// timing but reconstructs arithmetic from the candidate's own profiles.
+    /// </summary>
+    public ScheduleCertificateCheck CheckTargetCalendar(ScheduleBirIntent? expectedIntent,
+        ScheduleMemoryPortConstraint? memory, int issueIntervalCycles, int maximumWaitCycles,
+        string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
+        ScheduleOperationProfile? address, ScheduleOperationProfile? nextPc,
+        ImmutableArray<ScheduleResourceCapacity> units)
+    {
+        if (memory is not { ReadLatencyCycles: >= 0 and <= 30 } ||
+            address is not { Id: "sta.form-address" } || nextPc is not { Id: "step.next-pc" } ||
+            units.IsDefaultOrEmpty || units.Length > 31)
+            return new(false, "Step/STA requires explicit memory, address and PC target profiles.");
+
+        var check = CheckMemoryCalendar(expectedIntent, memory, issueIntervalCycles,
+            maximumWaitCycles, memory.ReadLatencyCycles + 1);
+        if (!check.Feasible) return check;
+
+        // Successful reconstruction establishes the seven operation identities,
+        // uniform memory delay and a single trailing shared memory resource.
+        if (Problem.ClockDomain != clockDomain || Problem.ClockPeriodPicoseconds != periodPicoseconds ||
+            Problem.Operations.Single(op => op.Id == "step.fetch-opcode").CombinationalDelayPicoseconds != memoryDelayPicoseconds)
+            return new(false, "Step/STA clock or memory delay differs from the supplied target.");
+        if (Problem.Operations.Single(op => op.Id == address.Id) != address ||
+            Problem.Operations.Single(op => op.Id == nextPc.Id) != nextPc ||
+            Problem.Resources.Length != units.Length + 1 ||
+            !Problem.Resources.AsSpan(0, units.Length).SequenceEqual(units.AsSpan()))
+            return new(false, "Step/STA operation timing, FU binding, capacity or issue interval differs from the supplied target.");
+        return check;
+    }
+
+    /// <summary>
     /// Checks the fixed candidate against independently supplied timing for the shared
     /// BIR memory. Read latency measures publication of valid. Read consumption
     /// and write commitment determine when subsequent operations may use the effects.
@@ -42,8 +75,8 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         try
         {
             if (Problem.Operations.Length != 7 || Problem.Resources.IsDefault ||
-                Problem.MemoryPorts.Length != 1 || Problem.MemoryPorts[0] != target ||
-                readConsumption != target.ReadLatencyCycles + 1)
+                Problem.MemoryPorts.IsDefaultOrEmpty || Problem.MemoryPorts.Length != 1 || Problem.MemoryPorts[0] != target ||
+                readConsumption != (long)target.ReadLatencyCycles + 1)
                 return new(false, "Serial schedule requires the matching shared memory profile and response transfer boundary.");
             ScheduleOperationProfile? address = Problem.Operations.FirstOrDefault(o => o.Id == "sta.form-address");
             ScheduleOperationProfile? pc = Problem.Operations.FirstOrDefault(o => o.Id == "step.next-pc");
@@ -54,15 +87,20 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
             expected = CreateSerial(expectedIntent, target, issueIntervalCycles.Value,
                 maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
                 delay, address, pc, units);
+            // Reopen schedules made before the second instance could be selected.
+            if (!MatchesCandidate(expected) && expected.Certificate.Assignments.Any(assignment =>
+                    assignment.OperationId == "step.next-pc" && assignment.ResourceInstance == 1) &&
+                Certificate.Assignments.Any(assignment => assignment.OperationId == "step.next-pc" &&
+                    assignment.ResourceInstance == 0))
+                expected = CreateSerialCore(expectedIntent, target, issueIntervalCycles.Value,
+                    maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
+                    delay, address, pc, units, firstInstanceOnly: true);
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
         {
             return new(false, "Serial schedule cannot be reconstructed from the supplied inputs.");
         }
-        if (Certificate.ProblemDigest != expected.Certificate.ProblemDigest ||
-            !Certificate.Assignments.SequenceEqual(expected.Certificate.Assignments) ||
-            RetirementCycle != expected.RetirementCycle || Calendar is null ||
-            Calendar.Count != expected.Calendar.Count || !Calendar.SequenceEqual(expected.Calendar))
+        if (!MatchesCandidate(expected))
             return new(false, "Step/STA graph, resource calendar or retirement boundary differs from the candidate.");
 
         long nextIssue = 0;
@@ -79,6 +117,12 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
             nextIssue = (long)entry.IssueCycle + issueIntervalCycles.Value;
         }
         return new(true, null);
+
+        bool MatchesCandidate(StepStaScheduleV1 candidate) =>
+            Certificate.ProblemDigest == candidate.Certificate.ProblemDigest &&
+            Certificate.Assignments.SequenceEqual(candidate.Certificate.Assignments) &&
+            RetirementCycle == candidate.RetirementCycle && Calendar is not null &&
+            Calendar.Count == candidate.Calendar.Count && Calendar.SequenceEqual(candidate.Calendar);
     }
 
     /// <summary>Schedules the single outstanding request profile on accepted edges.
@@ -91,7 +135,15 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         ScheduleMemoryPortConstraint memory, int issueIntervalCycles, int maximumWaitCycles,
         string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
         ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
-        ImmutableArray<ScheduleResourceCapacity> units)
+        ImmutableArray<ScheduleResourceCapacity> units) =>
+        CreateSerialCore(intent, memory, issueIntervalCycles, maximumWaitCycles, clockDomain,
+            periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, firstInstanceOnly: false);
+
+    private static StepStaScheduleV1 CreateSerialCore(ScheduleBirIntent intent,
+        ScheduleMemoryPortConstraint memory, int issueIntervalCycles, int maximumWaitCycles,
+        string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
+        ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
+        ImmutableArray<ScheduleResourceCapacity> units, bool firstInstanceOnly)
     {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(memory);
@@ -114,13 +166,18 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         int assemble = high + transfer;
         int store = Math.Max(high + issueIntervalCycles, assemble + address.ResultLatencyCycles.Value);
         int pc = store + 1;
+        int pcInstance = 0;
         if (address.RequiredResourceId == nextPc.RequiredResourceId)
         {
             var unit = units.FirstOrDefault(u => u?.Id == address.RequiredResourceId);
-            if (unit is null || unit.IssueIntervalCycles is < 1 or > 32 ||
+            if (unit is null || unit.Capacity < 1 || unit.IssueIntervalCycles is < 1 or > 32 ||
                 address.ResourceOccupancyCycles is < 1 or > 32)
                 throw new InvalidDataException("Invalid shared FU reservation.");
-            pc = Math.Max(pc, assemble + Math.Max(unit.IssueIntervalCycles, address.ResourceOccupancyCycles));
+            int free = assemble + Math.Max(unit.IssueIntervalCycles, address.ResourceOccupancyCycles);
+            if (pc < free && unit.Capacity >= 2 && !firstInstanceOnly)
+                pcInstance = 1;
+            else
+                pc = Math.Max(pc, free);
         }
         int retire = pc + nextPc.ResultLatencyCycles.Value;
         if (retire > 1_000_000)
@@ -141,7 +198,7 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
                 new("sta.read-high", high, memory.ResourceId, 0),
                 new(address.Id, assemble, address.RequiredResourceId, 0),
                 new("sta.write-accumulator", store, memory.ResourceId, 0),
-                new(nextPc.Id, pc, nextPc.RequiredResourceId, 0),
+                new(nextPc.Id, pc, nextPc.RequiredResourceId, pcInstance),
                 new("step.retire", retire, null, null)], retire);
     }
 

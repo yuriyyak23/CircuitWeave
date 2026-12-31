@@ -15,6 +15,56 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Extracts a deliberately bounded, source-pinned 1R/1W RAM transition.</summary>
 public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysisFrontend
 {
+    // Outside UnknownBits the word equals (Formal + Offset) & Bits. Bits
+    // includes every unknown position. A null Formal denotes an exact constant.
+    private readonly record struct RamAddressWord(IParameterSymbol? Formal, int Bits, int Offset, int UnknownBits = 0)
+    {
+        internal RamAddressWord AddOffset(int delta)
+        {
+            if (delta == 0) return this;
+            if (Formal is null) return new(null, unchecked(Bits + delta), 0);
+
+            // Addition modulo 2^k depends only on the low k input bits.
+            // The first removed or unknown bit can affect every higher carry.
+            int exact = Bits & ~UnknownBits;
+            int low = exact & ~unchecked(exact + 1);
+            return new(Formal, -1, unchecked(Offset + delta), ~low);
+        }
+
+        internal static RamAddressWord? Combine(BinaryOperatorKind kind, IOperation source,
+            RamAddressWord left, RamAddressWord right)
+        {
+            if (kind == BinaryOperatorKind.And)
+            {
+                if (left.Formal is not null && right.Formal is not null &&
+                    (!SymbolEqualityComparer.Default.Equals(left.Formal, right.Formal) ||
+                     left.Offset != right.Offset))
+                    return null;
+                int bits = left.Bits & right.Bits;
+                return new(left.Formal ?? right.Formal, bits,
+                    left.Formal is not null ? left.Offset : right.Offset,
+                    bits & (left.UnknownBits | right.UnknownBits));
+            }
+
+            // Prove the original C# operation before combining any offsets.
+            // A later AND cannot suppress an overflow at an earlier step.
+            if (kind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract) ||
+                source switch
+                {
+                    IBinaryOperation binary => binary.IsChecked &&
+                        !RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary),
+                    ICompoundAssignmentOperation update => update.IsChecked &&
+                        !RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(update),
+                    _ => true
+                }) return null;
+            // Only x - constant has the same slope as the hardware ADD.
+            if (kind == BinaryOperatorKind.Add && left.Formal is null) (left, right) = (right, left);
+            if (right.Formal is not null) return null;
+            int delta = kind == BinaryOperatorKind.Subtract ? unchecked(-right.Bits) : right.Bits;
+            return left.AddOffset(delta);
+        }
+    }
+
     /// <summary>
     /// Materializes a single byte-array state parameter as executable synchronous RAM.
     /// Accepted bodies spell one guarded write and one read/hold result directly; addresses
@@ -74,7 +124,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
         out HardwareRamFsmPlan? fsmPlan, out CyclicRamBirCapture? cyclicCapture, bool deferFsm,
         bool deferMaterialization = false, CancellationToken cancellationToken = default,
         System.Collections.Immutable.ImmutableArray<RamReceiverImage> receiverImages = default,
-        IReadOnlyDictionary<int, int>? memoryBackings = null)
+        IReadOnlyDictionary<int, int>? memoryBackings = null, bool bindFrontendInputs = false)
     {
         projectedBoundary = null;
         fsmPlan = null;
@@ -355,16 +405,36 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             IReadOnlyDictionary<IMethodSymbol, IOperation>? addressHelpers = null;
             if (rootBody is not null && rootBody.DescendantsAndSelf().OfType<IInvocationOperation>().Any())
             {
-                // A straight-line checkpoint binds one primary source digest.
-                // Keep all folded helper bodies inside that same pinned tree.
-                bool InPrimarySource(SyntaxTree tree) => ReferenceEquals(tree, syntax.SyntaxTree) &&
-                    owner.PinnedTrees.TryGetValue(source.Path, out string? pin) &&
-                    StringComparer.Ordinal.Equals(pin, exact.SourceDigest);
+                // Only snapshot v2 binds source files beyond the primary digest.
+                var treesByPath = bindFrontendInputs
+                    ? owner.Compilation.SyntaxTrees.ToLookup(tree => tree.FilePath.Replace('\\', '/'), StringComparer.Ordinal)
+                    : null;
+                var validatedTrees = new HashSet<SyntaxTree>();
+                bool PinAddressSource(SyntaxTree tree)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (validatedTrees.Contains(tree)) return true;
+                    string path = tree.FilePath.Replace('\\', '/');
+                    if (!owner.PinnedTrees.TryGetValue(path, out string? pin) ||
+                        treesByPath is not null &&
+                        (treesByPath[path].Take(2).ToArray() is not [var ownedTree] || !ReferenceEquals(tree, ownedTree)))
+                        return false;
+                    if (ReferenceEquals(tree, syntax.SyntaxTree))
+                    {
+                        if (!StringComparer.Ordinal.Equals(pin, exact.SourceDigest)) return false;
+                    }
+                    else if (treesByPath is null ||
+                             !StringComparer.Ordinal.Equals(pin, RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree)))
+                        return false;
+                    validatedTrees.Add(tree);
+                    return true;
+                }
                 addressHelpers = CollectStandaloneMemoryHelpers(owner.Compilation, method, rootBody,
-                    InPrimarySource, cancellationToken);
+                    PinAddressSource, cancellationToken);
             }
             SourceMemorySsaReportV1 report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
-                cancellationToken, out ControlFlowGraph? graph, null, rootGraph, helpers: addressHelpers);
+                cancellationToken, out ControlFlowGraph? graph, null, rootGraph, helpers: addressHelpers,
+                exactAddressMask: address => TryBindAddress(address, out _, out int mask, out _) ? mask : null);
             if (!report.Analysis.Accepted || graph is null)
                 return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
@@ -448,10 +518,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 SymbolEqualityComparer.Default.Equals(writeValue, previousValue) ||
                 readElement.Type?.SpecialType != SpecialType.System_Byte ||
                 writeElement.Type?.SpecialType != SpecialType.System_Byte ||
-                !TryBindAddress(readElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? readAddress, out int readMask) ||
-                !TryBindAddress(writeElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? writeAddress, out int writeMask) ||
-                SymbolEqualityComparer.Default.Equals(readAddress, writeAddress))
-                return Refuse("RAM controls or addresses are ambiguous, unbounded, or do not preserve byte values.", source.Path);
+                readElement.Indices is not [var readIndexExpression] || writeElement.Indices is not [var writeIndexExpression])
+                return Refuse("RAM controls or indices are ambiguous or do not preserve byte values.", source.Path);
+            if (!TryBindAddress(readIndexExpression, out IParameterSymbol? readAddress, out int readMask, out int readOffset))
+                return AddressRefusal(readIndexExpression);
+            if (!TryBindAddress(writeIndexExpression, out IParameterSymbol? writeAddress, out int writeMask, out int writeOffset))
+                return AddressRefusal(writeIndexExpression);
+            if (SymbolEqualityComparer.Default.Equals(readAddress, writeAddress))
+                return Refuse("RAM read and write addresses require distinct input formals.", source.Path);
             if (source.Path is null || source.Path.Length == 0)
                 return Refuse("RAM source path is absent.");
 
@@ -518,17 +592,28 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 argumentIds.Add(parameter, id);
                 instructions.Add(new(id, BehavioralOpcode.Argument, [], type, null, birOrigin, i));
             }
-            string Address(IParameterSymbol parameter, int mask, string role)
+            string Address(IParameterSymbol parameter, int mask, int offset, string role)
             {
+                string input = argumentIds[parameter];
+                if (offset != 0)
+                {
+                    string offsetLiteral = role + "_offset";
+                    string sum = role + "_offset_address";
+                    instructions.Add(new(offsetLiteral, BehavioralOpcode.Constant, [], intType,
+                        unchecked((uint)offset), birOrigin));
+                    instructions.Add(new(sum, BehavioralOpcode.Add, [input, offsetLiteral], intType,
+                        null, birOrigin) { EffectOrder = order++ });
+                    input = sum;
+                }
                 string literal = role + "_mask";
                 string address = role + "_address";
                 instructions.Add(new(literal, BehavioralOpcode.Constant, [], intType, mask, birOrigin));
                 instructions.Add(new(address, BehavioralOpcode.BitwiseAnd,
-                    [argumentIds[parameter], literal], intType, null, birOrigin) { EffectOrder = order++ });
+                    [input, literal], intType, null, birOrigin) { EffectOrder = order++ });
                 return address;
             }
-            string readIndex = Address(readAddress!, readMask, "read");
-            string writeIndex = Address(writeAddress!, writeMask, "write");
+            string readIndex = Address(readAddress!, readMask, readOffset, "read");
+            string writeIndex = Address(writeAddress!, writeMask, writeOffset, "write");
             BehavioralMemoryRegionTarget memoryTarget = new BehavioralMemoryRegionTarget(view.Id, region.Id, byteType, depth, 0, 0)
             {
                 InitialElements = initialBytes.ToArray().Select(value => (ulong)value).ToImmutableArray(),
@@ -597,11 +682,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("The RAM backend requires one ordered read/write pair on one logical target.", source.Path);
             projectedBoundary = boundary;
 
-            if (deferMaterialization)
+            if (deferMaterialization || readOffset != 0 || writeOffset != 0)
             {
                 string[] orderedInputPorts = parameters
                     .Select((parameter, ordinal) => ordinal == HoldOrdinal(boundary) ? "" : parameter.Name)
                     .ToArray();
+                if (!deferMaterialization)
+                    return PersistentStraightRamMaterializer.Materialize(boundary, orderedInputPorts,
+                        moduleName, semanticId, clockPort, readDataPort, toolchain, origin, cancellationToken);
                 cyclicCapture = new(boundary, orderedInputPorts, null, origin);
                 return new(true, null, []);
             }
@@ -652,48 +740,131 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             HwDesign design = new("hwir/v0.1", module.Id, [module], toolchain, []);
             return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
 
-            bool TryBindAddress(ImmutableArray<IOperation> indices, IParameterSymbol[] addressFormals,
-                int extent, out IParameterSymbol? address, out int mask)
+            HwValidationResult AddressRefusal(IOperation index) =>
+                Refuse("RAM index requires one signed Int32 input, an optional wrapping constant offset before masking, and an in-range mask.",
+                    source.Path, index.Syntax.SpanStart, index.Syntax.Span.Length);
+
+            bool TryBindAddress(IOperation index, out IParameterSymbol? address, out int mask, out int offset)
             {
                 address = null;
                 mask = -1;
-                if (indices is not [var index]) return false;
-                if (TryMaskedAddress(index, (ulong)extent, out address, out mask) &&
-                    addressFormals.Contains(address, SymbolEqualityComparer.Default)) return true;
-                if (addressHelpers is null) return false;
-
+                offset = 0;
+                if (TryMaskedAddress(index, (ulong)depth, out address, out mask) &&
+                    integers.Contains(address, SymbolEqualityComparer.Default)) return true;
                 int remaining = 128;
-                return Summarize(index, 0, out address, out mask) && mask >= 0 && mask < extent &&
-                    addressFormals.Contains(address, SymbolEqualityComparer.Default);
+                if (Summarize(index, 0, null) is not { Formal: { } formal, Bits: var bits, Offset: var delta, UnknownBits: 0 } ||
+                    bits < 0 || bits >= depth || !integers.Contains(formal, SymbolEqualityComparer.Default))
+                    return false;
+                address = formal;
+                mask = bits;
+                offset = delta;
+                return true;
 
-                bool Summarize(IOperation value, int nesting, out IParameterSymbol? parameter, out int bits)
+                RamAddressWord? Summarize(IOperation value, int nesting, Dictionary<ISymbol, RamAddressWord>? frame)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    parameter = null;
-                    bits = -1;
                     if (--remaining < 0 || nesting > 8 ||
-                        !TryStripAddressMasks(ref value, out bits, IsLiteralMask))
-                        return false;
+                        value.Type?.SpecialType != SpecialType.System_Int32)
+                        return null;
+                    if (value.ConstantValue is { HasValue: true, Value: int literal } && IsLiteralMask(value))
+                        return new(null, literal, 0);
+                    if (value is IParenthesizedOperation group)
+                        return Summarize(group.Operand, nesting, frame);
+                    if (value is IConversionOperation { OperatorMethod: null,
+                            Conversion: { IsIdentity: true, IsUserDefined: false } } conversion)
+                        return Summarize(conversion.Operand, nesting, frame);
                     if (value is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
                             Type.SpecialType: SpecialType.System_Int32 } direct })
+                        return frame is null ? new(direct, -1, 0) :
+                            frame.TryGetValue(direct, out var bound) ? bound : null;
+                    if (value is ILocalReferenceOperation local && frame is not null &&
+                        frame.TryGetValue(local.Local, out var stored))
+                        return stored;
+                    if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                            OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary)
                     {
-                        parameter = direct;
-                        return true;
+                        if (Summarize(binary.LeftOperand, nesting, frame) is not { } left ||
+                            Summarize(binary.RightOperand, nesting, frame) is not { } right)
+                            return null;
+                        return RamAddressWord.Combine(binary.OperatorKind, binary, left, right);
                     }
-                    if (value is not IInvocationOperation { Instance: null, Type.SpecialType: SpecialType.System_Int32,
-                            Arguments: [{ ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal, Value: var actual }] } call ||
-                        call.TargetMethod.Parameters is not [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } expected] ||
-                        !SymbolEqualityComparer.Default.Equals(formal, expected) ||
-                        !SymbolEqualityComparer.Default.Equals(actual.Type, expected.Type) ||
-                        !addressHelpers.TryGetValue(call.TargetMethod, out var expression) ||
-                        expression.Type?.SpecialType != SpecialType.System_Int32 ||
-                        !Summarize(expression, nesting + 1, out var returnedFormal, out int helperBits) ||
-                        !SymbolEqualityComparer.Default.Equals(returnedFormal, expected) ||
-                        !Summarize(actual, nesting + 1, out parameter, out int actualBits))
-                        return false;
-                    // This is an equality of Int32 words, independent of the address range proof.
-                    bits &= helperBits & actualBits;
-                    return true;
+                    if (value is not IInvocationOperation { Instance: null, Arguments.Length: >= 1 and <= 3 } call ||
+                        addressHelpers is null || !addressHelpers.TryGetValue(call.TargetMethod, out var expression))
+                        return null;
+
+                    // CollectStandaloneMemoryHelpers checked the exact by-value arguments.
+                    // Evaluate in source order but bind named arguments by symbol. The
+                    // callee cannot see or mutate the caller's locals.
+                    var callee = new Dictionary<ISymbol, RamAddressWord>(SymbolEqualityComparer.Default);
+                    IParameterSymbol? input = null;
+                    RamAddressWord argument = default;
+                    foreach (var actual in TransactionHelperFlow.Actuals(call))
+                    {
+                        if (actual.Parameter is not { Type.SpecialType: SpecialType.System_Int32 } formal ||
+                            Summarize(actual.Value, nesting + 1, frame) is not { } word) return null;
+                        if (word.Formal is not null)
+                        {
+                            if (input is not null) return null;
+                            input = formal;
+                            argument = word;
+                            word = new(formal, -1, 0);
+                        }
+                        if (!callee.TryAdd(formal, word)) return null;
+                    }
+                    if (SummarizeBody(expression, call.TargetMethod, nesting + 1, callee) is not { } result ||
+                        !SymbolEqualityComparer.Default.Equals(input, result.Formal)) return null;
+                    if (input is null) return result;
+                    // A callee's unknown positions remain unknown even if the
+                    // actual argument had zeros there before the call.
+                    var shifted = argument.AddOffset(result.Offset);
+                    return new(argument.Formal, (shifted.Bits & result.Bits) | result.UnknownBits, shifted.Offset,
+                        (shifted.UnknownBits & result.Bits) | result.UnknownBits);
+                }
+
+                RamAddressWord? SummarizeBody(IOperation body, IMethodSymbol method, int nesting,
+                    Dictionary<ISymbol, RamAddressWord> frame)
+                {
+                    if (body is not IBlockOperation block) return Summarize(body, nesting, frame);
+                    if (nesting > 8 || block.Operations.IsDefaultOrEmpty ||
+                        block.Operations[^1] is not IReturnOperation { ReturnedValue: { } result }) return null;
+                    foreach (var statement in block.Operations.Take(block.Operations.Length - 1))
+                    {
+                        if (--remaining < 0) return null;
+                        if (statement is IVariableDeclarationGroupOperation
+                            { Declarations: [{ Initializer: null, Declarators: var variables }] })
+                        {
+                            foreach (var variable in variables)
+                            {
+                                var local = variable.Symbol;
+                                if (local is not { RefKind: RefKind.None, IsConst: false,
+                                        Type.SpecialType: SpecialType.System_Int32 } ||
+                                    !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) ||
+                                    variable.Initializer is not { Value: var initializer } ||
+                                    Summarize(initializer, nesting, frame) is not { } initial || !frame.TryAdd(local, initial))
+                                    return null;
+                            }
+                        }
+                        else if (statement is IExpressionStatementOperation { Operation: ISimpleAssignmentOperation
+                                   { IsRef: false, Target: ILocalReferenceOperation target, Value: var rhs } } &&
+                                 frame.ContainsKey(target.Local) && Summarize(rhs, nesting, frame) is { } updated)
+                            frame[target.Local] = updated;
+                        else if (statement is IExpressionStatementOperation { Operation: ICompoundAssignmentOperation
+                                 { OperatorMethod: null, IsLifted: false, InConversion.IsIdentity: true,
+                                   OutConversion.IsIdentity: true, Target: ILocalReferenceOperation localTarget } update } &&
+                                 frame.TryGetValue(localTarget.Local, out var previous) &&
+                                 Summarize(update.Value, nesting, frame) is { } operand &&
+                                 RamAddressWord.Combine(update.OperatorKind, update, previous, operand) is { } next)
+                            frame[localTarget.Local] = next;
+                        else if (statement is IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
+                                 { OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                                   Target: ILocalReferenceOperation counter } step } &&
+                                 frame.TryGetValue(counter.Local, out var current) &&
+                                 (!step.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(step)))
+                            // Only a standalone update discards the prefix/postfix result.
+                            frame[counter.Local] = current.AddOffset(step.Kind == OperationKind.Increment ? 1 : -1);
+                        else return null;
+                    }
+                    return Summarize(result, nesting, frame);
                 }
 
                 // Fold only literal-derived constants so the helper proof does not

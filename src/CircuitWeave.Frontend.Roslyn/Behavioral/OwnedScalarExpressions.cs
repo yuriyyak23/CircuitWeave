@@ -608,7 +608,28 @@ internal static class OwnedScalarExpressions
         return new(branch, targets, yes, no);
     }
 
-    internal static ILocalReferenceOperation? UpdateTarget(IOperation operation) => operation switch
+    internal static ILocalReferenceOperation? UpdateTarget(IOperation operation) => UpdateTarget(operation, out _);
+
+    internal static ILocalReferenceOperation? UpdateTarget(IOperation operation, out bool checkedRangeProof)
+    {
+        checkedRangeProof = false;
+        var target = UpdateTargetWithoutRangeProof(operation);
+        if (target is not null) return target;
+
+        // Use the original lexical statement and its local definition. Caller
+        // bindings and the emitted SSA value cannot stand in for this proof.
+        var checkedTarget = operation switch
+        {
+            IIncrementOrDecrementOperation { IsChecked: true, Target: ILocalReferenceOperation local } => local,
+            ICompoundAssignmentOperation { IsChecked: true, Target: ILocalReferenceOperation local } => local,
+            _ => null
+        };
+        if (checkedTarget is null || !RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(operation)) return null;
+        checkedRangeProof = true;
+        return checkedTarget;
+    }
+
+    private static ILocalReferenceOperation? UpdateTargetWithoutRangeProof(IOperation operation) => operation switch
     {
         ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } set
             when SymbolEqualityComparer.Default.Equals(target.Type, set.Value.Type) => target,

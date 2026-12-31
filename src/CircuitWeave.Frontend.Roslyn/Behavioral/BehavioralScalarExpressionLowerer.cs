@@ -1344,7 +1344,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     internal void LowerLocalUpdate(IOperation operation)
     {
-        var target = OwnedScalarExpressions.UpdateTarget(operation);
+        var target = OwnedScalarExpressions.UpdateTarget(operation, out bool checkedRangeProof);
         if (target is null || target.Local.RefKind != RefKind.None || target.Local.IsConst ||
             !SymbolEqualityComparer.Default.Equals(target.Type, target.Local.Type) ||
             declaredLocals?.Contains(target.Local) != true)
@@ -1361,18 +1361,18 @@ internal sealed class BehavioralScalarExpressionLowerer(
         switch (operation)
         {
             case IIncrementOrDecrementOperation increment:
-                LowerLocalIncrement(increment);
+                LowerLocalIncrement(increment, checkedRangeProof);
                 return;
             case ICompoundAssignmentOperation unsignedPowerOfTwo
                 when SupportsUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo):
                 LowerLocalUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo);
                 return;
             case ICompoundAssignmentOperation signedPowerOfTwo
-                when SupportsSignedPowerOfTwoCompoundDivision(signedPowerOfTwo):
-                LowerLocalSignedPowerOfTwoCompoundDivision(signedPowerOfTwo);
+                when SupportsSignedPowerOfTwoCompoundDivision(signedPowerOfTwo, checkedRangeProof):
+                LowerLocalSignedPowerOfTwoCompoundDivision(signedPowerOfTwo, checkedRangeProof);
                 return;
-            case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift):
-                LowerLocalShift(shift);
+            case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift, checkedRangeProof):
+                LowerLocalShift(shift, checkedRangeProof);
                 return;
             case ICompoundAssignmentOperation safe when SupportsSafeConstantCompoundDivisionOrRemainder(safe):
                 LowerLocalSafeConstantCompoundDivisionOrRemainder(safe);
@@ -1383,12 +1383,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case ICompoundAssignmentOperation checkedDivision when SupportsSafeCheckedConstantCompoundDivisionOrRemainder(checkedDivision):
                 LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(checkedDivision);
                 return;
-            case ICompoundAssignmentOperation narrow when SupportsNarrowCompoundAssignment(narrow):
-                LowerLocalNarrowCompoundAssignment(narrow);
+            case ICompoundAssignmentOperation narrow when SupportsNarrowCompoundAssignment(narrow, checkedRangeProof):
+                LowerLocalNarrowCompoundAssignment(narrow, checkedRangeProof);
                 return;
             case ICompoundAssignmentOperation compound when
                 RoslynBehavioralScalarBuilder.ScalarType(target.Type) is { } type &&
-                (!compound.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) ||
+                (!compound.IsChecked || checkedRangeProof || RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) ||
                     RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(compound)) &&
                 BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode) &&
                 BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type):
