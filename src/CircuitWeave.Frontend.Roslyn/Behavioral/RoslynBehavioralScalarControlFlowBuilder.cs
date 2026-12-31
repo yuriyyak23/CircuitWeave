@@ -939,18 +939,24 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
                     constantTables: tables);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
-                bool HasIncomingRangeProof(ICompoundAssignmentOperation update, int updatePosition)
+                bool HasIncomingRangeProof(IOperation update, ImmutableArray<IOperation> operations, int updatePosition)
                 {
+                    IOperation? targetOperation = update switch
+                    {
+                        ICompoundAssignmentOperation compound => compound.Target,
+                        IIncrementOrDecrementOperation increment => increment.Target,
+                        _ => null
+                    };
                     if (predecessors is not [var first, var second] ||
                         SingleAssignment(first) is not { } left ||
                         SingleAssignment(second) is not { } right ||
-                        update.Target is not ILocalReferenceOperation target ||
+                        targetOperation is not ILocalReferenceOperation target ||
                         !current.ContainsKey(target.Local))
                         return false;
                     // The single assignment in each predecessor supplies the
                     // value used above to assemble the local's SSA inputs.
                     return RoslynScalarOperationFacts.IsSafeCheckedLocalArithmeticAtMerge(
-                        update, left, right, block.Operations, updatePosition);
+                        update, left, right, operations, updatePosition);
 
                     static ISimpleAssignmentOperation? SingleAssignment(BasicBlock predecessor) =>
                         predecessor is { BranchValue: null, ConditionalSuccessor: null, Operations: [var operation] }
@@ -998,12 +1004,15 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     IIncrementOrDecrementOperation? increment = operation switch
                     {
                         IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation value } => value,
-                        IIncrementOrDecrementOperation value => value,
                         _ => null
                     };
                     if (increment is not null)
                     {
-                        lowerer.LowerLocalIncrement(increment);
+                        bool checkedRangeProof = increment.IsChecked &&
+                            (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(
+                                increment, block.Operations, position) ||
+                             HasIncomingRangeProof(increment, block.Operations, position));
+                        lowerer.LowerLocalIncrement(increment, checkedRangeProof);
                         continue;
                     }
                     ICompoundAssignmentOperation? compoundAssignment = operation switch
@@ -1046,7 +1055,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         }
                         bool checkedRangeProof = RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(
                             compoundAssignment, block.Operations, position) ||
-                            HasIncomingRangeProof(compoundAssignment, position);
+                            HasIncomingRangeProof(compoundAssignment, block.Operations, position);
                         if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment, checkedRangeProof))
                         {
                             lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment, checkedRangeProof);
@@ -1164,6 +1173,15 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 out CfgReturnValueFailure failure))
                             return Refuse(CfgReturnProfile.RefusalReason(failure));
                         returnValues = values.Select(Lower).ToArray();
+                    }
+                    else if (plan.Value is IIncrementOrDecrementOperation { IsChecked: true } returnedUpdate)
+                    {
+                        var operations = block.Operations.Add(returnedUpdate);
+                        int position = operations.Length - 1;
+                        if (!RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(returnedUpdate, operations, position) &&
+                            !HasIncomingRangeProof(returnedUpdate, operations, position))
+                            return Refuse("Returned checked increment or decrement requires a proven local range.");
+                        returnValues = [lowerer.LowerCheckedReturnIncrement(returnedUpdate)];
                     }
                     else
                         returnValues = [Lower(plan.Value!)];

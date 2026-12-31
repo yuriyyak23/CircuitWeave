@@ -1381,10 +1381,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
         }
     }
 
-    internal void LowerLocalIncrement(IIncrementOrDecrementOperation increment)
+    internal void LowerLocalIncrement(IIncrementOrDecrementOperation increment, bool hasCheckedRangeProof = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (increment.OperatorMethod is not null || increment.IsChecked || increment.IsLifted ||
+        if (increment.OperatorMethod is not null || (increment.IsChecked && !hasCheckedRangeProof) || increment.IsLifted ||
             increment.Kind is not (OperationKind.Increment or OperationKind.Decrement) ||
             increment.Target is not ILocalReferenceOperation target ||
             target.Local.RefKind != RefKind.None || target.Local.IsConst ||
@@ -1394,7 +1394,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(target.Type) is not { IsBoolean: false } type ||
             !locals.TryGetValue(target.Local, out string? current))
             throw new BehavioralExpressionRefusalException(
-                "Increment or decrement requires an initialized by-value integer local and a built-in unchecked operator.");
+                "Increment or decrement requires an initialized by-value integer local and a built-in operator.");
+        if (increment.IsChecked && !hasCheckedRangeProof)
+            throw new BehavioralExpressionRefusalException(
+                "Checked increment or decrement requires an incoming range proof for the stored result.");
 
         BehavioralOpcode opcode = increment.Kind == OperationKind.Increment
             ? BehavioralOpcode.Add : BehavioralOpcode.Subtract;
@@ -1406,6 +1409,21 @@ internal sealed class BehavioralScalarExpressionLowerer(
         string updated = emit(opcode, [current, one], type, increment,
             null, null, null);
         locals[target.Local] = updated;
+    }
+
+    internal string LowerCheckedReturnIncrement(IIncrementOrDecrementOperation increment)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!increment.IsChecked || increment.Target is not ILocalReferenceOperation target ||
+            !locals.TryGetValue(target.Local, out string? previous))
+            throw new BehavioralExpressionRefusalException(
+                "A checked increment expression result requires an initialized local and a checked operation.");
+
+        // The caller supplies the range proof after CFG/preflight analysis. Keep
+        // the existing local lowering as the single source of scalar validation
+        // and update semantics, then select the expression value by C# form.
+        LowerLocalIncrement(increment, hasCheckedRangeProof: true);
+        return increment.IsPostfix ? previous : locals[target.Local];
     }
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)

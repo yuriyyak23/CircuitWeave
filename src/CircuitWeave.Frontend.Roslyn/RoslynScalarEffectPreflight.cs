@@ -223,6 +223,9 @@ public sealed class RoslynScalarEffectPreflight
         Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
         RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body,
             out var checkedMergeBranch, out var checkedMergeUpdates);
+        bool IsCheckedMergeUpdate(IOperation update) => checkedMergeUpdates.Any(statement =>
+            ReferenceEquals(RoslynScalarOperationFacts.UnwrapCheckedLocalUpdate(statement), update));
+
         void Visit(IOperation operation)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -254,6 +257,10 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IIncrementOrDecrementOperation increment:
                     if (requireBehavioralCfg && increment is
+                        { IsChecked: true, Parent: IExpressionStatementOperation or IReturnOperation } &&
+                        (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(increment) || IsCheckedMergeUpdate(increment)))
+                        break;
+                    if (requireBehavioralCfg && increment is
                         {
                             Parent: IExpressionStatementOperation, OperatorMethod: null,
                             IsChecked: false, IsLifted: false,
@@ -262,7 +269,7 @@ public sealed class RoslynScalarEffectPreflight
                         SymbolEqualityComparer.Default.Equals(increment.Type, updatedLocal.Local.Type))
                         break;
                     if (!ReferenceEquals(increment, boundedForIncrement))
-                        Error("HWR0410", "Expected an unchecked standalone integer local update or a proven loop increment.", operation);
+                        Error("HWR0410", "Expected a supported standalone integer local update, a proven checked update returned directly, or a proven loop increment.", operation);
                     break;
                 case ISwitchExpressionOperation selection when requireBehavioralCfg:
                     if (!Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection))
@@ -416,9 +423,7 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
                     if (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound)) break;
-                    if (checkedMergeUpdates.Any(statement =>
-                        ReferenceEquals(statement is IExpressionStatementOperation expression
-                            ? expression.Operation : statement, compound))) break;
+                    if (IsCheckedMergeUpdate(compound)) break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
@@ -486,7 +491,7 @@ public sealed class RoslynScalarEffectPreflight
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
                         conversion.IsChecked && !safeBuiltInConversion &&
                         !RoslynScalarOperationFacts.IsScalarIdentityConversion(conversion))
-                        Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
+                        Error("HWR0404", "Conversion must use supported built-in scalar types. Checked conversion also requires a range that fits the destination.", operation);
                     break;
                 case IUnaryOperation unary:
                     if (RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) ||
