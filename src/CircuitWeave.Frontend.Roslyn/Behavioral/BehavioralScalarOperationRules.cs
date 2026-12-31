@@ -162,7 +162,8 @@ internal static class BehavioralScalarOperationRules
 
     public static bool TryGetBuiltInConversion(IConversionOperation conversion,
         out BehavioralScalarType source, out BehavioralScalarType destination,
-        out BehavioralConversionKind kind)
+        out BehavioralConversionKind kind,
+        IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null)
     {
         source = null!;
         destination = null!;
@@ -173,7 +174,8 @@ internal static class BehavioralScalarOperationRules
         // Checked conversion can use the same bit transform only when the
         // source domain fits the destination or a range proof establishes safety.
         if (conversion.IsChecked && !CheckedConversionCannotOverflow(sourceType, destinationType) &&
-            !RoslynScalarOperationFacts.IsCheckedConversionRangeSafe(conversion, destinationType))
+            !RoslynScalarOperationFacts.IsCheckedConversionRangeSafe(conversion, destinationType,
+                ownedExpressions))
             return false;
         source = sourceType;
         destination = destinationType;

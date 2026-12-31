@@ -527,8 +527,14 @@ internal static class OwnedScalarExpressions
     }
 
     // Select evaluates both operands. Do not speculate calls, loads or faults.
-    internal static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op =>
-        op is IInvocationOperation or IPropertyReferenceOperation or IFieldReferenceOperation or
+    internal static bool Total(IOperation value) => Total(value, static _ => false);
+
+    // Callers with a stronger local proof may whitelist specific invocations while
+    // retaining every other totality restriction below.
+    internal static bool Total(IOperation value, Func<IInvocationOperation, bool> allowInvocation) =>
+        !value.DescendantsAndSelf().Any(op =>
+        op is IInvocationOperation invocation && !allowInvocation(invocation) ||
+        op is IPropertyReferenceOperation or IFieldReferenceOperation or
         IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
         op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
             !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) &&

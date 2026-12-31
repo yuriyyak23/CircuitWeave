@@ -352,8 +352,19 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             int depth = initialBytes.Length;
             HwMemoryRegionV1 region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
             HwMemoryViewV1 view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
+            IReadOnlyDictionary<IMethodSymbol, IOperation>? addressHelpers = null;
+            if (rootBody is not null && rootBody.DescendantsAndSelf().OfType<IInvocationOperation>().Any())
+            {
+                // A straight-line checkpoint binds one primary source digest.
+                // Keep all folded helper bodies inside that same pinned tree.
+                bool InPrimarySource(SyntaxTree tree) => ReferenceEquals(tree, syntax.SyntaxTree) &&
+                    owner.PinnedTrees.TryGetValue(source.Path, out string? pin) &&
+                    StringComparer.Ordinal.Equals(pin, exact.SourceDigest);
+                addressHelpers = CollectStandaloneMemoryHelpers(owner.Compilation, method, rootBody,
+                    InPrimarySource, cancellationToken);
+            }
             SourceMemorySsaReportV1 report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
-                cancellationToken, out ControlFlowGraph? graph, null, rootGraph);
+                cancellationToken, out ControlFlowGraph? graph, null, rootGraph, helpers: addressHelpers);
             if (!report.Analysis.Accepted || graph is null)
                 return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
@@ -646,8 +657,51 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             {
                 address = null;
                 mask = -1;
-                return indices is [var index] && TryMaskedAddress(index, (ulong)extent, out address, out mask) &&
+                if (indices is not [var index]) return false;
+                if (TryMaskedAddress(index, (ulong)extent, out address, out mask) &&
+                    addressFormals.Contains(address, SymbolEqualityComparer.Default)) return true;
+                if (addressHelpers is null) return false;
+
+                int remaining = 128;
+                return Summarize(index, 0, out address, out mask) && mask >= 0 && mask < extent &&
                     addressFormals.Contains(address, SymbolEqualityComparer.Default);
+
+                bool Summarize(IOperation value, int nesting, out IParameterSymbol? parameter, out int bits)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    parameter = null;
+                    bits = -1;
+                    if (--remaining < 0 || nesting > 8 ||
+                        !TryStripAddressMasks(ref value, out bits, IsLiteralMask))
+                        return false;
+                    if (value is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                            Type.SpecialType: SpecialType.System_Int32 } direct })
+                    {
+                        parameter = direct;
+                        return true;
+                    }
+                    if (value is not IInvocationOperation { Instance: null, Type.SpecialType: SpecialType.System_Int32,
+                            Arguments: [{ ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal, Value: var actual }] } call ||
+                        call.TargetMethod.Parameters is not [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } expected] ||
+                        !SymbolEqualityComparer.Default.Equals(formal, expected) ||
+                        !SymbolEqualityComparer.Default.Equals(actual.Type, expected.Type) ||
+                        !addressHelpers.TryGetValue(call.TargetMethod, out var expression) ||
+                        expression.Type?.SpecialType != SpecialType.System_Int32 ||
+                        !Summarize(expression, nesting + 1, out var returnedFormal, out int helperBits) ||
+                        !SymbolEqualityComparer.Default.Equals(returnedFormal, expected) ||
+                        !Summarize(actual, nesting + 1, out parameter, out int actualBits))
+                        return false;
+                    // This is an equality of Int32 words, independent of the address range proof.
+                    bits &= helperBits & actualBits;
+                    return true;
+                }
+
+                // Fold only literal-derived constants so the helper proof does not
+                // depend on a constant declaration outside the primary source pin.
+                static bool IsLiteralMask(IOperation value) => value.DescendantsAndSelf().All(operation =>
+                    operation is ILiteralOperation or IParenthesizedOperation or
+                    IUnaryOperation { OperatorMethod: null } or IBinaryOperation { OperatorMethod: null } or
+                    IConversionOperation { OperatorMethod: null, Conversion.IsUserDefined: false });
             }
 
             static ISimpleAssignmentOperation? GetWrite(IOperation? operation) => operation switch

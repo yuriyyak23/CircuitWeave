@@ -1738,9 +1738,11 @@ internal static class RoslynScalarOperationFacts
 
     // Called after the catalog has established a built-in integral conversion.
     // The range describes the operand's value; the lowerer still evaluates it.
-    internal static bool IsCheckedConversionRangeSafe(IConversionOperation conversion, BehavioralScalarType destination)
+    internal static bool IsCheckedConversionRangeSafe(IConversionOperation conversion, BehavioralScalarType destination,
+        IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null)
     {
-        if (!conversion.IsChecked || TryPromotedRange(conversion.Operand, allowLiteral: true) is not { } range)
+        if (!conversion.IsChecked || TryPromotedRange(conversion.Operand, allowLiteral: true,
+                compilation: conversion.SemanticModel?.Compilation, ownedExpressions: ownedExpressions) is not { } range)
             return false;
         var domain = IntegralDomain(destination);
         return range.Min >= domain.Min && range.Max <= domain.Max;
@@ -1754,14 +1756,20 @@ internal static class RoslynScalarOperationFacts
         _ => null
     } : null;
 
-    private static (BigInteger Min, BigInteger Max)? TryPromotedRange(IOperation operation, bool allowLiteral = false)
+    private static (BigInteger Min, BigInteger Max)? TryPromotedRange(IOperation operation, bool allowLiteral = false,
+        Compilation? compilation = null, IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null)
     {
         if (RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } target ||
             target.Width is not (32 or 64) && !(allowLiteral && target.Width is 8 or 16)) return null;
         int remaining = 128;
         int shiftResidues = 256;
         int bitwiseBudget = 65_536;
-        return Operand(operation, 0);
+        Dictionary<IParameterSymbol, (BigInteger Min, BigInteger Max)?>? formals = null;
+        Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? locals = null;
+        var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        bool helperCycle = false;
+        var provenRange = Operand(operation, 0);
+        return helperCycle ? null : provenRange;
 
         (BigInteger Min, BigInteger Max)? Operand(IOperation value, int depth)
         {
@@ -1773,9 +1781,12 @@ internal static class RoslynScalarOperationFacts
             {
                 return IntegralConstant(value) is { } n && n >= domain.Min && n <= domain.Max ? (n, n) : null;
             }
-            if (value is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } or
-                ILocalReferenceOperation { Local.RefKind: RefKind.None })
-                return domain;
+            if (value is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } formal)
+                return formals is not null && formals.TryGetValue(formal.Parameter, out var bound) ? bound ?? domain : domain;
+            if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
+                return locals is null ? domain : locals.GetValueOrDefault(local.Local);
+            if (value is IInvocationOperation invocation)
+                return HelperRange(invocation, depth);
             if (value is IConditionalOperation { IsRef: false, WhenFalse: { } no } choice &&
                 BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
                 choice.Condition.Type?.SpecialType == SpecialType.System_Boolean)
@@ -1884,6 +1895,622 @@ internal static class RoslynScalarOperationFacts
             var sourceDomain = IntegralDomain(source);
             var operandRange = Operand(conversion.Operand, depth + 1) ?? sourceDomain;
             return operandRange.Min >= domain.Min && operandRange.Max <= domain.Max ? operandRange : null;
+        }
+
+        (BigInteger Min, BigInteger Max)? HelperRange(IInvocationOperation call, int depth)
+        {
+            var method = call.TargetMethod;
+            if (depth > 8 || --remaining < 0 || !IsRangeHelperCall(call))
+                return null;
+            if (activeHelpers.Contains(method))
+            {
+                helperCycle = true;
+                return null;
+            }
+
+            var declaration = method.DeclaringSyntaxReferences[0];
+            IOperation? expression;
+            if (ownedExpressions is not null)
+            {
+                if (!ownedExpressions.TryGetValue(method, out expression)) return null;
+            }
+            else
+            {
+                if (compilation is null || !compilation.ContainsSyntaxTree(declaration.SyntaxTree) ||
+                    !SymbolEqualityComparer.Default.Equals(compilation.Assembly, method.ContainingAssembly))
+                    return null;
+                var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+                if (declaration.GetSyntax() is not MethodDeclarationSyntax syntax ||
+                    !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax), method) ||
+                    model.GetOperation(syntax) is not IMethodBodyOperation body)
+                    return null;
+                expression = OwnedScalarExpressions.SubstitutionBody(body.BlockBody ?? body.ExpressionBody, method);
+            }
+            if (expression is null) return null;
+
+            var bindings = new Dictionary<IParameterSymbol, (BigInteger Min, BigInteger Max)?>(SymbolEqualityComparer.Default);
+            foreach (var argument in call.Arguments)
+            {
+                if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } parameter } ||
+                    (uint)parameter.Ordinal >= (uint)method.Parameters.Length ||
+                    !SymbolEqualityComparer.Default.Equals(parameter, method.Parameters[parameter.Ordinal]) ||
+                    !SymbolEqualityComparer.Default.Equals(argument.Value.Type, parameter.Type) ||
+                    RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } type)
+                    return null;
+                // Boolean formals can select a branch. Both branches are considered,
+                // so no integral interval is needed for the boolean argument.
+                (BigInteger Min, BigInteger Max)? range = type.IsBoolean
+                    ? null : Operand(argument.Value, depth + 1) ?? IntegralDomain(type);
+                if (!bindings.TryAdd(parameter, range)) return null;
+            }
+            var callerFormals = formals;
+            var callerLocals = locals;
+            activeHelpers.Add(method);
+            formals = bindings;
+            locals = null;
+            try
+            {
+                return expression is IBlockOperation block
+                    ? BlockRange(block, method, depth + 1)
+                    : HelperValueRange(expression, method.ReturnType, depth + 1);
+            }
+            finally
+            {
+                formals = callerFormals;
+                locals = callerLocals;
+                activeHelpers.Remove(method);
+            }
+        }
+
+        // Some parts of an expression (such as a condition) need no interval,
+        // but their reads must still be valid in the current helper frame.
+        bool CanReadHelperValue(IOperation value) =>
+            OwnedScalarExpressions.Total(value, IsRangeHelperCall) &&
+            !value.DescendantsAndSelf().Any(op => op is IInvalidOperation ||
+                op is ILocalReferenceOperation reference && locals is not null &&
+                !locals.GetValueOrDefault(reference.Local).HasValue);
+
+        (BigInteger Min, BigInteger Max)? HelperValueRange(IOperation value, ITypeSymbol type, int depth) =>
+            SymbolEqualityComparer.Default.Equals(value.Type, type) && CanReadHelperValue(value)
+                ? Operand(value, depth) : null;
+
+        (BigInteger Min, BigInteger Max)? BlockRange(IBlockOperation block, IMethodSymbol method, int depth)
+        {
+            if (depth > 8 || block.Operations.IsDefaultOrEmpty ||
+                block.Operations.Length > OwnedScalarExpressions.MaxLocalSteps + 1)
+                return null;
+
+            var frame = new Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>(SymbolEqualityComparer.Default);
+            locals = frame;
+            int localSteps = OwnedScalarExpressions.MaxLocalSteps;
+            for (int i = 0; i < block.Operations.Length; i++)
+            {
+                var statement = block.Operations[i];
+                int planBudget = localSteps;
+                if (i == block.Operations.Length - 1 &&
+                    statement is IReturnOperation { ReturnedValue: { } result })
+                    return HelperValueRange(result, method.ReturnType, depth);
+                if (statement is IConditionalOperation guard && OwnedScalarExpressions.IsReturnGuard(guard) ||
+                    statement is IBlockOperation lexical && OwnedScalarExpressions.IsScopedReturnGuard(lexical) ||
+                    statement is ISwitchOperation dispatch && OwnedScalarExpressions.HasSwitchReturn(dispatch))
+                {
+                    var plan = OwnedScalarExpressions.PlanGuardSequence(block, i, method,
+                        new(frame.Keys, SymbolEqualityComparer.Default), ref planBudget);
+                    return plan is null ? null : ReturnRange(plan, depth);
+                }
+                if (i == block.Operations.Length - 1) return null;
+                OwnedScalarExpressions.LocalStep? step = statement switch
+                {
+                    IConditionalOperation branch =>
+                        OwnedScalarExpressions.PlanChoice(branch, method, ref planBudget) is { } choice
+                            ? new(statement, Nested: choice) : null,
+                    IBlockOperation scope =>
+                        OwnedScalarExpressions.PlanLocalScope(scope, method,
+                            new(frame.Keys, SymbolEqualityComparer.Default), ref planBudget) is { } steps
+                            ? new(statement, Scope: steps) : null,
+                    ISwitchOperation selection =>
+                        OwnedScalarExpressions.PlanSwitch(selection, method,
+                            new(frame.Keys, SymbolEqualityComparer.Default), ref planBudget, 1) is { } plan
+                            ? new(statement, Switch: plan) : null,
+                    IExpressionStatementOperation expression => new(expression.Operation),
+                    _ => new(statement)
+                };
+                if (step is null || !ApplyStep(step, depth)) return null;
+            }
+            return null;
+
+            (BigInteger Min, BigInteger Max)? ReturnRange(OwnedScalarExpressions.ReturnTree node, int stepDepth)
+            {
+                if (stepDepth > 8 || --remaining < 0) return null;
+                var parent = locals!;
+                locals = new(parent, SymbolEqualityComparer.Default);
+                try
+                {
+                    (BigInteger Min, BigInteger Max)? exits = null;
+                    if (node.ContinuingArm is { } continuing)
+                    {
+                        if (ForkPartial(continuing, stepDepth + 1, out exits) is not { } child) return null;
+                        Project(child);
+                    }
+                    // Continuation statements precede entry into the suffix's own block.
+                    if (!ApplySteps(node.AfterBranch, stepDepth) || !ApplySteps(node.Prefix, stepDepth)) return null;
+
+                    (BigInteger Min, BigInteger Max)? result;
+                    if (node.ScopedContinuation is { } scope)
+                    {
+                        if (ForkPartial(scope.Body, stepDepth + 1, out var scopedExits) is not { } child)
+                            return null;
+                        exits = Hull(exits, scopedExits);
+                        Project(child);
+                        if (!ApplySteps(scope.AfterBlock, stepDepth)) return null;
+                        result = ReturnRange(scope.Suffix, stepDepth + 1);
+                    }
+                    else if (node.ScopedReturn is { } scopedReturn)
+                    {
+                        result = ReturnRange(scopedReturn, stepDepth + 1);
+                    }
+                    else if (node.Switch is { } dispatch)
+                    {
+                        if (!SwitchRange(dispatch.Plan, stepDepth, out var switchReturns, out var continuingFrame))
+                            return null;
+                        if (dispatch.Suffix is null)
+                            return continuingFrame is null && switchReturns is not null ? Hull(exits, switchReturns) : null;
+                        if (continuingFrame is null) return null;
+                        exits = Hull(exits, switchReturns);
+                        Project(continuingFrame);
+                        result = ReturnRange(dispatch.Suffix, stepDepth + 1);
+                    }
+                    else if (node.Join is not null || node.Yes is not null || node.No is not null)
+                    {
+                        if (node.Value is not IConditionalOperation guard || !CanReadHelperValue(guard.Condition))
+                            return null;
+                        if (node.Join is { } join)
+                        {
+                            if (ForkPartial(join.Left, stepDepth + 1, out var leftExits) is not { } left ||
+                                ForkPartial(join.Right, stepDepth + 1, out var rightExits) is not { } right)
+                                return null;
+                            exits = Hull(exits, Hull(leftExits, rightExits));
+                            Merge(left, right);
+                            result = ReturnRange(join.Suffix, stepDepth + 1);
+                        }
+                        else
+                        {
+                            if (node.Yes is null || node.No is null ||
+                                ReturnRange(node.Yes, stepDepth + 1) is not { } yes ||
+                                ReturnRange(node.No, stepDepth + 1) is not { } no)
+                                return null;
+                            result = Hull(yes, no);
+                        }
+                    }
+                    else
+                    {
+                        result = HelperValueRange(node.Value, method.ReturnType, stepDepth);
+                    }
+                    // An unproved continuation must never be treated as an absent exit.
+                    return result is null ? null : Hull(exits, result);
+                }
+                finally
+                {
+                    locals = parent;
+                }
+            }
+
+            Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? ForkPartial(
+                OwnedScalarExpressions.PartialArm arm, int stepDepth, out (BigInteger Min, BigInteger Max)? exits)
+            {
+                exits = null;
+                if (stepDepth > 8) return null;
+                var parent = locals!;
+                var child = new Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>(parent,
+                    SymbolEqualityComparer.Default);
+                locals = child;
+                try
+                {
+                    foreach (var branch in arm.Exits)
+                    {
+                        if (--remaining < 0 || !ApplySteps(branch.Before, stepDepth)) return null;
+                        switch (branch)
+                        {
+                            case OwnedScalarExpressions.PartialScope scope:
+                                if (ForkPartial(scope.Body, stepDepth + 1, out var scopeExits) is not { } scoped)
+                                    return null;
+                                exits = Hull(exits, scopeExits);
+                                Project(scoped);
+                                break;
+                            case OwnedScalarExpressions.NestedJoin join:
+                                if (!CanReadHelperValue(join.Guard.Condition) ||
+                                    ForkPartial(join.Left, stepDepth + 1, out var leftExits) is not { } left ||
+                                    ForkPartial(join.Right, stepDepth + 1, out var rightExits) is not { } right)
+                                    return null;
+                                exits = Hull(exits, Hull(leftExits, rightExits));
+                                Merge(left, right);
+                                break;
+                            case OwnedScalarExpressions.PartialExit exit:
+                                if (!CanReadHelperValue(exit.Guard.Condition) ||
+                                    ReturnRange(exit.Result, stepDepth + 1) is not { } returned ||
+                                    ForkPartial(exit.Continuing, stepDepth + 1, out var nestedExits) is not { } continuing)
+                                    return null;
+                                exits = Hull(Hull(exits, returned), nestedExits);
+                                Project(continuing);
+                                break;
+                            case OwnedScalarExpressions.PartialSwitch dispatch:
+                                if (!SwitchRange(dispatch.Plan, stepDepth + 1, out var switchReturns,
+                                        out var continuingFrame) || continuingFrame is null)
+                                    return null;
+                                exits = Hull(exits, switchReturns);
+                                Project(continuingFrame);
+                                break;
+                            default:
+                                return null;
+                        }
+                    }
+                    return ApplySteps(arm.Tail, stepDepth) ? child : null;
+                }
+                finally
+                {
+                    locals = parent;
+                }
+            }
+
+            bool SwitchRange(OwnedScalarExpressions.LocalSwitch plan, int stepDepth,
+                out (BigInteger Min, BigInteger Max)? returns,
+                out Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? continuing)
+            {
+                returns = null;
+                continuing = null;
+                if (stepDepth > 8 || --remaining < 0 || !CanReadHelperValue(plan.Selection.Value))
+                    return false;
+
+                var incoming = locals!;
+                var breakFrames = new List<Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>>();
+                // Without a default, the selector can miss all the labels.
+                if (!plan.Arms.Any(arm => arm.Section.HasDefault)) breakFrames.Add(incoming);
+                foreach (var (section, body) in plan.Arms)
+                {
+                    if (--remaining < 0 || section.Labels.Any(label => !CanReadHelperValue(label)) ||
+                        !SectionRange(body, stepDepth + 1, breakFrames, ref returns, out var sectionFrame))
+                        return false;
+                    switch (section.Exit)
+                    {
+                        case IBranchOperation { BranchKind: BranchKind.Break } branch
+                            when sectionFrame is not null &&
+                                SymbolEqualityComparer.Default.Equals(branch.Target, plan.Selection.ExitLabel):
+                            breakFrames.Add(sectionFrame);
+                            break;
+                        case IReturnOperation { ReturnedValue: { } value } when sectionFrame is not null:
+                            if (SectionValueRange(sectionFrame, value, stepDepth + 1) is not { } range)
+                                return false;
+                            returns = Hull(returns, range);
+                            break;
+                        case IConditionalOperation or IBlockOperation or ISwitchOperation when sectionFrame is null:
+                            // The section body has already accounted for every exit of this tail.
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+                if (breakFrames.Count == 0) return true;
+
+                // Only outer symbols from continuing paths reach the common suffix.
+                continuing = new(SymbolEqualityComparer.Default);
+                foreach (var local in incoming.Keys)
+                {
+                    var range = breakFrames[0][local];
+                    for (int i = 1; i < breakFrames.Count && range is not null; i++)
+                        range = breakFrames[i][local] is { } next ? Hull(range, next) : null;
+                    continuing.Add(local, range);
+                }
+                return true;
+            }
+
+            bool SectionRange(OwnedScalarExpressions.SectionBody body, int stepDepth,
+                List<Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>> breaks,
+                ref (BigInteger Min, BigInteger Max)? returns,
+                out Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? continuing)
+            {
+                continuing = null;
+                if (stepDepth > 8) return false;
+                var parent = locals!;
+                locals = new(parent, SymbolEqualityComparer.Default);
+                try
+                {
+                    foreach (var point in body.Breaks)
+                    {
+                        if (--remaining < 0 ||
+                            ForkPartial(point.Prefix, stepDepth, out var prefixReturns) is not { } prefix)
+                            return false;
+                        returns = Hull(returns, prefixReturns);
+                        locals = prefix;
+                        switch (point)
+                        {
+                            case OwnedScalarExpressions.BreakPoint direct:
+                                if (!CanReadHelperValue(direct.Guard.Condition) ||
+                                    Fork(direct.Taken, stepDepth + 1) is not { } taken ||
+                                    Fork(direct.Continuing, stepDepth + 1) is not { } next)
+                                    return false;
+                                breaks.Add(taken);
+                                Project(next);
+                                break;
+                            case OwnedScalarExpressions.NestedBreakPoint nested:
+                                if (!CanReadHelperValue(nested.Guard.Condition) ||
+                                    !SectionRange(nested.Yes, stepDepth + 1, breaks, ref returns, out var yes) ||
+                                    !SectionRange(nested.No, stepDepth + 1, breaks, ref returns, out var no))
+                                    return false;
+                                if (yes is not null && no is not null) Merge(yes, no);
+                                else if ((yes ?? no) is { } onePath) Project(onePath);
+                                else return !body.CanContinue;
+                                break;
+                            case OwnedScalarExpressions.ScopedSectionPoint scoped:
+                                if (!SectionRange(scoped.Body, stepDepth + 1, breaks, ref returns, out var scope))
+                                    return false;
+                                if (scope is null) return !body.CanContinue;
+                                Project(scope);
+                                break;
+                            case OwnedScalarExpressions.NestedSwitchPoint dispatch:
+                                // Its break edges leave only the inner switch.
+                                if (!SwitchRange(dispatch.Plan, stepDepth + 1, out var switchReturns,
+                                        out var innerContinuation))
+                                    return false;
+                                returns = Hull(returns, switchReturns);
+                                if (innerContinuation is null) return !body.CanContinue;
+                                Project(innerContinuation);
+                                break;
+                            default:
+                                return false;
+                        }
+                    }
+
+                    if (ForkPartial(body.Tail, stepDepth, out var tailReturns) is not { } tail)
+                        return false;
+                    returns = Hull(returns, tailReturns);
+                    if (body.EndsInBreak)
+                    {
+                        breaks.Add(tail);
+                        return true;
+                    }
+                    if (body.ReturnedValue is { } value)
+                    {
+                        if (SectionValueRange(tail, value, stepDepth) is not { } range) return false;
+                        returns = Hull(returns, range);
+                        return true;
+                    }
+                    if (!body.CanContinue) return false;
+                    continuing = tail;
+                    return true;
+                }
+                finally
+                {
+                    locals = parent;
+                }
+            }
+
+            (BigInteger Min, BigInteger Max)? SectionValueRange(
+                Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?> frame, IOperation value, int stepDepth)
+            {
+                var parent = locals;
+                locals = frame;
+                try
+                {
+                    return HelperValueRange(value, method.ReturnType, stepDepth);
+                }
+                finally
+                {
+                    locals = parent;
+                }
+            }
+
+            void Project(Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?> child)
+            {
+                var current = locals!;
+                foreach (var (local, range) in child)
+                    if (current.ContainsKey(local)) current[local] = range;
+            }
+
+            void Merge(Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?> left,
+                Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?> right)
+            {
+                var current = locals!;
+                foreach (var (local, onLeft) in left)
+                    if (current.ContainsKey(local))
+                        current[local] = onLeft is { } a && right[local] is { } b ? Hull(a, b) : null;
+            }
+
+            static (BigInteger Min, BigInteger Max)? Hull((BigInteger Min, BigInteger Max)? a,
+                (BigInteger Min, BigInteger Max)? b) =>
+                a is { } left && b is { } right
+                    ? (BigInteger.Min(left.Min, right.Min), BigInteger.Max(left.Max, right.Max))
+                    : a ?? b;
+
+            bool ApplySteps(IReadOnlyList<OwnedScalarExpressions.LocalStep>? steps, int stepDepth)
+            {
+                if (steps is null) return true;
+                foreach (var step in steps)
+                    if (!ApplyStep(step, stepDepth)) return false;
+                return true;
+            }
+
+            bool ApplyStep(OwnedScalarExpressions.LocalStep step, int stepDepth)
+            {
+                var current = locals!;
+                if (stepDepth > 8 || --remaining < 0 || --localSteps < 0) return false;
+                if (step.Nested is { } choice)
+                {
+                    if (choice.Targets.Any(local => !current.ContainsKey(local)) ||
+                        !CanReadHelperValue(choice.Branch.Condition) ||
+                        Fork(choice.Yes, stepDepth + 1) is not { } yes ||
+                        Fork(choice.No, stepDepth + 1) is not { } no)
+                        return false;
+
+                    // An unchanged value comes from the incoming frame. A local
+                    // without an assigned value on either path stays unreadable.
+                    foreach (var target in choice.Targets)
+                        current[target] = yes[target] is { } left && no[target] is { } right
+                            ? (BigInteger.Min(left.Min, right.Min), BigInteger.Max(left.Max, right.Max))
+                            : null;
+                    return true;
+                }
+                if (step.Switch is { } dispatch)
+                {
+                    if (!SwitchRange(dispatch, stepDepth, out var switchReturns, out var continuingFrame) ||
+                        switchReturns is not null || continuingFrame is null)
+                        return false;
+                    Project(continuingFrame);
+                    return true;
+                }
+                if (step.Scope is { } scope)
+                {
+                    if (Fork(scope, stepDepth + 1) is not { } child) return false;
+                    Project(child);
+                    return true;
+                }
+                if (step.Operation is IVariableDeclarationGroupOperation
+                    { Declarations: [{ Initializer: null, Declarators: var variables }] })
+                {
+                    if (variables.IsDefaultOrEmpty) return false;
+                    // The statement debit covers the first declarator.
+                    localSteps -= variables.Length - 1;
+                    remaining -= variables.Length - 1;
+                    if (localSteps < 0 || remaining < 0) return false;
+                    foreach (var variable in variables)
+                    {
+                        var local = variable.Symbol;
+                        if (local is not { RefKind: RefKind.None, IsConst: false } ||
+                            !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) ||
+                            RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { IsBoolean: false })
+                            return false;
+
+                        // A declaration reserves a symbol. Only a successful initializer
+                        // or assignment publishes a value for subsequent reads.
+                        (BigInteger Min, BigInteger Max)? range = null;
+                        if (variable.Initializer is { Value: var initializer })
+                        {
+                            range = HelperValueRange(initializer, local.Type, stepDepth);
+                            if (range is null) return false;
+                        }
+                        if (!current.TryAdd(local, range)) return false;
+                    }
+                    return true;
+                }
+                if (step.Operation is ICompoundAssignmentOperation update)
+                    return ApplyCompound(update, stepDepth);
+                if (step.Operation is not ISimpleAssignmentOperation
+                    { IsRef: false, Target: ILocalReferenceOperation { Local: var targetLocal }, Value: var rhs } ||
+                    !current.ContainsKey(targetLocal) ||
+                    HelperValueRange(rhs, targetLocal.Type, stepDepth) is not { } assigned)
+                    return false;
+                current[targetLocal] = assigned;
+                return true;
+            }
+
+            bool ApplyCompound(ICompoundAssignmentOperation update, int stepDepth)
+            {
+                var current = locals!;
+                if (OwnedScalarExpressions.UpdateTarget(update) is not
+                        { Local: { RefKind: RefKind.None, IsConst: false } local } target ||
+                    !SymbolEqualityComparer.Default.Equals(local.Type, target.Type) ||
+                    !SymbolEqualityComparer.Default.Equals(local.Type, update.Type) ||
+                    current.GetValueOrDefault(local) is not { } previous ||
+                    RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { IsBoolean: false } storage ||
+                    RoslynBehavioralScalarBuilder.ScalarType(update.Value.Type) is not { IsBoolean: false } rightType ||
+                    !CanReadHelperValue(update.Value))
+                    return false;
+
+                bool shift = BehavioralScalarExpressionLowerer.SupportsCompoundShift(update);
+                var promoted = storage;
+                if (storage.Width is 8 or 16)
+                {
+                    if (!shift && !BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update))
+                        return false;
+                    promoted = rightType;
+                }
+                else if (storage.Width is not (32 or 64) ||
+                         update.InConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+                         update.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+                         !shift && !SymbolEqualityComparer.Default.Equals(local.Type, update.Value.Type))
+                    return false;
+
+                // The old binding is still visible while evaluating the RHS.
+                if (Operand(update.Value, stepDepth) is not { } right) return false;
+                var domain = IntegralDomain(storage);
+                var op = update.OperatorKind;
+                (BigInteger Min, BigInteger Max) result;
+                if (shift)
+                {
+                    if (!OwnedConstantLookup.TryShiftRange(op, previous, right, promoted,
+                            ref shiftResidues, CancellationToken.None, out result))
+                        return false;
+                }
+                else if (op is BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder)
+                {
+                    if (!IsRangeTrackedCompoundDivision(update) ||
+                        IntegralConstant(update.Value) is not { } divisor || divisor.IsZero ||
+                        divisor == -BigInteger.One && previous.Min == domain.Min)
+                        return false;
+                    if (op == BinaryOperatorKind.Divide)
+                    {
+                        BigInteger a = previous.Min / divisor, b = previous.Max / divisor;
+                        result = (BigInteger.Min(a, b), BigInteger.Max(a, b));
+                    }
+                    else result = ConstantRemainderBounds(previous, BigInteger.Abs(divisor));
+                }
+                else if (op is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr)
+                {
+                    if (ReadsSameLocal(update.Value, local, storage))
+                        result = op == BinaryOperatorKind.ExclusiveOr ? (BigInteger.Zero, BigInteger.Zero) : previous;
+                    else if (!OwnedConstantLookup.TryTypedBitwiseRange(op, previous, right, promoted,
+                                 ref bitwiseBudget, CancellationToken.None, out result))
+                        return false;
+                }
+                else if (op is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
+                {
+                    result = ReadsSameLocal(update.Value, local, storage) ? op switch
+                    {
+                        BinaryOperatorKind.Subtract => (BigInteger.Zero, BigInteger.Zero),
+                        BinaryOperatorKind.Multiply => SquareBounds(previous),
+                        _ => ArithmeticBounds(op, previous, previous)
+                    } : ArithmeticBounds(op, previous, right);
+                }
+                else return false;
+
+                if (result.Min < domain.Min || result.Max > domain.Max)
+                {
+                    if (update.IsChecked) return false;
+                    // Closing a narrow write after Int32 promotion keeps the same low bits,
+                    // even if the intermediate unchecked Int32 operation also wraps.
+                    result = TruncateInterval(result, storage, domain);
+                }
+                current[local] = result;
+                return true;
+            }
+
+            Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? Fork(
+                IReadOnlyList<OwnedScalarExpressions.LocalStep> steps, int stepDepth)
+            {
+                var parent = locals!;
+                var child = new Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>(parent,
+                    SymbolEqualityComparer.Default);
+                locals = child;
+                try
+                {
+                    return ApplySteps(steps, stepDepth) ? child : null;
+                }
+                finally
+                {
+                    locals = parent;
+                }
+            }
+        }
+
+        static bool IsRangeHelperCall(IInvocationOperation call)
+        {
+            var method = call.TargetMethod;
+            return call.Instance is null && method.IsStatic && !method.IsGenericMethod &&
+                !method.IsVirtual && !method.IsAbstract && !method.IsExtern && !method.IsAsync &&
+                !method.ReturnsByRef && !method.ReturnsByRefReadonly &&
+                method.DeclaringSyntaxReferences.Length == 1 &&
+                method.Parameters.Length == call.Arguments.Length && method.Parameters.Length <= 64 &&
+                method.Parameters.All(parameter => parameter.RefKind == RefKind.None) &&
+                SymbolEqualityComparer.Default.Equals(method.ReturnType, call.Type);
         }
     }
 

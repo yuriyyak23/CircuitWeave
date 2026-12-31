@@ -84,10 +84,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 return Refuse("Memory analysis requires one compilable pinned owner.");
             ExactRoslynMethodResolution exact = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
-            return AnalyzeResolvedMemory(exact, owner.Compilation, parameterOrdinal, region, view, cancellationToken);
+            var validatedTrees = new HashSet<SyntaxTree>();
+            var paths = new HashSet<string>(StringComparer.Ordinal);
+            bool PinSource(SyntaxTree tree)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (validatedTrees.Contains(tree)) return true;
+                string path = tree.FilePath.Replace('\\', '/');
+                if (!owner.Compilation.ContainsSyntaxTree(tree) ||
+                    !owner.PinnedTrees.TryGetValue(path, out string? pin) ||
+                    !StringComparer.Ordinal.Equals(RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree), pin) ||
+                    !paths.Add(path)) return false;
+                validatedTrees.Add(tree);
+                return true;
+            }
+            return AnalyzeResolvedMemory(exact, owner.Compilation, parameterOrdinal, region, view, cancellationToken,
+                out _, admittedMemoryParameters: null, pinStandaloneHelperSource: PinSource);
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or
-            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or InvalidDataException or
+            Behavioral.BehavioralExpressionRefusalException or BoundedRoslynCandidateException or ArgumentException or
+            InvalidOperationException or InvalidDataException or
             BadImageFormatException or OverflowException)
         {
             return Refuse(exception.Message);
@@ -771,16 +787,81 @@ public sealed partial class BoundedRoslynHardwareFrontend
         new(null, null, null, null, "Unavailable", [], new([], [], new Dictionary<string, string>(),
             new Dictionary<string, string>(), [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
 
-    private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
-        Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
-        CancellationToken cancellationToken) =>
-        AnalyzeResolvedMemory(exact, compilation, parameterOrdinal, region, view, cancellationToken, out _);
+    private static IReadOnlyDictionary<IMethodSymbol, IOperation> CollectStandaloneMemoryHelpers(
+        Compilation compilation, IMethodSymbol method, IMethodBodyOperation body,
+        Func<SyntaxTree, bool> pinSource, CancellationToken token)
+    {
+        if (!pinSource(body.Syntax.SyntaxTree))
+            throw new Behavioral.BehavioralExpressionRefusalException("Missing or stale memory source pin.");
 
-    private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
-        Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
-        CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph)
-        => AnalyzeResolvedMemory(exact, compilation, parameterOrdinal, region, view, cancellationToken,
-            out analyzedGraph, null);
+        var helpers = Behavioral.OwnedScalarExpressions.Collect(compilation, body, pinSource, token,
+            isHandledRootIntrinsic: call => TransactionArrayCopy.IsFrameworkCopy(call, compilation));
+        var active = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var depths = new Dictionary<IMethodSymbol, int>(SymbolEqualityComparer.Default);
+        var preflight = new RoslynScalarEffectPreflight();
+
+        foreach (var helper in helpers.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!SymbolEqualityComparer.Default.Equals(helper.ContainingType, method.ContainingType) ||
+                helper.ContainingType.StaticConstructors.Any(constructor => !constructor.IsImplicitlyDeclared) ||
+                helper.DeclaringSyntaxReferences.Single().GetSyntax(token) is not
+                    Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax syntax)
+                throw new Behavioral.BehavioralExpressionRefusalException(
+                    "Memory helpers must be scalar methods of the same pinned type without an explicit static constructor.");
+
+            // The memory visitor counts argument effects and does not visit scalar callees.
+            var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+            if (!SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), helper) ||
+                model.GetOperation(syntax, token) is not IMethodBodyOperation helperBody ||
+                !preflight.AnalyzeCore(helper, helperBody, token, null, requireBehavioralCfg: true).SafeSubset)
+                throw new Behavioral.BehavioralExpressionRefusalException("Unsupported effects in a pinned memory helper.");
+            if (Depth(helper) > 8)
+                throw new Behavioral.BehavioralExpressionRefusalException("Memory helper depth exceeds eight.");
+        }
+        foreach (var call in body.DescendantsAndSelf().OfType<IInvocationOperation>())
+        {
+            token.ThrowIfCancellationRequested();
+            if (helpers.ContainsKey(call.TargetMethod)) RequireExactArguments(call);
+        }
+        return helpers;
+
+        int Depth(IMethodSymbol helper)
+        {
+            token.ThrowIfCancellationRequested();
+            if (depths.TryGetValue(helper, out int known)) return known;
+            if (!active.Add(helper))
+                throw new Behavioral.BehavioralExpressionRefusalException("Recursive memory helpers are unsupported.");
+            int depth = 1;
+            foreach (var call in helpers[helper].DescendantsAndSelf().OfType<IInvocationOperation>())
+            {
+                if (!helpers.ContainsKey(call.TargetMethod))
+                    throw new Behavioral.BehavioralExpressionRefusalException("A memory helper call lacks a pinned scalar body.");
+                RequireExactArguments(call);
+                depth = Math.Max(depth, 1 + Depth(call.TargetMethod));
+            }
+            active.Remove(helper);
+            depths.Add(helper, depth);
+            return depth;
+        }
+
+        static void RequireExactArguments(IInvocationOperation call)
+        {
+            var parameters = call.TargetMethod.Parameters;
+            var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+            if (call.Instance is not null || call.Arguments.Length != parameters.Length)
+                throw new Behavioral.BehavioralExpressionRefusalException("Expected exact by-value arguments in a memory helper call.");
+            foreach (var argument in call.Arguments)
+            {
+                if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal } ||
+                    (uint)formal.Ordinal >= (uint)parameters.Length ||
+                    !SymbolEqualityComparer.Default.Equals(parameters[formal.Ordinal], formal) ||
+                    !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type) || !seen.Add(formal))
+                    throw new Behavioral.BehavioralExpressionRefusalException(
+                        "Expected exact by-value arguments in a memory helper call.");
+            }
+        }
+    }
 
     // Multi-image extraction runs the same source CFG once per explicitly declared
     // array image. Reads/writes through the other admitted formals are ignored in
@@ -791,7 +872,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null,
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
         Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null,
-        Dictionary<IInvocationOperation, int>? copyBounds = null)
+        Dictionary<IInvocationOperation, int>? copyBounds = null,
+        Func<SyntaxTree, bool>? pinStandaloneHelperSource = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
@@ -817,6 +899,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 compilation.GetSemanticModel(declaration.SyntaxTree)
                     .GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
                 return Refuse("Memory access body is unavailable or not bound to the exact selected method.");
+
+            if (pinStandaloneHelperSource is not null && body.DescendantsAndSelf().OfType<IInvocationOperation>()
+                    .Any(call => !TransactionArrayCopy.IsFrameworkCopy(call, compilation)))
+                helpers = CollectStandaloneMemoryHelpers(compilation, method, body, pinStandaloneHelperSource, cancellationToken);
 
             ControlFlowGraph graph = sharedGraph ?? ControlFlowGraph.Create(body, cancellationToken);
             BasicBlock entry = graph.Blocks.SingleOrDefault(block => block.Kind == BasicBlockKind.Entry)
@@ -1493,31 +1579,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         address = null;
         mask = -1;
-        // Fold built-in int masks around one formal. A sparse mask is a safe
-        // range bound for SSA and is materialized as an exact HWIR AND operation.
-        int bits = -1;
-        while (true)
-        {
-            if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
-            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } identity)
-            {
-                index = identity.Operand;
-                continue;
-            }
-            if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
-                IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) break;
-            if (bitwise.RightOperand.ConstantValue is { HasValue: true, Value: int right })
-            {
-                bits &= right;
-                index = bitwise.LeftOperand;
-            }
-            else if (bitwise.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
-            {
-                bits &= left;
-                index = bitwise.RightOperand;
-            }
-            else return false;
-        }
+        if (!TryStripAddressMasks(ref index, out int bits)) return false;
         if (index is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
                 Type.SpecialType: SpecialType.System_Int32 } formal } && bits >= 0 && (ulong)bits < extent)
         {
@@ -1531,6 +1593,39 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 Type.SpecialType: SpecialType.System_Int32 } } &&
             !(allowExpression && IsPureIntExpression(index))) return false;
         mask = bits;
+        return true;
+    }
+
+    private static bool TryStripAddressMasks(ref IOperation index, out int bits,
+        Func<IOperation, bool>? isAllowedConstant = null)
+    {
+        // Fold built-in int masks around one formal. A sparse mask is a safe
+        // range bound for SSA and is materialized as an exact HWIR AND operation.
+        bits = -1;
+        while (true)
+        {
+            if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
+            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } identity)
+            {
+                index = identity.Operand;
+                continue;
+            }
+            if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
+                IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) break;
+            if (bitwise.RightOperand.ConstantValue is { HasValue: true, Value: int right } &&
+                isAllowedConstant?.Invoke(bitwise.RightOperand) != false)
+            {
+                bits &= right;
+                index = bitwise.LeftOperand;
+            }
+            else if (bitwise.LeftOperand.ConstantValue is { HasValue: true, Value: int left } &&
+                isAllowedConstant?.Invoke(bitwise.LeftOperand) != false)
+            {
+                bits &= left;
+                index = bitwise.RightOperand;
+            }
+            else return false;
+        }
         return true;
     }
 

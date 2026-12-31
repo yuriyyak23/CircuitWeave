@@ -140,7 +140,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(BehavioralOpcode.Constant, [], type, literalConversion,
                     ConstantBits(literalConversion.ConstantValue.Value!, type), null, null);
             case IConversionOperation conversion when BehavioralScalarOperationRules.TryGetBuiltInConversion(
-                conversion, out _, out _, out BehavioralConversionKind kind):
+                conversion, out _, out _, out BehavioralConversionKind kind, ownedExpressions):
             {
                 return emit(BehavioralOpcode.Convert, [Lower(conversion.Operand)], type, conversion, null, null, kind);
             }
