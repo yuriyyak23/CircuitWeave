@@ -107,7 +107,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             // Inert cocotb v2 driver and exact vector fixture are generated for a separately
             // qualified cocotb run. This adapter never executes nested Python or make.
             string driver = Path.Combine(runDirectory, "cw_ext03_driver.py");
-            string driverText = cpu ? CocotbScenarioDriver.SourceCpuWindow : CocotbScenarioDriver.Source;
+            string driverText = cpu ? CocotbScenarioDriver.ForCpuWindow(scenario) : CocotbScenarioDriver.Source;
             File.WriteAllText(driver, driverText, new UTF8Encoding(false));
             driverHash = ExternalSimulationDigests.Text(driverText);
             string planFile = Path.Combine(runDirectory, "cw_ext03_plan.json");
@@ -279,7 +279,9 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             !ExternalSimulationDigests.IsSha256(r.TimingContractDigest) ||
             r.Scenario.Vectors is null || r.Scenario.Ports is null ||
             (cpu ? r.Scenario.Vectors.Count is < 2 or > 32768 : r.Scenario.Vectors.Count is < 1 or > 4096) ||
-            (cpu ? r.Scenario.Ports.Count != 21 : r.Scenario.Ports.Count is < 2 or > 16) ||
+            (cpu ? r.Scenario.Ports.Count != ExternalSimulationDigests.CpuWindowPorts.Count &&
+                   r.Scenario.Ports.Count != ExternalSimulationDigests.CpuWindowMixedPorts.Count
+                 : r.Scenario.Ports.Count is < 2 or > 16) ||
             r.TopModule is null || r.TopModule.Length > 128 ||
             !Identifier.IsMatch(r.TopModule))
             throw new SimulationRefusal("CWEXT03-REQUEST", "Missing digest or unsupported scenario.");

@@ -126,6 +126,8 @@ public static class CpuWindowTopology
         int pcMux = Unique(ga.Muxes.Where(id => IsMux(id) && expressions[id].C == pcHold &&
             IsAdd(expressions[id].B) && expressions[expressions[id].B].A == pc), "dedicated PC selector");
         int pcAdd = expressions[pcMux].B;
+        int cmaSelector = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+            Intern(new("const", octet, "00101111"))));
         if (overlappedPc)
         {
             // Only the dedicated controller captures a speculative pure result.
@@ -143,6 +145,12 @@ public static class CpuWindowTopology
             int captureSelect = expressions[capture].B, retireSelect = expressions[retire].B;
             int nop = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
                 Intern(new("const", octet, "00000000"))));
+            if (cmaRetirementCycle is not null)
+            {
+                if (!Is(retireSelect, "mux", bit, "") || expressions[retireSelect].A != cmaSelector)
+                    Fail("Missing CMA retirement selector.");
+                retireSelect = expressions[retireSelect].C;
+            }
             if (!Is(captureSelect, "mux", bit, "") || !Is(retireSelect, "mux", bit, "") ||
                 expressions[captureSelect].A != nop || expressions[retireSelect].A != nop)
                 Fail("Overlapped PC must retain separate NOP and STA phases.");
@@ -155,7 +163,14 @@ public static class CpuWindowTopology
                 return Convert.ToInt32(bits, 2);
             }
             int nopCapture = PhaseValue(expressions[captureSelect].B);
-            int staCapture = PhaseValue(expressions[captureSelect].C);
+            int staPhase = expressions[captureSelect].C;
+            if (cmaRetirementCycle is not null)
+            {
+                if (!Is(staPhase, "mux", bit, "") || expressions[staPhase].A != cmaSelector)
+                    Fail("Missing CMA capture selector.");
+                staPhase = expressions[staPhase].C;
+            }
+            int staCapture = PhaseValue(staPhase);
             if (staCapture <= 1 || nopCapture + 1 != PhaseValue(expressions[retireSelect].B) ||
                 staCapture + 1 != PhaseValue(expressions[retireSelect].C) || nopCapture == staCapture)
                 Fail("Overlapped PC capture must precede each retirement by one edge.");
@@ -169,8 +184,6 @@ public static class CpuWindowTopology
         bool cmaEnabled = cmaRetirementCycle is not null;
         if (cmaEnabled)
         {
-            int cmaSelector = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
-                Intern(new("const", octet, "00101111"))));
             if (!IsMux(delta) || expressions[delta].A != cmaSelector ||
                 !Is(expressions[delta].B, "const", word, "0000000000000001") ||
                 !IsMux(expressions[delta].C) || expressions[expressions[delta].C].A != nopSelector ||
@@ -229,71 +242,57 @@ public static class CpuWindowTopology
         if (cmaEnabled)
         {
             int cycle = cmaRetirementCycle!.Value;
-            int cma = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
-                Intern(new("const", octet, "00101111"))));
-            int valid = Intern(new("op", bit, "not", ga.Roots["cw_q_fault"]));
-            int atCapture = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet),
-                Intern(new("const", octet, Convert.ToString(cycle, 2).PadLeft(8, '0')))));
-            int capture = Intern(new("op", bit, "and", valid,
-                Intern(new("op", bit, "and", cma, atCapture))));
-            int atRetire = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet),
-                Intern(new("const", octet, Convert.ToString(cycle + 1, 2).PadLeft(8, '0')))));
-            int[] doneMuxes = gb.Muxes.Where(id => Is(id, "mux", bit, "") &&
-                expressions[id].A == cma && expressions[id].B == atRetire).ToArray();
-            if (doneMuxes.Length != 1 || !Contains(gb.Roots["cw_q_retired"], doneMuxes[0]) ||
-                !gb.OutputExpressions.TryGetValue("next_pc", out int nextPcOutput) ||
-                !gb.OutputExpressions.TryGetValue("next_accumulator", out int nextAccumulatorOutput) ||
-                !gb.OutputExpressions.TryGetValue("accumulator", out int accumulatorOutput) ||
-                !gb.OutputExpressions.TryGetValue("retired", out int retiredOutput) ||
-                nextPcOutput != Leaf("cw_q_next_pc", word) ||
-                nextAccumulatorOutput != Leaf("cw_q_next_accumulator", octet) ||
-                accumulatorOutput != Leaf("cw_q_accumulator", octet) ||
-                retiredOutput != Leaf("cw_q_retired", bit))
-                Fail("Mixed CMA must retain one scheduled retirement and its PC/accumulator outputs.");
-            int[] pcMuxes = gb.Muxes.Where(id => IsMux(id) && expressions[id].A == cma &&
-                expressions[id].B == capture).ToArray();
-            if (pcMuxes.Length != 1 || !Contains(gb.Roots["cw_q_next_pc"], pcMuxes[0]))
-                Fail("CMA PC result must have its separately scheduled, fault-gated capture selector.");
-
             var wide = new HwBitVectorType(32);
-            int[] complementCandidates = ga.Resources.Where(id =>
-                Is(id, "op", octet, "trunc") &&
-                Is(expressions[id].A, "op", wide, "not") &&
-                Is(expressions[expressions[id].A].A, "op", wide, "zext") &&
-                Is(expressions[expressions[expressions[id].A].A].A, "register", octet, "cw_q_accumulator"))
-                .ToArray();
-            if (complementCandidates.Length != 1 || !gb.Resources.Contains(complementCandidates[0]))
-                Fail("CMA needs one shared typed complement of the live accumulator, separate from address/PC ADD16.");
-            int nextAccumulatorHold = Leaf("cw_q_next_accumulator", octet);
-            int[] accumulatorCaptures = gb.Muxes.Where(id => Is(id, "mux", octet, "") &&
-                expressions[id].A == capture && expressions[id].B == complementCandidates[0] &&
-                expressions[id].C == nextAccumulatorHold).ToArray();
-            if (accumulatorCaptures.Length != 1 || !Contains(gb.Roots["cw_q_next_accumulator"], accumulatorCaptures[0]))
-                Fail("CMA complement must be captured on the pinned phase and held otherwise.");
-            int accumulatorSelect = Unique(gb.Muxes.Where(id => Is(id, "mux", octet, "") &&
-                expressions[id].B == nextAccumulatorHold &&
-                expressions[id].C == Leaf("cw_q_accumulator", octet)), "CMA architectural accumulator commit");
-            int retireCma = Intern(new("op", bit, "and", gb.Roots["cw_q_retired"], cma));
-            if (expressions[accumulatorSelect].A != retireCma || gb.Roots["cw_q_accumulator"] != accumulatorSelect)
-                Fail("CMA accumulator changes only on its fault-gated architectural retirement.");
-            // Dedicated and shared variants must use identical opcode, capture and commit controls.
-            int dedicatedCmaCapture = Unique(ga.Muxes.Where(id => Is(id, "mux", octet, "") &&
-                expressions[id].A == capture && expressions[id].B == complementCandidates[0] &&
-                expressions[id].C == nextAccumulatorHold), "dedicated CMA complement capture");
-            if (!Contains(ga.Roots["cw_q_next_accumulator"], dedicatedCmaCapture) ||
-                !ga.OutputExpressions.TryGetValue("next_pc", out int dedicatedNextPc) ||
-                !ga.OutputExpressions.TryGetValue("next_accumulator", out int dedicatedNextAccumulator) ||
-                !ga.OutputExpressions.TryGetValue("accumulator", out int dedicatedAccumulator) ||
-                !ga.OutputExpressions.TryGetValue("retired", out int dedicatedRetired) ||
-                dedicatedNextPc != Leaf("cw_q_next_pc", word) ||
-                dedicatedNextAccumulator != Leaf("cw_q_next_accumulator", octet) ||
-                !ga.Muxes.Any(id => IsMux(id) && expressions[id].A == cma && expressions[id].B == capture &&
-                    Contains(ga.Roots["cw_q_next_pc"], id)) ||
-                dedicatedAccumulator != Leaf("cw_q_accumulator", octet) ||
-                dedicatedRetired != Leaf("cw_q_retired", bit) ||
-                ga.Roots["cw_q_accumulator"] != accumulatorSelect ||
-                ga.Roots["cw_q_retired"] != gb.Roots["cw_q_retired"])
-                Fail("Dedicated and shared CMA capture/commit controls differ.");
+            int accumulator = Leaf("cw_q_accumulator", octet);
+            int pending = Leaf("cw_q_next_accumulator", octet);
+            int widened = Intern(new("op", wide, "zext", accumulator));
+            int complement = Intern(new("op", octet, "trunc", Intern(new("op", wide, "not", widened))));
+
+            // STA can move between calendars. Check the same CMA phases against each
+            // controller's own fault gate and retirement signal.
+            void CheckCma(Graph graph, int pcResult, bool gatedPc)
+            {
+                int valid = Intern(new("op", bit, "not", graph.Roots["cw_q_fault"]));
+                int capture = Intern(new("op", bit, "and", valid,
+                    Intern(new("op", bit, "and", cmaSelector, Phase(cycle)))));
+                int retire = graph.Roots["cw_q_retired"];
+                if (!Is(retire, "op", bit, "and") || expressions[retire].A != valid ||
+                    !Is(expressions[retire].B, "mux", bit, "") ||
+                    expressions[expressions[retire].B].A != cmaSelector ||
+                    expressions[expressions[retire].B].B != Phase(cycle + 1))
+                    Fail("CMA retirement must be fault gated on its scheduled phase.");
+
+                int selector = expressions[pcResult].A;
+                if (gatedPc)
+                {
+                    if (!Is(selector, "op", bit, "and") || expressions[selector].A != valid)
+                        Fail("Missing overlapped PC fault gate.");
+                    selector = expressions[selector].B;
+                }
+                // The selector is a single control bit, not the ADD16 data mux.
+                if (graph.Roots["cw_q_next_pc"] != pcResult ||
+                    !Is(selector, "mux", bit, "") || expressions[selector].A != nopSelector ||
+                    !Is(expressions[selector].C, "mux", bit, "") ||
+                    expressions[expressions[selector].C].A != cmaSelector ||
+                    expressions[expressions[selector].C].B != capture)
+                    Fail("CMA PC capture differs from the scheduled complement capture.");
+
+                int commit = Intern(new("op", bit, "and", retire, cmaSelector));
+                if (graph.Resources.Count(id => id == complement) != 1 ||
+                    graph.Roots["cw_q_next_accumulator"] != Intern(new("mux", octet, "", capture, complement, pending)) ||
+                    graph.Roots["cw_q_accumulator"] != Intern(new("mux", octet, "", commit, pending, accumulator)) ||
+                    graph.Roots["cw_q_pc"] != Intern(new("mux", word, "", retire, pcHold, pc)) ||
+                    graph.Roots["cw_q_write_data"] != accumulator)
+                    Fail("CMA requires one typed complement, held result and atomic PC/A retirement.");
+                foreach (string name in new[] { "next_pc", "pc", "next_accumulator", "accumulator", "retired", "write_data" })
+                {
+                    var type = name is "next_pc" or "pc" ? word : name == "retired" ? bit : octet;
+                    if (!graph.OutputExpressions.TryGetValue(name, out int output) || output != Leaf("cw_q_" + name, type))
+                        Fail("Mixed CPU output differs from its registered value.");
+                }
+            }
+            CheckCma(ga, pcMux, overlappedPc);
+            CheckCma(gb, sharedPcCapture, false);
         }
         if (sharedOperandAddress)
         {

@@ -83,6 +83,8 @@ public static class CpuWindowRtlScenario
         void Edge(int start, int valid, int data, Action transition)
         {
             Sample(0, 0, 1, start, valid, data);
+            // The registered bus samples pre-edge A, including on CMA retirement.
+            if (mixed) state["write_data"] = state["accumulator"];
             transition();
             Sample(1, 0, 1, start, valid, data);
         }
@@ -113,7 +115,7 @@ public static class CpuWindowRtlScenario
             bool cma = frame.IsCma();
             Require(Sha(image) == frame.InitialImageSha256 && state["pc"] == pc &&
                 state["ordinal"] == i && image[pc] == (sta ? 0x32 : cma ? 0x2F : 0) &&
-                cma == mixed && (!mixed || state["accumulator"] == frame.Accumulator), $"image/state lineage at {i}.");
+                (!cma || mixed) && (!mixed || state["accumulator"] == frame.Accumulator), $"image/state lineage at {i}.");
             var reads = new List<StaOracleRead> { new((ushort)pc, image[pc]) };
             StaOracleWrite? write = null;
             if (sta)
@@ -196,7 +198,7 @@ public static class CpuWindowRtlScenario
                     Sample(0, 0, 1, 1, 1, data);
                     Sample(1, 0, 1, 1, 1, data);
                     token.ThrowIfCancellationRequested();
-                    return new(ExternalSimulationDigests.CpuWindowPorts, vectors.ToImmutableArray(), true,
+                    return new(ports, vectors.ToImmutableArray(), true,
                         ExternalSimulationDigests.CpuWindowClockContract);
                 }
                 bool done = c == retire;
@@ -207,7 +209,7 @@ public static class CpuWindowRtlScenario
                     Require(storeAccepted && state["next_pc"] == frame.NextPc,
                         $"overlapped retirement lacks an accepted store and captured PC at {i}/{c}.");
                 if ((acceptingWrite && i == 0 && holdPendingWrite) ||
-                    (holdBoundaries && (acceptingWrite || valid || done ||
+                    (holdBoundaries && (acceptingWrite || valid || done || cma && c == pcCapture ||
                         pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
                         c == operandLowCapture || c == operandHighCapture || c == discardedOperandCompletion)))
                     HoldBoundary(valid ? 1 : 0, valid ? data : 0);
@@ -220,10 +222,12 @@ public static class CpuWindowRtlScenario
                     if (high) state["high"] = data;
                     if (addressCapture == c) state["address"] = write!.Address;
                     if (pcCapture == c) state["next_pc"] = frame.NextPc;
+                    if (cma && c == pcCapture) state["next_accumulator"] = nextAccumulator!.Value;
                     state["retired"] = done ? 1 : 0;
                     if (done)
                     {
                         state["pc"] = state["next_pc"];
+                        if (cma) state["accumulator"] = state["next_accumulator"];
                         state["cycles"] = frame.Cycles;
                         state["ordinal"] = i + 1;
                         state["gap"] = gap;
@@ -265,7 +269,7 @@ public static class CpuWindowRtlScenario
         Require(edges == dispatch.EnabledEdges, "enabled edge count differs.");
         Edge(0, 0, 0, () => { state["retired"] = 0; });
         token.ThrowIfCancellationRequested();
-        return new(ExternalSimulationDigests.CpuWindowPorts, vectors.ToImmutableArray(), true,
+        return new(ports, vectors.ToImmutableArray(), true,
             ExternalSimulationDigests.CpuWindowClockContract);
     }
 }

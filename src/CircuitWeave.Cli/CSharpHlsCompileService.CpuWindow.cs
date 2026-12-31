@@ -24,8 +24,8 @@ public sealed partial class CSharpHlsCompileService
     {
         ArgumentNullException.ThrowIfNull(store);
         token.ThrowIfCancellationRequested();
-        if (cma is not null || !frames.IsDefault && frames.Any(frame => frame?.IsCma() == true))
-            throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "Mixed retention requires the versioned checkpoint reader.");
+        if ((cma is not null) != (!frames.IsDefault && frames.Any(frame => frame?.IsCma() == true)))
+            throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "CMA binding must match the retained opcode profile.");
         if (initialImage.Length != 65_536 || artifacts.IsDefault || artifacts.Length is < 2 or > 64 ||
             artifacts[0]?.StorePins is not { } entry || entry.SourceBytes.Length is < 1 or > 16 * 1024 * 1024)
             throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "Missing bounded CPU reader artifacts.");

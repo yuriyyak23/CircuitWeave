@@ -74,7 +74,7 @@ public static class CpuWindowRtlTraceReader
                 observation.RtlSha256 == request.RtlSetDigest && observation.VectorSha256 == planHash &&
                 observation.ClockSha256 == clockHash && ExternalSimulationDigests.IsSha256(observation.BytecodeSha256),
                 "Observation pins or status differ.");
-            Require(observation.CocotbDriverSha256 == ExternalSimulationDigests.Text(CocotbScenarioDriver.SourceCpuWindow),
+            Require(observation.CocotbDriverSha256 == ExternalSimulationDigests.Text(CocotbScenarioDriver.ForCpuWindow(scenario)),
                 "Driver digest differs.");
             Require(observation.HarnessSha256 == ExternalSimulationDigests.Text(Harness(request.TopModule, scenario)),
                 "Harness digest differs.");
@@ -227,7 +227,7 @@ public static class CpuWindowRtlTraceReader
                 string? op = sta ? (busSlots!.TryGetValue(c, out var value) ? value : null) :
                     c == 0 ? "step.fetch-opcode" : null;
                 bool request = op is not null, store = op == "sta.write-accumulator";
-            Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
+                Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
                     prior["ordinal"] == (ulong)i && prior["fault"] == 0 &&
                     prior["request"] == (request ? 1UL : 0UL) && prior["write"] == (store ? 1UL : 0UL), "Bus control differs.");
                 if (plan.CmaComplement is not null)
@@ -329,13 +329,18 @@ public static class CpuWindowRtlTraceReader
                     "Architectural accumulator differs after retirement.");
             frames.Add(frame with { ProgramCounter = checked((ushort)frame.ProgramCounter), NextPc = checked((ushort)retired["pc"]),
                 Cycles = checked((int)retired["cycles"]), Reads = reads.ToImmutable(), Write = write,
+                NextAccumulator = cma ? checked((byte)retired["accumulator"]) : null,
                 InitialImageSha256 = initialSha, ResultImageSha256 = resultSha });
             for (int gap = 0; gap < dispatch.Gaps[i]; gap++)
             {
                 row += 2;
                 Require(row < states.Length && states[row]["ordinal"] == (ulong)i + 1 &&
                     states[row]["pc"] == frame.NextPc && states[row]["retired"] == 0 &&
-                    states[row]["fault"] == 0, "Dispatch gap differs.");
+                    states[row]["fault"] == 0 &&
+                    (plan.CmaComplement is null ||
+                        states[row]["accumulator"] == retired["accumulator"] &&
+                        states[row]["next_accumulator"] == retired["next_accumulator"]),
+                    "Dispatch gap changed architectural or temporary accumulator state.");
             }
         }
         Require(row + 2 == states.Length - 1 && states[^1]["retired"] == 0 &&

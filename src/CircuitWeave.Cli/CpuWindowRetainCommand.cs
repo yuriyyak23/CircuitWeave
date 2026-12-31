@@ -20,6 +20,7 @@ internal static class CpuWindowRetainCommand
 
     internal static async Task<int> RunAsync(string[] args, bool preview = false)
     {
+        bool liveStep = args[1] == "preview-cpu-step";
         string[] required = preview
             ? ["--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"]
             : ["--stage-root", "--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"];
@@ -102,7 +103,13 @@ internal static class CpuWindowRetainCommand
                 Console.WriteLine(json);
             }
             token.ThrowIfCancellationRequested();
-            if (preview)
+            if (liveStep)
+            {
+                var result = CSharpHlsCompileService.PreviewCapturedLiveCpuStep(
+                    requestBytes, options["--request-sha256"], input, token);
+                Publish(result);
+            }
+            else if (preview)
             {
                 CpuWindowPairPreview result = CSharpHlsCompileService.PreviewCapturedCpuWindowPair(
                     requestBytes, options["--request-sha256"], input, token);

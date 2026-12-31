@@ -11,7 +11,7 @@ internal static class AdmittedStepHwirMaterializer
     internal static HwDesign MaterializeBus(BoundedRoslynHardwareFrontend.AdmittedStepStage stage,
         ScheduledStepCandidate scheduled, HwToolchainIdentity toolchain, HwSourceOrigin origin,
         CancellationToken token, CpuWindowPlan? window = null,
-        IReadOnlyList<IReadOnlyList<byte>>? versionedReads = null)
+        IReadOnlyList<IReadOnlyList<byte>>? versionedReads = null, bool liveStep = false)
     {
         token.ThrowIfCancellationRequested();
         var plan = scheduled.Schedule;
@@ -68,7 +68,7 @@ internal static class AdmittedStepHwirMaterializer
             throw new InvalidDataException("The selected CPU controller cannot honor the address or PC completion.");
 
         const string clock = "clk";
-        string moduleId = window is null ? "cw_admitted_step" : "cw_cpu_window";
+        string moduleId = liveStep ? "cw_live_sta_nop_step" : window is null ? "cw_admitted_step" : "cw_cpu_window";
         var bit = new HwBitVectorType(1);
         var octet = new HwBitVectorType(8);
         var word = new HwBitVectorType(16);
@@ -115,6 +115,18 @@ internal static class AdmittedStepHwirMaterializer
         // A start consumes one complete admitted image. Subsequent fetches belong to the same transaction.
         string uncommitted = Op("eq", bit, "cw_q_cycles", zeroByte);
         string launch = And(And(At(0), "start"), And(uncommitted, Not("cw_q_fault")));
+        int cooldown = 0;
+        if (liveStep)
+        {
+            // Software may start again after every physical resource has drained.
+            cooldown = Math.Max(plan.Problem.Resources.Max(r => r.IssueIntervalCycles),
+                plan.Problem.Operations.Max(op => op.ResourceOccupancyCycles));
+            if (window is null || hasCma || overlappedPc || window.OperandAddress is not null ||
+                cooldown is < 1 or > 255)
+                throw new InvalidDataException("Unsupported live Step reservation.");
+            string empty = Op("eq", bit, "cw_q_gap", zeroByte);
+            launch = And(And(And(At(0), empty), "start"), Not("cw_q_fault"));
+        }
         int Slot(int ordinal) => slots[effects[ordinal].OperationId].StartCycle;
         int Response(int ordinal) => Slot(ordinal) + memory.ReadLatencyCycles + 1;
         string fetch = At(Response(0));
@@ -123,29 +135,38 @@ internal static class AdmittedStepHwirMaterializer
         string low = IsStorePath(At(Response(1))), high = IsStorePath(At(Response(2)));
         string readDue = Or(fetch, Or(low, high));
         string invalid = Op("xor", bit, readDue, "response_valid");
-        // Only the source-bound lowering supplies response guards. The comparison
-        // trace never drives the bus, the data path or the opcode decoder.
-        if (window is not null && versionedReads?.Count != window.Frames.Length)
-            throw new InvalidDataException("A read set is required for every committed memory version.");
-        string ExpectedByte(int operand)
+        if (liveStep)
         {
-            if (window is null) return Constant(stage.Retirement.Reads[operand].Value, octet);
-            string value = zeroByte;
-            for (int index = window.Frames.Length - 1; index >= 0; index--)
-            {
-                var reads = versionedReads![index];
-                if (operand >= reads.Count) continue;
-                string current = Op("eq", bit, "cw_q_ordinal", Constant(index, octet));
-                value = Select(current, Constant(reads[operand], octet), value, octet);
-            }
-            return value;
+            string supported = Or(Op("eq", bit, "read_data", zeroByte),
+                Op("eq", bit, "read_data", Constant(0x32, octet)));
+            invalid = Or(invalid, And(fetch, Not(supported)));
         }
-        string[] due = [fetch, low, high];
-        for (int i = 0; i < due.Length; i++)
+        else
         {
-            token.ThrowIfCancellationRequested();
-            string equal = Op("eq", bit, "read_data", ExpectedByte(i));
-            invalid = Or(invalid, And(due[i], Not(equal)));
+            // Only the source-bound lowering supplies response guards. The comparison
+            // trace never drives the bus, the data path or the opcode decoder.
+            if (window is not null && versionedReads?.Count != window.Frames.Length)
+                throw new InvalidDataException("A read set is required for every committed memory version.");
+            string ExpectedByte(int operand)
+            {
+                if (window is null) return Constant(stage.Retirement.Reads[operand].Value, octet);
+                string value = zeroByte;
+                for (int index = window.Frames.Length - 1; index >= 0; index--)
+                {
+                    var reads = versionedReads![index];
+                    if (operand >= reads.Count) continue;
+                    string current = Op("eq", bit, "cw_q_ordinal", Constant(index, octet));
+                    value = Select(current, Constant(reads[operand], octet), value, octet);
+                }
+                return value;
+            }
+            string[] due = [fetch, low, high];
+            for (int i = 0; i < due.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                string equal = Op("eq", bit, "read_data", ExpectedByte(i));
+                invalid = Or(invalid, And(due[i], Not(equal)));
+            }
         }
         if (hasCma)
         {
@@ -199,19 +220,28 @@ internal static class AdmittedStepHwirMaterializer
             Drive("ordinal", octet, Select(retire, ordinal!, "cw_q_ordinal", octet));
             // A completed store may still own the memory issue slot. The PC unit
             // reservation may likewise extend past the architectural retirement edge.
-            var gaps = window.CertifyDispatch(token).Gaps;
-            string hold = zeroByte;
-            for (int i = 0; i < gaps.Length; i++)
-                if (gaps[i] != 0)
-                    hold = Select(Op("eq", bit, "cw_q_ordinal", Constant(i, octet)),
-                        Constant(gaps[i], octet), hold, octet);
-            string empty = Op("eq", bit, "cw_q_gap", zeroByte);
-            string lastHold = Op("eq", bit, "cw_q_gap", Constant(1, octet));
-            string countdown = Select(empty, zeroByte, Op("sub", octet, "cw_q_gap", Constant(1, octet)), octet);
-            Drive("gap", octet, Select(retire, hold, countdown, octet));
-            string more = Op("lt_unsigned", bit, ordinal!, Constant(window.Frames.Length, octet));
-            string immediate = And(And(retire, more), Op("eq", bit, hold, zeroByte));
-            restart = And(valid, Or(immediate, lastHold));
+            if (liveStep)
+            {
+                string empty = Op("eq", bit, "cw_q_gap", zeroByte);
+                string countdown = Select(empty, zeroByte, Op("sub", octet, "cw_q_gap", Constant(1, octet)), octet);
+                Drive("gap", octet, Select(retire, Constant(cooldown, octet), countdown, octet));
+            }
+            else
+            {
+                var gaps = window.CertifyDispatch(token).Gaps;
+                string hold = zeroByte;
+                for (int i = 0; i < gaps.Length; i++)
+                    if (gaps[i] != 0)
+                        hold = Select(Op("eq", bit, "cw_q_ordinal", Constant(i, octet)),
+                            Constant(gaps[i], octet), hold, octet);
+                string empty = Op("eq", bit, "cw_q_gap", zeroByte);
+                string lastHold = Op("eq", bit, "cw_q_gap", Constant(1, octet));
+                string countdown = Select(empty, zeroByte, Op("sub", octet, "cw_q_gap", Constant(1, octet)), octet);
+                Drive("gap", octet, Select(retire, hold, countdown, octet));
+                string more = Op("lt_unsigned", bit, ordinal!, Constant(window.Frames.Length, octet));
+                string immediate = And(And(retire, more), Op("eq", bit, hold, zeroByte));
+                restart = And(valid, Or(immediate, lastHold));
+            }
         }
         string increment = Op("add", octet, "cw_q_phase", Constant(1, octet));
         string advance = Or(launch, Not(At(0)));
@@ -260,7 +290,7 @@ internal static class AdmittedStepHwirMaterializer
         if (restart is not null) request = Or(request, restart);
         Drive("request", bit, And(valid, request));
         Drive("write", bit, And(valid, store));
-        Drive("write_data", octet, hasCma ? "cw_q_accumulator" : Constant(stage.Accumulator, octet), stage.Accumulator);
+        Drive("write_data", octet, hasCma || liveStep ? "cw_q_accumulator" : Constant(stage.Accumulator, octet), stage.Accumulator);
         // Load the registered store address on the form-address completion edge.
         // For a later store slot the address register holds its previous value.
         string busAddress = Select(captureAddress, address, "cw_q_address", word);
@@ -320,7 +350,11 @@ internal static class AdmittedStepHwirMaterializer
             Drive("accumulator", octet,
                 Select(And(retire, cma), "cw_q_next_accumulator", "cw_q_accumulator", octet), stage.Accumulator);
         }
-        var contract = new HwHardwareContract(window?.SemanticId ?? "cw_step_" + plan.Certificate.ProblemDigest, HwModuleKind.Clocked,
+        if (liveStep)
+            Drive("accumulator", octet, "cw_q_accumulator", stage.Accumulator);
+        string semanticId = liveStep ? window!.SemanticId + "_live_sta_nop_v1" :
+            window?.SemanticId ?? "cw_step_" + plan.Certificate.ProblemDigest;
+        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked,
             ports, new(1, 1, clock), reset);
         var module = new HwModule(moduleId, moduleId, ports, nodes, [], contract, origin,
             ClockDomains: [new(clock, HwClockEdge.Rising, reset.Signal)]);

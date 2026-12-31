@@ -47,3 +47,7 @@ C613 добавляет `pipeline prepare-cpu-expectations`. Команда пр
 ## Подготовка планов RTL
 
 C620. `pipeline prepare-cpu-rtl` cold-opens checkpoint read-only и строит планы обеих HWIR схем для `start-only`, `first-write`, `all-boundaries` или `missing-high-response`. PreviewOnly содержит канонические векторы, отдельные TestPlanDigest/TimingContractDigest, source, HWIR/RTL и invocation pins. Импорт использует те же профили. Host утверждает plan/clock/tool pins и обеспечивает custody до исполнения; EDA/runtime остаются NotRun и checkpoint не создаётся. [Очередь C620](../../TEST_TODO.md#c620--whole-cpu--rtl-plan-preparation)
+
+## RW52 · Хранение доказательств runtime
+
+T34 остаётся открытым. `inspect-cpu-runtime` сверяет отдельно закреплённые state/trace и опциональный retention report. Для публикации Core/SDK и Host должны передать повторно открываемый receipt с точными pins исходных байтов, одной попыткой и manifest, pins обоих RTL, owner/lease и областью наблюдения. Отдельно проверять stale lease, другой RTL и подмену state/trace. Studio Integration/UIv2 получает область подтверждения из того же receipt после согласования reader/writer. [Очередь C617](../../TEST_TODO.md#c617--whole-cpu--control-storage-and-retention-report)

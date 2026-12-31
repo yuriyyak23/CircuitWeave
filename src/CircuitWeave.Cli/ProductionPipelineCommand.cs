@@ -83,7 +83,7 @@ public static class ProductionPipelineCommand
     // Commands are intentionally opt-in; the historical CandidateCliWorkflow is unchanged.
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "compare-cpu-window" or "inspect-cpu-rtl" or "inspect-cpu-physical" or "inspect-cpu-runtime" or "prepare-cpu-expectations" or "prepare-cpu-rtl" or "retain-cpu-window" or "preview-cpu-window" or "preview-cpu-cma" or "preview-cpu-mixed"))
+        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "compare-cpu-window" or "inspect-cpu-rtl" or "inspect-cpu-physical" or "inspect-cpu-runtime" or "prepare-cpu-expectations" or "prepare-cpu-rtl" or "retain-cpu-window" or "preview-cpu-window" or "preview-cpu-cma" or "preview-cpu-mixed" or "preview-cpu-step"))
             return 2;
 
         try
@@ -108,7 +108,7 @@ public static class ProductionPipelineCommand
                 return CpuWindowInspectCommand.PreviewMixed(args);
             if (args[1] == "preview-cpu-cma")
                 return CpuWindowInspectCommand.PreviewCma(args);
-            if (args[1] == "preview-cpu-window")
+            if (args[1] is "preview-cpu-window" or "preview-cpu-step")
                 return await CpuWindowRetainCommand.RunAsync(args, preview: true).ConfigureAwait(false);
             if (args[1] == "qualified-candidate")
                 return await QualifiedBridgeCandidatePipeline.RunAsync(args).ConfigureAwait(false);

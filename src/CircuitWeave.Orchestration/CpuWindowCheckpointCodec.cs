@@ -12,7 +12,12 @@ internal static class CpuWindowCheckpointCodec
     private const int MaximumSource = 16 * 1024 * 1024;
     private const int MaximumHardware = 8 * 1024 * 1024;
     private const int MaximumMap = 64 * 1024;
-    private const string Schema = "circuitweave.cpu-window-checkpoint/v1";
+    private const string LegacySchema = "circuitweave.cpu-window-checkpoint/v1";
+    private const string MixedSchema = "circuitweave.cpu-window-checkpoint/v2";
+
+    private static string SchemaFor(CpuWindowCheckpoint checkpoint) =>
+        checkpoint.Dedicated.Plan.CmaComplement is null ? LegacySchema : MixedSchema;
+
     private sealed record Payload(string Schema, CpuWindowCheckpoint Checkpoint);
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -55,7 +60,7 @@ internal static class CpuWindowCheckpointCodec
         using var output = new BoundedStream(token);
         try
         {
-            JsonSerializer.Serialize(output, new Payload(Schema, checkpoint), Options);
+            JsonSerializer.Serialize(output, new Payload(SchemaFor(checkpoint), checkpoint), Options);
         }
         catch (JsonException ex) { throw Invalid("Invalid CPU window checkpoint.", ex); }
         catch (NotSupportedException ex) { throw Invalid("Unsupported CPU window checkpoint.", ex); }
@@ -80,9 +85,11 @@ internal static class CpuWindowCheckpointCodec
                 if (count > 200_000) throw Invalid("CPU window checkpoint has too many JSON tokens.");
             }
             var payload = JsonSerializer.Deserialize<Payload>(frozen, Options);
-            if (payload is null || payload.Schema != Schema || payload.Checkpoint is null)
+            if (payload is null || payload.Schema is not (LegacySchema or MixedSchema) || payload.Checkpoint is null)
                 throw Invalid("Invalid CPU window checkpoint schema.");
             Validate(payload.Checkpoint, token);
+            if (payload.Schema != SchemaFor(payload.Checkpoint))
+                throw Invalid("Checkpoint version differs from the CPU opcode profile.");
             byte[] canonical = Encode(payload.Checkpoint, token);
             if (!Equal(frozen, canonical, token) || !Equal(bytes.Span, frozen, token))
                 throw Invalid("CPU window checkpoint is noncanonical or changed during decoding.");
@@ -126,6 +133,12 @@ internal static class CpuWindowCheckpointCodec
         }
         ValidateVariant(checkpoint.Dedicated, checkpoint.Frames.Length, token);
         ValidateVariant(checkpoint.Shared, checkpoint.Frames.Length, token);
+        var a = checkpoint.Dedicated.Plan;
+        var b = checkpoint.Shared.Plan;
+        bool mixed = a.CmaComplement is not null;
+        if (a.CmaComplement != b.CmaComplement || a.Frames.Any(f => f.IsCma()) != mixed ||
+            b.Frames.Any(f => f.IsCma()) != mixed)
+            throw Invalid("CPU variants require the same opcode and complement profile.");
     }
 
     private static void ValidateVariant(CpuWindowRetainedVariant variant, int count, CancellationToken token)

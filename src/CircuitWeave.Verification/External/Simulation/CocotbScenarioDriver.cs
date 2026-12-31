@@ -41,7 +41,24 @@ async def independently_compare(dut):
             f"Mismatch sample {index}: RTL={actual_hex} expected={expected[output['Name']]}"
         )
 """;
-    public const string SourceCpuWindow = """
+    // Keep the original STA/NOP driver bytes, including line endings, for retained receipts.
+    public const string SourceCpuWindow = CpuPrefix +
+        "    assert len(outputs) == 15 and sum(p[\"Width\"] for p in outputs) == 116" + CpuSuffix;
+
+    internal static string ForCpuWindow(ExternalSimulationScenario scenario)
+    {
+        if (scenario.Ports.Count == ExternalSimulationDigests.CpuWindowPorts.Count)
+            return SourceCpuWindow;
+
+        var outputs = ExternalSimulationDigests.CpuWindowMixedPorts
+            .Where(p => p.Direction == ExternalSimulationDirection.Output)
+            .ToDictionary(p => p.Name, p => p.Width, StringComparer.Ordinal);
+        return CpuPrefix + "    assert len(outputs) == " + outputs.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            " and {p[\"Name\"]: p[\"Width\"] for p in outputs} == " +
+            System.Text.Json.JsonSerializer.Serialize(outputs) + CpuSuffix;
+    }
+
+    private const string CpuPrefix = """
 # SPDX-License-Identifier: GPL-3.0-only
 # Inert fixture for an independently qualified cocotb sandbox.
 import json
@@ -56,7 +73,10 @@ async def independently_compare_cpu_window(dut):
     inputs = {p["Name"] for p in plan["ports"] if p["direction"] == "Input"}
     outputs = [p for p in plan["ports"] if p["direction"] == "Output"]
     assert inputs == {"clk", "reset", "enable", "start", "response_valid", "read_data"}
-    assert len(outputs) == 15 and sum(p["Width"] for p in outputs) == 116
+
+""";
+    private const string CpuSuffix = """
+
     assert 2 <= len(plan["vectors"]) <= 32768
     for index, vector in enumerate(plan["vectors"]):
         values = {item["Key"]: item["Value"] for item in vector["inputs"]}

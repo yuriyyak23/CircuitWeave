@@ -3804,3 +3804,27 @@ Core preview path now joins exact CMA binding, verified ordered BIR pins, target
 ### CW-C624-WHOLE-CPU v1 · Proposed
 
 Редактор Codex Core. FG-00/12/13/14. HEAD 89c129a0e31b3f93640a57da5a307a76ee474f37 плюс локальный C623 (CLI BuildConfirmed). Core Orchestration владеет checkpoint codec/store/reader, Core Verification владеет EXT03 scenario и reader. Mixed checkpoint требует явной версии, exact attempt/request/BIR/target/HWIR/RTL pins, 2–64 кадра и две проверенные схемы. EXT03 проверяет A, временный результат, PC и сохранение шины на enabled/disabled edges. Старые STA/NOP assets сохраняют прежнюю схему. Прямые вызовы CpuWindowCheckpointReader и CpuWindowRtlTraceReader. Writer включается после reader. Для исполнения требуются CPU oracle, target pins, Host custody и Linux tools.
+
+### CW-C624-WHOLE-CPU v1 · Proposed · уточнение Core
+
+Редактор Codex Core, владелец внутреннего формата Orchestration. Core 1a29fc77befe9542d190e833a6a545c1377841fe, tree c449a361ef82ffcec81d19970749f62504859113. HB 4668d3c5d703f5174e45fc088645304fa18f500d, Studio af339ae12977c6fcb56a3b25c65c63a3f19c9373 без изменений контракта с нашей стороны. На входе локальные правки плана README, фаз 00/04 и промпта. Заняты CpuWindowCheckpointCodec/Reader.cs, CSharpHlsCompileService.CpuWindow{,Capture}.cs и Verification CpuWindowRtlScenario/TraceReader, CocotbScenarioDriver. CpuWindowCheckpointStore.OpenWithGraph → OpenScheduledCpuWindowCheckpoint. Внутренний circuitweave.cpu-window-checkpoint/v2 только для CMA (NextAccumulator, общий CmaComplement), v1 STA/NOP. Прежние pins attempt/request/snapshot/binding/expectation/image и invocation/HWIR/RTL A/B, внешний manifest SHA, без новых флагов. 2–64 кадра с первым STA, образ 65536, source/BIR до 16 MiB каждый, карта 64 KiB, HWIR/RTL по 8 MiB, всего 36 MiB, глубина 48 и 200000 токенов. CandidateOnly. Нет независимого mixed oracle CPU, параметров цели, Host lease и захвата Linux EXT03.
+
+### CW-C624-WHOLE-CPU v1 · ReaderReady
+
+Редактор Codex Core. Тот же HEAD и локальный C624. Codec проверяет соответствие v1/v2 обоим профилям, reader пересчитывает переход из фактического opcode и предыдущих PC/A, сверяет topology с CmaRetirementCycle, сравнивает A/B по digest. Штатный CLI после OpenWithGraph отдельно повторяет typed BIR через ReplayRetainedCpuWindowBir. Release CLI --no-restore для reader до снятия запретов записи прошёл (6275 предупреждений, 0 ошибок). Только SourceReviewed/BuildConfirmed, cold-open NotRun.
+
+### CW-C624-WHOLE-CPU v1 · WriterReady (Core local) · Blocked (Actual8080)
+
+Редактор Codex Core. Ревизии Proposed выше. Локальный diff включает также CpuWindowTopology.cs и IcarusVectorSimulationProvider.cs. После ReaderReady сняты два запрета CLI, проверяется соответствие CMA binding кадрам. Codec v1/v2, topology, scenario, provider, driver и trace reader собраны вместе. Release CLI BuildConfirmed, 3850 предупреждений, 0 ошибок. Штатный retain остаётся CandidateOnly, подготовка RTL ReviewOnly. Обмен не подтверждён.
+
+Блокер до preview пары и retain — ClockedStaReplay.RequireSemVector (HWV1022) в PinnedCpuWindow и PinnedCpuWindowArtifacts. После STA в трёх закреплённых образах идут нули. CPU/SEM1 должен предоставить независимые 65536 байт с CMA, входной и первый выходной SHA, состояние и ordered trace, Core сверяет и явно допускает этот вектор. Ожидания из самого capture не заменяют SEM. Затем нужны target pins и отдельные Linux-захваты обоих RTL с Host custody. [C624](../../TEST_TODO.md#c624--whole-cpu--mixed-checkpoint-and-ext03). Integrated, runtime и квалификация не заявлены.
+
+### T29/RW48 · FG-01…06/15 · Core preview
+
+Редактор Codex Core. HEAD 1a29fc77befe9542d190e833a6a545c1377841fe, tree c449a361ef82ffcec81d19970749f62504859113. На входе открыт локальный diff C624 и правки плана. Core владеет PinnedCpuWindow, AdmittedStepHwirMaterializer, LiveCpuStepReplay и CLI preview. Профиль STA/NOP, обычный вход без IRQ, источник и BIR закреплены существующим CpuWindowCapturedInput и SEM1/SEM2, 64 KiB, 2–64 кадра для сверки. Команда pipeline preview-cpu-step. Контракты HB/Host/Studio не затронуты.
+
+T29/RW48. Редактор Codex Core. SourceReviewed и Release CLI BuildConfirmed на указанном HEAD и локальном diff. `preview-cpu-step` материализует один HWIR, принимает opcode и операнды от памяти и сверяет наблюдённые эффекты с независимым вектором. Адресный прогон NotRun. Владелец CPU предоставляет pinned STA/NOP capture, владелец цели предоставляет допустимый серийный календарь. [Очередь](../../TEST_TODO.md#t29rw48--live-cpustep-stanop)
+
+T29/RW48 · занято Codex Core. Поиск закреплённых STA/NOP и серийной цели, сверка обеих ветвей и повторного старта на 1a29fc77 с локальными C624/T29.
+
+T29/RW48 · Blocked · редактор Codex Core. Core 1a29fc77befe9542d190e833a6a545c1377841fe с локальными C624/T29, HB 4668d3c5d703f5174e45fc088645304fa18f500d, Studio af339ae12977c6fcb56a3b25c65c63a3f19c9373. Пять исходных SHA совпадают с SEM1/SEM2. Найденный Actual8080CycleV1 закрепляет packed Tick. CPU/Host требуется ordinary request с корнем Cpu.Step и независимый CpuWindowCapturedInput одной попытки. Владелец цели предоставляет серийный CpuWindowTarget с подтверждёнными FU, памятью и clock. Ветви STA/NOP, gap/start и границы response fault сверены по коду. Адресное исполнение NotRun. [Подробности проверки](../../TEST_TODO.md#t29rw48--сверка-входов-и-ветвей).

@@ -45,12 +45,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
         => LowerCpuWindow(attemptId, step, processOp, sta, nop, initialImage, expectations, expectedTraceSha256,
             artifacts, target, toolchain, out dedicated, true, out sharedDesign, out shared, token, cma);
 
+    /// <summary>Admit both source branches and lower explicitly started steps against a live byte bus.</summary>
+    public HwValidationResult ExtractLiveCpuStep(Guid attemptId, HardwareBindingSource step,
+        HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop,
+        ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
+        ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, HwToolchainIdentity toolchain,
+        out CpuWindowPlan? witness, CancellationToken token = default)
+        => LowerCpuWindow(attemptId, step, processOp, sta, nop, initialImage, expectations, expectedTraceSha256,
+            artifacts, target, toolchain, out witness, false, out _, out _, token, null, liveStep: true);
+
     private HwValidationResult LowerCpuWindow(Guid attemptId, HardwareBindingSource step,
         HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop,
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, HwToolchainIdentity toolchain,
         out CpuWindowPlan? admitted, bool requirePair, out HwValidationResult? sharedDesign,
-        out CpuWindowPlan? shared, CancellationToken token, HardwareBindingSource? cma)
+        out CpuWindowPlan? shared, CancellationToken token, HardwareBindingSource? cma, bool liveStep = false)
     {
         token.ThrowIfCancellationRequested();
         admitted = null;
@@ -67,6 +76,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         try
         {
             bool hasCma = expectations.Any(frame => frame?.IsCma() == true);
+            if (liveStep && (hasCma || target.OperandAddress is not null || target.OverlapNextPc ||
+                !expectations.Any(frame => frame is { Write: null })))
+                return Refuse("FG03-LIVE-STEP: expected an admitted STA/NOP pair of branches and a serial, non-speculative target.");
             if (hasCma != (target.CmaComplement is not null))
                 return Refuse("The CMA target profile must exactly match the explicitly pinned CMA frames.");
             if (CpuWindowPlan.ExpectationDigest(attemptId, expectations) != expectedTraceSha256)
@@ -252,7 +264,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             };
             var origin = new HwSourceOrigin(step.Repository, step.Commit, step.Path.Replace('\\', '/'),
                 step.Assembly, step.Type, step.Member, first.StepSymbolDigest, HwSourceRole.Primary);
-            var design = AdmittedStepHwirMaterializer.MaterializeBus(first, entry, toolchain, origin, token, program, admittedReads);
+            var design = AdmittedStepHwirMaterializer.MaterializeBus(first, entry, toolchain, origin, token, program,
+                liveStep ? null : admittedReads, liveStep);
             var validation = new FailClosedHardwareIrValidator().Validate(design, token);
             if (!validation.Accepted || validation.Validated is null) return validation;
             if (requirePair)

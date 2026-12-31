@@ -54,8 +54,6 @@ public sealed partial class CSharpHlsCompileService
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(input);
-        if (input.Cma is not null || !input.Frames.IsDefault && input.Frames.Any(frame => frame?.IsCma() == true))
-            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Mixed CMA windows require a new checkpoint reader contract.");
         if (!ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256) ||
             !ExternalSimulationDigests.IsSha256(input.SharedHwirSha256) ||
             input.DedicatedHwirSha256 == input.SharedHwirSha256)
@@ -106,6 +104,48 @@ public sealed partial class CSharpHlsCompileService
         if (a.HwirSha256 == b.HwirSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW-HWIR", "CPU preview requires distinct variant artifacts.");
         return new(input.AttemptId, expectedRequestSha256, input.SnapshotSha256, input.ExpectationSha256, a, b);
+    }
+
+    internal static object PreviewCapturedLiveCpuStep(ReadOnlyMemory<byte> requestBytes,
+        string expectedRequestSha256, CpuWindowCapturedInput input, CancellationToken token)
+    {
+        const string refusal = "FG-CPU-LIVE-STEP";
+        if (input.Cma is not null || !string.IsNullOrEmpty(input.SharedHwirSha256) ||
+            !string.IsNullOrEmpty(input.DedicatedHwirSha256) &&
+                !ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256))
+            throw new VerificationRefusal(refusal, "Live STA/NOP preview takes at most one dedicated HWIR pin.");
+
+        var bound = BindCpuWindowCapture(requestBytes, expectedRequestSha256, input, token);
+        var validation = bound.Frontend.ExtractLiveCpuStep(input.AttemptId, bound.Step, bound.ProcessOp,
+            bound.Sta, bound.Nop, bound.InitialImage, input.Frames, input.ExpectationSha256, bound.Artifacts,
+            input.Target, bound.Toolchain, out var witness, token);
+        if (!validation.Accepted || validation.Validated is null || witness is null)
+            throw new VerificationRefusal(refusal,
+                validation.Diagnostics.FirstOrDefault()?.Message ?? "Live Step materialization refused.");
+
+        byte[] bytes = new CanonicalHwirSerializer().Serialize(validation.Validated);
+        string sha = ExternalSimulationDigests.Sha256(bytes);
+        if (bytes.Length is < 1 or > 8 * 1024 * 1024 ||
+            !string.IsNullOrEmpty(input.DedicatedHwirSha256) && sha != input.DedicatedHwirSha256)
+            throw new VerificationRefusal(refusal, "Live Step HWIR exceeds its budget or differs from its pin.");
+        var graph = ClockedStateEvaluator.Open(bytes, sha, token);
+        var observed = LiveCpuStepReplay.Observe(graph, witness, bound.InitialImage, token);
+        if (CpuWindowPlan.ExpectationDigest(input.AttemptId, observed) != input.ExpectationSha256)
+            throw new VerificationRefusal(refusal, "Observed effects differ from the independent trace.");
+
+        return new
+        {
+            schemaVersion = "cw.cpu-live-step-preview/v1",
+            status = "PreviewOnly",
+            input.AttemptId,
+            RequestSha256 = expectedRequestSha256,
+            input.SnapshotSha256,
+            input.ExpectationSha256,
+            graph.SemanticId,
+            HwirSha256 = sha,
+            hwir = Convert.ToBase64String(bytes),
+            retirements = observed
+        };
     }
 
     private static BoundCpuWindowCapture BindCpuWindowCapture(ReadOnlyMemory<byte> requestBytes,

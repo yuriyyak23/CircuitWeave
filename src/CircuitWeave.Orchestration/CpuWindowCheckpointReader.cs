@@ -89,7 +89,9 @@ internal static class CpuWindowCheckpointReader
             CpuWindowTopology.RequireDistinct(ValidateDesign(dedicated.Hwir, token), ValidateDesign(shared.Hwir, token),
                 token, dedicated.Plan.OperandAddress is not null, delayedAddressIssue,
                 dedicated.Plan.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
-                dedicated.Plan.UsesEarlyOperandAddress(), entry.IsNextPcOverlapped());
+                dedicated.Plan.UsesEarlyOperandAddress(), entry.IsNextPcOverlapped(),
+                dedicated.Plan.CmaComplement is { } complement
+                    ? CpuWindowSchedule.CmaRetirementCycle(entry, complement) : null);
 
             byte[] memory = image.ToArray();
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);
@@ -102,6 +104,13 @@ internal static class CpuWindowCheckpointReader
                 string initialSha = Sha(memory);
                 Require(frame.SourceSha256 == sourceSha && frame.CanonicalBirSha256 == birSha &&
                     frame.InitialImageSha256 == initialSha, $"Source, BIR or image pin differs at {i}.");
+                if (i > 0)
+                {
+                    var previous = oracle[i - 1];
+                    Require(frame.ProgramCounter == previous.NextPc &&
+                        frame.Accumulator == (previous.NextAccumulator ?? previous.Accumulator),
+                        $"Architectural state differs at {i}.");
+                }
                 if (frame.Write is not null)
                 {
                     Require(retained.EffectMap is { Length: > 0 } && frame.EffectMapSha256 == Sha(retained.EffectMap),
@@ -114,6 +123,16 @@ internal static class CpuWindowCheckpointReader
                         initialSha, result.ResultImageSha256, result.NextPc, result.Cycles, result.Reads,
                         result.Write, sourceSha, birSha, frame.EffectMapSha256));
                     memory[result.Write.Address] = result.Write.Value;
+                }
+                else if (memory[frame.ProgramCounter] == 0x2F)
+                {
+                    Require(i > 0 && dedicated.Plan.CmaComplement is not null && frame.IsCma() &&
+                        retained.EffectMap is null && frame.EffectMapSha256 is null, $"Invalid CMA at {i}.");
+                    // Architectural replay is independent of the typed BIR replay at the CLI boundary.
+                    oracle.Add(new CpuWindowFrame(expected.AttemptId, i, frame.ProgramCounter, frame.Accumulator,
+                        initialSha, initialSha, unchecked((ushort)(frame.ProgramCounter + 1)), 4,
+                        [new StaOracleRead(frame.ProgramCounter, 0x2F)], null, sourceSha, birSha, null)
+                    { NextAccumulator = unchecked((byte)~frame.Accumulator) });
                 }
                 else
                 {
