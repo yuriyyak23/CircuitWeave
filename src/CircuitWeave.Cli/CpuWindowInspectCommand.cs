@@ -238,9 +238,12 @@ internal static partial class CpuWindowInspectCommand
     }
 
     private static Dictionary<string, string> CaptureOptions(string[] args, params string[] captureNames)
+        => PinnedFileOptions(args, true, captureNames);
+
+    private static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint, params string[] captureNames)
     {
-        string[] required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256",
-            .. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
+        string[] required = [.. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
+        if (checkpoint) required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256", .. required];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
@@ -249,10 +252,10 @@ internal static partial class CpuWindowInspectCommand
                 throw new InvalidDataException($"Expected one value for each {args[1]} option.");
         }
         if (options.Count != required.Length ||
-            !ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
-            !ExternalSimulationDigests.IsSha256(options["--pins-sha256"]) ||
+            checkpoint && (!ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
+                !ExternalSimulationDigests.IsSha256(options["--pins-sha256"])) ||
             captureNames.Any(name => !ExternalSimulationDigests.IsSha256(options[name + "-sha256"])))
-            throw new InvalidDataException("Expected stage root, exact pins and lowercase SHA-256 digests.");
+            throw new InvalidDataException($"Expected all {args[1]} inputs and lowercase SHA-256 digests.");
         return options;
     }
 

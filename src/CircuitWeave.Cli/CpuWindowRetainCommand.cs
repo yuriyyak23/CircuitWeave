@@ -23,6 +23,10 @@ internal static class CpuWindowRetainCommand
         string[] required = preview
             ? ["--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"]
             : ["--stage-root", "--request", "--request-sha256", "--cpu-input", "--cpu-input-sha256"];
+        string[] evidenceKeys = ["--runtime-state", "--runtime-state-sha256", "--step-trace", "--step-trace-sha256"];
+        bool withEvidence = args.Where((_, i) => i >= 2 && i % 2 == 0)
+            .Any(name => evidenceKeys.Contains(name, StringComparer.Ordinal));
+        if (withEvidence) required = [.. required, .. evidenceKeys];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
@@ -82,13 +86,28 @@ internal static class CpuWindowRetainCommand
             token.ThrowIfCancellationRequested();
             CpuWindowCapturedInput input = JsonSerializer.Deserialize<CpuWindowCapturedInput>(inputBytes, CpuInputJson) ??
                 throw new InvalidDataException("Expected exact CPU window capture input.");
+            // Validate the independent trace before deriving artifacts, creating a
+            // stage store or publishing preview bytes. Keep the v1 output intact.
+            object? evidence = withEvidence ? CpuWindowInspectCommand.CheckCaptureEvidence(input, options, token) : null;
+            void Publish(object candidate)
+            {
+                string json = evidence is null ? JsonSerializer.Serialize(candidate) : JsonSerializer.Serialize(new
+                {
+                    schemaVersion = preview ? "cw.cpu-window-preview/v2" : "cw.cpu-window-retention/v2",
+                    status = preview ? "PreviewOnly" : "CandidateOnly",
+                    runtimeEvidence = evidence,
+                    candidate
+                });
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(json);
+            }
             token.ThrowIfCancellationRequested();
             if (preview)
             {
                 CpuWindowPairPreview result = CSharpHlsCompileService.PreviewCapturedCpuWindowPair(
                     requestBytes, options["--request-sha256"], input, token);
                 token.ThrowIfCancellationRequested();
-                Console.WriteLine(JsonSerializer.Serialize(new
+                Publish(new
                 {
                     schemaVersion = "cw.cpu-window-preview/v1",
                     status = "PreviewOnly",
@@ -110,20 +129,20 @@ internal static class CpuWindowRetainCommand
                         hwir = Convert.ToBase64String(result.Shared.Hwir.AsSpan()),
                         result.Shared.EnabledEdges
                     }
-                }));
+                });
             }
             else
             {
                 var handle = await CSharpHlsCompileService.CompareAndRetainCapturedCpuWindowPairAsync(
                     new CompilerStageStore(root!), requestBytes, options["--request-sha256"], input, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                Console.WriteLine(JsonSerializer.Serialize(new
+                Publish(new
                 {
                     schemaVersion = "cw.cpu-window-retention/v1",
                     status = "CandidateOnly",
                     handle.ManifestSha256,
                     handle.Pins
-                }));
+                });
             }
             return 0;
         }

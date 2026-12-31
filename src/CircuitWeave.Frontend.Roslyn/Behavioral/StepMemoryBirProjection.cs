@@ -235,15 +235,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (!ProcessOpSourceBinding.TryBindEvidence(compilation, process, sta, pins, token,
                 out var callEvidence, out var processRefusal) || callEvidence is null)
             throw new ProcessOpContextRefusalException(processRefusal);
-        var (selection, fetch) = ProcessOpSourceBinding.RequireDispatch(compilation, process, token);
+        var dispatch = ProcessOpSourceBinding.RequireDispatch(compilation, process, token);
+        var fetch = dispatch.Fetch;
+        var invocation = dispatch.RequireCall(0x32);
         if (staBinding.Store is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation store } ||
             !SymbolEqualityComparer.Default.Equals(fetch.Property, store.Property))
             throw new InvalidDataException("Opcode fetch and STA store must use the same pinned Memory indexer.");
-        var staArms = selection.Arms.Where(arm => arm.Guard is null &&
-            arm.Pattern is IConstantPatternOperation pattern &&
-            pattern.Value.ConstantValue.HasValue && Convert.ToInt32(pattern.Value.ConstantValue.Value) == 0x32).ToArray();
-        if (staArms.Length != 1 || staArms[0].Value is not IInvocationOperation invocation ||
-            !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta) ||
+        if (!SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta) ||
             invocation.Arguments.Length != 2 || fetch.Instance is not IParameterReferenceOperation fetchMemory ||
             invocation.Arguments[0].Value is not IParameterReferenceOperation forwarded ||
             !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, fetchMemory.Parameter) ||

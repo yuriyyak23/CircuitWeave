@@ -26,3 +26,17 @@ Core ведёт экспортные контракты, HB — capture, Host �
 ## Обмен кандидатом NOP
 
 `cw.nop-reader-ready/v1` передаёт canonical bytes и source pins с привязкой к попытке. Роли Step и ProcessOp могут указывать на один файл, поэтому одинаковый путь объединяется только при совпадении байтов и SHA. Действительный Host-контекст и сквозной обмен остаются открытыми. [Core/HB](../RepairPlan/handoff-core-hb.md) · [Studio](../RepairPlan/handoff-studio.md)
+
+## Чтение наблюдений CPU
+
+C610 добавляет `pipeline inspect-cpu-runtime`. Команда повторно открывает checkpoint по внешним pins, сверяет входной образ 65 536 байт и 2…64 завершения с наблюдениями HWIR обеих схем. Для STA/NOP проверяются PC, аккумулятор A, порядок чтений, запись и число T-состояний. Для SP, остальных регистров, портов и управляющих полей проверяется непрерывность предоставленных состояний. Успех имеет статус CandidateOnly. Подтверждение фактического запуска C# и владения входами остаётся за CPU и Host.
+
+В дополнение к аргументам `inspect-cpu-window` для одного manifest требуются `--runtime-state`, `--runtime-state-sha256`, `--step-trace` и `--step-trace-sha256`. Передаются абсолютные пути и независимо закреплённые SHA-256 исходных байтов. Входы [cw.cpu-window-state/v1 и cw.cpu-window-step-trace/v1](../../../src/CircuitWeave.Verification/IndependentLadder/CpuWindowRuntimeEvidence.cs) используют точные имена полей PascalCase, массивы памяти в base64 и числовой UInt64 Registers со старшим байтом A. Лимит каждого файла составляет 256 КиБ при максимальной глубине 16. StateSha256 связывает трассу с исходными байтами начального состояния. StepSourceSha256 закрепляет исходный файл Step. [Очередь C610](../../TEST_TODO.md#c610--whole-cpu--runtime-evidence)
+
+C611. Пара `--rtl-capture` и `--rtl-capture-sha256` добавляет к этой же команде сверку двух внешних потоков завершения EXT03 с каждым шагом исходной трассы. Reader открывает их по тому же manifest, сверяет исходные отсчёты и публикует отчёт `cw.cpu-window-runtime-inspection/v2` с адресами обоих RTL и наблюдений. Диагностический отказ C607 даёт ноль завершений и отклоняется для этой сверки. Без пары выдаётся v1. Release BuildConfirmed, исполнение `NotRun`. [Очередь C611](../../TEST_TODO.md#c611--whole-cpu--source-and-rtl).
+## Приём наблюдений при preview и retain
+
+C612 позволяет передать в `pipeline preview-cpu-window` и `pipeline retain-cpu-window` полный набор `--runtime-state`, `--runtime-state-sha256`, `--step-trace`, `--step-trace-sha256`. Core сверяет наблюдения с ожидаемыми эффектами до построения HWIR. Отчёт v2 содержит `runtimeEvidence` и вложенный `candidate` v1. Формат checkpoint сохраняется. Host отвечает за владение артефактами попытки. Release BuildConfirmed, исполнение `NotRun`. [Очередь C612](../../TEST_TODO.md#c612--whole-cpu--runtime-admission)
+## Подготовка ожиданий CPU
+
+C613 добавляет `pipeline prepare-cpu-expectations`. Команда принимает `--runtime-state`, `--step-trace` и `--artifact-pins` с абсолютными путями и отдельным внешним SHA-256 для каждого файла. Набор `cw.cpu-window-artifact-pins/v1` закрепляет попытку, запрос, snapshot, исходник Step и построчные SHA BIR и карты эффектов. Владелец CPU проверяет `Frames` и `ExpectationSha256` из `cw.cpu-window-expectations/v1` перед preview и retain. Команда не запускает C# и не подтверждает квалификацию.

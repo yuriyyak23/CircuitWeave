@@ -19,10 +19,55 @@ public sealed record CpuWindowRuntimeTraceInput(string SchemaVersion, Guid Attem
     string SnapshotSha256, Guid CpuId, Guid RegistersId, Guid MemoryId, string StateSha256, string StepSourceSha256,
     ImmutableArray<CpuWindowRuntimeStep> Steps, byte[] FinalImage);
 
+/// <summary>Independent artifact pins in retirement order. Fetch-only NOP has no effect map.</summary>
+public sealed record CpuWindowArtifactExpectation(int Ordinal, string CanonicalBirSha256, string? EffectMapSha256);
+
+public sealed record CpuWindowArtifactExpectations(string SchemaVersion, Guid AttemptId, string RequestSha256,
+    string SnapshotSha256, string StepSourceSha256, ImmutableArray<CpuWindowArtifactExpectation> Frames);
+
+public sealed record CpuWindowPreparedExpectations(ImmutableArray<CpuWindowFrame> Frames, string ExpectationSha256,
+    int TotalArchitecturalCycles);
+
 /// <summary>Compare externally supplied normal-path observations with reopened HWIR observations.
 /// Source execution, object identity attestation and capture custody are external to this reader.</summary>
 public static class CpuWindowRuntimeEvidence
 {
+    /// <summary>Project owner-supplied Step events and separate artifact pins before any compiler invocation.
+    /// The caller must authenticate the exact bytes of all three inputs independently.</summary>
+    public static CpuWindowPreparedExpectations Prepare(CpuWindowRuntimeStateInput initial, string stateDigest,
+        CpuWindowRuntimeTraceInput trace, CpuWindowArtifactExpectations artifacts, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (initial?.Image is not { Length: 65_536 } || trace is null || trace.Steps.IsDefault ||
+            trace.Steps.Length is < 2 or > 64 ||
+            artifacts is not { SchemaVersion: "cw.cpu-window-artifact-pins/v1" } ||
+            artifacts.Frames.IsDefault || artifacts.Frames.Length != trace.Steps.Length ||
+            artifacts.StepSourceSha256 != trace.StepSourceSha256)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-ARTIFACTS",
+                "Expected one independent artifact pin per observed instruction and the same Step source.");
+
+        var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(trace.Steps.Length);
+        for (int i = 0; i < trace.Steps.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (trace.Steps[i] is not { Before: { } before, After: { } after } step ||
+                artifacts.Frames[i] is not { } pins || pins.Ordinal != i || step.Ordinal != i)
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-ORDER", $"Missing or reordered evidence at Step {i}.");
+            frames.Add(new(artifacts.AttemptId, i, before.ProgramCounter, (byte)(before.Registers >> 56),
+                step.InitialImageSha256, step.ResultImageSha256, after.ProgramCounter, step.Cycles, step.Reads,
+                step.Write, trace.StepSourceSha256, pins.CanonicalBirSha256, pins.EffectMapSha256));
+        }
+
+        // Check the instruction shapes and control flow independently of the
+        // reported image versions. Compare then checks the exact read/write bytes.
+        var window = frames.MoveToImmutable();
+        string digest = CpuWindowPlan.ExpectationDigest(artifacts.AttemptId, window);
+        int cycles = Compare(artifacts.AttemptId, artifacts.RequestSha256, artifacts.SnapshotSha256,
+            ImmutableArray.CreateRange(initial.Image), window, initial, stateDigest, trace, token);
+        ClockedStaReplay.RequireSemVector(window[0].AsSta(), window[0].InitialImageSha256);
+        return new(window, digest, cycles);
+    }
+
     public static int Compare(Guid attempt, string request, string snapshot, ImmutableArray<byte> image,
         ImmutableArray<CpuWindowFrame> observations, CpuWindowRuntimeStateInput initial, string stateDigest,
         CpuWindowRuntimeTraceInput trace, CancellationToken token)

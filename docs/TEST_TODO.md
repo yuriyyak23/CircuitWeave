@@ -4723,3 +4723,63 @@ SHA-256 C609.
 - CpuWindowInspectCommand.cs E280416D079448C73F52BBDB72011B77E0AB0A59F271945E6A8F1E3DDF245416
 - Program.cs 5ED93D806F5D397BED99AA2D268D592BC65B114AAC89874DF1250FDBDD3815E3
 - ProductionPipelineCommand.cs B95DF9C52ADD4B28291BAF3A5C4401E409376573F1363E09DF88665B0E50E8E4
+
+## C610 · Whole CPU · Runtime evidence
+
+FG-00/01/03/04/14. Codex Core. Ревизия 2841af3f584ffc382a34d6a41f9594938c3e8c46. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 3788 предупреждений). Тесты не создавались и не запускались. Исполнение, захват и квалификация NotRun.
+
+- [ ] По C550–C554, SEM1/SEM2 и закреплённому checkpoint выполнить `pipeline inspect-cpu-runtime --stage-root <absolute-directory> --manifest-sha256 <pin> --pins <absolute-json> --pins-sha256 <pin> --runtime-state <absolute-json> --runtime-state-sha256 <pin> --step-trace <absolute-json> --step-trace-sha256 <pin>`. Владелец CPU предоставляет независимые наблюдения Actual8080 в профиле STA/NOP, Host закрепляет custody и исходные pins. Сравнить wrap, self-overwrite и повторные записи одного байта. Проверить 2 и 64 завершения, суммарные T-состояния и отсутствие сырых регистров или памяти в выводе.
+- [ ] Независимо менять AttemptId, RequestSha256, SnapshotSha256, состояние прерываний, идентификаторы объектов, SP, младшие биты Registers, SHA портов, порядок чтений, версию памяти и байт вне области записи. Сверить FG-CPU-WINDOW-RUNTIME-PINS/IDENTITY/CONTROL/ENTRY/RETIREMENT/COMMIT/IMAGE. Проверить файлы за границей 256 КиБ, повтор и отсутствие полей, неизвестные поля и подмену исходных байтов state при предыдущем StateSha256. Диагностическое совпадение не предоставляет права на статус Integrated.
+
+## C611 · Whole CPU · Source and RTL
+
+FG-00/04/12/14. Codex Core CLI. 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс C611. SourceReviewed и BuildConfirmed для той же команды Release CLI (0 ошибок, 6211 предупреждений). Исполнение и обмен NotRun. Тесты переданы в очередь.
+
+- [ ] Добавить `--rtl-capture <absolute-json> --rtl-capture-sha256 <pin>` к C610. Host/Linux закрепляет пару C591 на одном checkpoint с отдельными invocation, approved CW-INT-14 и custody. Для штатных трёх профилей проверить повторную сверку обеих последовательностей с исходными наблюдениями, совпадение циклов и байтов и отчёт v2 CandidateOnly. Сопоставить pins обоих RTL и двух ToolInvocationSha256 с оригиналами.
+- [ ] Для C607, частичной пары и единственной совпавшей схемы исключить положительный отчёт. По отдельности изменить файл trace, manifest, один отсчёт и raw transcript, снять lease перед печатью и прервать чтение. Ожидать отказ без публикации результата. Сверить отдельно прежний v1 без пары EXT03.
+
+SHA-256 C610–C611.
+- CpuWindowRuntimeEvidence.cs F21271F0E952426EBDAA42011C10D312FDE9F228709473023BD27C322A7E6876
+- CpuWindowRuntimeInspect.cs 84224DCA1C975A691343DFB385C26D1E07F950AD83BB75D4AEA0BA723AA0D409
+- ProductionPipelineCommand.cs EAD42C8FCFB8E315BB04DDE3ABF75811EEADB65C68EB7430AF564F1E83B78DD6
+- Program.cs 1D35565542F064C727E1E06EC1D538EEBB82C993721F5A18BB6C240B2A81981D
+
+## C612 · Whole CPU · Runtime admission
+
+FG-00/03/04/14. Codex Core CLI. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс локальные C611–C612. SourceReviewed. Первая сборка выявила CS1061 при обращении к Step.SourceSha256. SHA исходных байтов берётся из первого проверенного кадра. Семантический SourceDigest проверяется отдельно в capture binder. Release BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 910 предупреждений). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554, C610 и C611 добавить полный комплект `--runtime-state <absolute-json> --runtime-state-sha256 <pin> --step-trace <absolute-json> --step-trace-sha256 <pin>` к `pipeline preview-cpu-window` и `pipeline retain-cpu-window`. Варианты с Artifacts пустым и явным. Проверить совпадение attempt/request/snapshot, обоих file pins, ordered reads, версии памяти и суммы T-состояний для A/B. Повторно открыть через inspect-cpu-runtime с теми же pins, затем присоединить C611. Подтвердить прежний формат v1 при отсутствии всей группы. Владелец CPU предоставляет независимые ожидания и состояния, владелец target — HWIR pins, Host закрепляет custody и lease.
+- [ ] Удалить по одной опции, добавить дубликат, переставить SHA файлов, подменить StepSourceSha256 семантическим digest, испортить retirement, заменить входную память или AttemptId. При конфликте наблюдений ожидать отказ до выдачи HWIR и помещения manifest в store. Отдельно проверить отказ на подменённом запросе и несовпадении snapshot при самосогласованной паре state/trace. Сверить пустой вывод при отказе и сохранность предыдущего checkpoint.
+
+SHA-256 C612.
+- CpuWindowRuntimeInspect.cs 7AAA5FDEC3238D4FD08834413C43EBD29817A5C98175DDE086BA733A5605CCC9
+- CpuWindowRetainCommand.cs CFAB0E7461FCC1DF8F7041CBE77442B8D60047514EE2E5781E0546A010672047
+- Program.cs 14CC48DD3A3C21D028AAD3377E63658CACEFB6E9E313691FA5377C7E470C3272
+- ProductionPipelineCommand.cs EAD42C8FCFB8E315BB04DDE3ABF75811EEADB65C68EB7430AF564F1E83B78DD6
+
+## C613 · Whole CPU · Independent expectations
+
+FG-00/03/04/14. Codex Core CLI/Verification. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс C611–C613. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 2181 предупреждение). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554. Владелец CPU закрепляет state и step-trace C610 с независимыми SEM1/SEM2 ожиданиями. Владелец BIR предоставляет отдельный `cw.cpu-window-artifact-pins/v1` со SchemaVersion, AttemptId, RequestSha256, SnapshotSha256, StepSourceSha256 и Frames. На каждый Ordinal передать CanonicalBirSha256 и EffectMapSha256. STA требует SHA canonical checkpoint и карты, NOP — SHA fetch-only BIR и явный null для карты. Запустить `pipeline prepare-cpu-expectations --runtime-state <absolute-json> --runtime-state-sha256 <pin> --step-trace <absolute-json> --step-trace-sha256 <pin> --artifact-pins <absolute-json> --artifact-pins-sha256 <pin>`. Сравнить начальный STA, последующие выборки из обновлённого образа, wrap, self-overwrite и сумму T-состояний по независимой трассе. Проверить 2 и 64 завершения. Владелец CPU сверяет Frames и ExpectationSha256 до переноса в cpu-input. Проверить preview и retain с C612, холодное открытие и C611 с обоими target pins на одной попытке.
+- [ ] Менять отдельно сырые байты, поля попытки, исходник, длину и порядок Frames, первую команду, чтения, версию памяти, final image, отдельную карту STA и карту NOP. Проверить отказы HWV1040, HWV1022, FG-CPU-WINDOW-RUNTIME-ARTIFACTS/ORDER и C610. Отдельно передать синтаксически допустимый чужой SHA BIR с обновлённым внешним SHA набора. Ожидать CandidateOnly до рассмотрения CPU и отказ preview при последующей сверке с реальными байтами. Для превышения 16 КиБ pins, дубликата опции, неизвестного поля или отмены ожидать отказ без частичного JSON. Отдельно проверить контроль происхождения файлов владельцем Host.
+
+SHA-256 C613.
+- CpuWindowRuntimeEvidence.cs CA19C8BF8216241FDE5419F9B39168FA9CD9C0E5B3817085593548C4194698F7
+- CpuWindowExpectationCommand.cs 8AAB08C2C7253BDDBE6CF0623FAE6A049DC04317F34A85E337CD8B47546A1F99
+- CpuWindowInspectCommand.cs 9E2A7F30A530B8578AA936C39596B6980C19EBB841149787F9B46C63C8B7AC13
+- ProductionPipelineCommand.cs F3B612EEDC527D3AEBFD39B164EAFCAD53CB5478A91792A3D02F8E1E657CDFAD
+- Program.cs CC7C28C1FD6E04F2FB2A0B8DA8C7D71B7392A897D336E5A5292D17542DB9E1FD
+
+## C614 · Whole CPU · ProcessOp dispatch
+
+FG-02/03/04/15. Codex Core Roslyn. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс C611–C614. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 2067 предупреждений). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] Core Verification, после C550–C554. Повторить C600 через прежний вход и через `switch (memory[location])` с несколькими константными метками в секции, одним прямым return для STA и NOP и отдельным default. Повторить с by-value byte local. В каждой форме закрепить исходные bytes, проверить точный span indexer и вызова, receiver, одну выборку, общий BIR для A/B и одинаковые эффекты и retirement. Для A/B нужны C610/C613 и независимые pins CPU, цели и Host.
+- [ ] Проверить отказ на guard и неподдержанные метки, переход goto или эффект перед return в выбранной секции, замену target/receiver, повторный fetch и старые pins после смены формы. Для switch expression проверить прежний отказ на непроверенную предшествующую ветвь.
+
+SHA-256 C614.
+- PinnedProcessOp.cs AD357F676DB9642B387779B823C477247809D0405D456B69A7B1CFB0A964FCDC
+- ProcessOpSourceBinding.cs BE23760386B793D1B32E222616588C7BDFBE7BB11B5E0D131D75F22E353A12B1
+- StepMemoryBirProjection.cs E56964DE4E81B2CDF33B04F17A0139E192B823913D05AB21EC08E2098EEBC761
+- StepSourceBinding.cs 853DD037AB8FBC6B831FCFF40ED61D53F6AE06277434DE9BC58B3B20205BA391

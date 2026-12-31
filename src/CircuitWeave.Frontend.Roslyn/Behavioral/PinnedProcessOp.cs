@@ -251,11 +251,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var edge = ProcessOpSourceBinding.BindEvidence(compilation, processOp, sta, pins, token);
             var image = memory.Span.ToArray().Select(value => (ulong)value).ToImmutableArray();
             var boundary = BuildSta(compilation, sta, pins, image, token);
-            var (dispatch, opcodeRead) = ProcessOpSourceBinding.RequireDispatch(compilation, processOp, token);
-            var fetch = opcodeRead.Syntax;
-            var staCall = dispatch.Arms.Select(arm => arm.Value)
-                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
-                .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
+            var dispatch = ProcessOpSourceBinding.RequireDispatch(compilation, processOp, token);
+            var fetch = dispatch.Fetch.Syntax;
+            var staCall = dispatch.RequireCall(0x32);
+            if (!SymbolEqualityComparer.Default.Equals(staCall.TargetMethod, sta))
+                throw new InvalidDataException("FG-02 ProcessOp dispatch target differs from the pinned STA symbol.");
             if (!ReferenceEquals(staCall.Syntax.SyntaxTree, edge.Invocation.Syntax.SyntaxTree) ||
                 staCall.Syntax.Span != edge.Invocation.Syntax.Span)
                 throw new InvalidDataException("FG-02 ProcessOp dispatch invocation differs from its call edge.");

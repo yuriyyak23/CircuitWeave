@@ -37,8 +37,13 @@ internal static class StepSourceBinding
         IMethodSymbol sta, CancellationToken token)
     {
         var edge = BindProcessEdge(compilation, method, process, token);
-        ProcessOpSourceBinding.Bind(compilation, process, token);
-        return BindStaDispatch(compilation, process, sta, edge, token);
+        var target = ProcessOpSourceBinding.Bind(compilation, process, token);
+        if (!SymbolEqualityComparer.Default.Equals(target, sta))
+            throw new InvalidDataException("Opcode 0x32 must invoke the selected STA(memory, this).");
+        string? staId = sta.GetDocumentationCommentId();
+        if (staId is null)
+            throw new InvalidDataException("FG-03 source candidate requires an identifiable Step call site.");
+        return new(edge.StepSymbol, edge.ProcessSymbol, staId, edge.SourcePath, edge.CallStart, edge.CallLength);
     }
 
     internal static StepProcessCallEvidence BindProcessEdge(Compilation compilation, IMethodSymbol method,
@@ -150,31 +155,4 @@ internal static class StepSourceBinding
         return new(stepId, processId, path, call.Syntax.SpanStart, call.Syntax.Span.Length);
     }
 
-    private static StepSourceCandidateEvidence BindStaDispatch(Compilation compilation, IMethodSymbol process,
-        IMethodSymbol sta, StepProcessCallEvidence edge, CancellationToken token)
-    {
-        var selection = ProcessOpSourceBinding.RequireDispatch(compilation, process, token).Selection;
-        var image = process.Parameters[0];
-        if (sta.GetDocumentationCommentId() != "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)")
-            throw new InvalidDataException("Expected the pinned ProcessOp memory dispatch.");
-
-        foreach (var arm in selection.Arms)
-        {
-            if (arm.Guard != null || arm.Pattern is not IConstantPatternOperation pattern)
-                throw new InvalidDataException("Expected constant opcode arms before STA.");
-            if (Convert.ToInt32(pattern.Value.ConstantValue.Value) != 0x32) continue;
-            if (arm.Value is IInvocationOperation { Arguments: [
-                    { Value: IParameterReferenceOperation argument }, { Value: IInstanceReferenceOperation }] } invocation &&
-                SymbolEqualityComparer.Default.Equals(argument.Parameter, image) &&
-                SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta))
-            {
-                string? staId = sta.GetDocumentationCommentId();
-                if (staId is null)
-                    throw new InvalidDataException("FG-03 source candidate requires an identifiable Step call site.");
-                return new(edge.StepSymbol, edge.ProcessSymbol, staId, edge.SourcePath, edge.CallStart, edge.CallLength);
-            }
-            break;
-        }
-        throw new InvalidDataException("Opcode 0x32 must invoke the selected STA(memory, this).");
-    }
 }

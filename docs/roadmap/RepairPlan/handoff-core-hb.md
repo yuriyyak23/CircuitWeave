@@ -3688,3 +3688,39 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C610-WHOLE-CPU v1 · Proposed
 
 Редактор Codex Core CLI/Verification. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 с локальными C603–C609. FG-00/01/03/04/14. Ответственные Core Verification — CpuWindowRuntimeEvidence.cs, CLI — CpuWindowRuntimeInspect.cs, ProductionPipelineCommand.cs, Program.cs. Диагностическое повторное открытие pipeline inspect-cpu-runtime читает закреплённый checkpoint и два отдельно закреплённых файла JSON. cw.cpu-window-state/v1 задаёт AttemptId, RequestSha256, SnapshotSha256, CpuId, RegistersId, MemoryId (различные Guid), State и Image (65536 байт). cw.cpu-window-step-trace/v1 задаёт те же идентификаторы, StateSha256, StepSourceSha256, Steps и FinalImage. Состояние ProgramCounter ushort, Registers ulong (A в старшем байте), StackPointer ushort, IsHalted, InterruptEnabled, InterruptQueueDepth, InterruptEnableDelay, PortsSha256. Шаг Ordinal, Before, After, Reads, Write, Cycles, InitialImageSha256, ResultImageSha256. Лимит 256 KiB на файл, глубина 16, 2…64 кадра. Только локальный диагностический reader, CandidateOnly. Production HB и Studio вне области. CPU владеет исходными наблюдениями и ожиданиями, Host — независимыми pins и custody.
+
+### CW-C610-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core Verification. CpuWindowRuntimeEvidence.Compare принимает только замороженные наблюдения с контролем входа и выхода каждой инструкции. Повторное открытие сверяет обе схемы с независимым replay. Регистры, SP, порты и идентификаторы владельца имеют область сверки исходной трассы. Reader не предоставляет полномочий Host. Release BuildConfirmed. [C610](../../TEST_TODO.md#c610--whole-cpu--runtime-observations).
+
+### CW-C611-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI, HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46. FG-00/04/12/14. Заняты CpuWindowRuntimeInspect.cs и Program.cs. Тот же reader принимает опциональную пару --rtl-capture и --rtl-capture-sha256 с ограничениями C591. До публикации сверяет обе восстановленные EXT03 трассы с тем же входом C610. Для полного сравнения нужны штатные retirement каждой стороны. Отчёт v2 публикует pins наблюдений. Host/Linux предоставляет approved Bridge и custody, CPU/target закрепляют независимые ожидания.
+
+### CW-C611-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core CLI. Общий reader C610 сравнивает штатные завершения выделенной и общей схем из C591 с одним файлом наблюдений Step. Отдельный C607 не допускается для полной сверки. Код 2 при отказе. Release BuildConfirmed, фактическое исполнение NotRun. [C611](../../TEST_TODO.md#c611--whole-cpu--source-and-rtl).
+
+### CW-C612-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс рабочее дерево C611. FG-00/03/04/14. Владелец CpuWindowRetainCommand.cs, CpuWindowRuntimeInspect.cs и Program.cs — Core CLI. Внешние наблюдения C610 поступают единой группой из четырёх опций runtime-state/step-trace с двумя SHA-256 по 256 КиБ и глубиной 16 до PreviewCapturedCpuWindowPair и CompareAndRetainCapturedCpuWindowPairAsync. Для отчётов v2 отдельное поле runtimeEvidence, прежние входы v1 без расширения. Схемы checkpoint, HB и Studio сохраняются. CPU поставляет наблюдения и независимые pins, Host закрепляет владение и попытку, target закрепляет обе схемы.
+
+### CW-C612-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core CLI. До материализации HWIR проверяются ExpectationDigest и наблюдения C610, один reader обслуживает ранний и холодный входы. Reader C610 открывает состояние и trace по независимым pins. Для полного комплекта preview и retain публикуют v2, где candidate содержит прежний объект v1, а runtimeEvidence — SHA исходных файлов и результат сравнения с ожидаемыми кадрами. HB и Studio потребляют v1 до согласования обмена. Параметры отсутствуют в manifest. Владение и live execution остаются за CPU и Host. Release BuildConfirmed. [C612](../../TEST_TODO.md#c612--whole-cpu--runtime-admission).
+
+### CW-C613-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core CLI/Verification. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс локальные C611–C612. FG-00/03/04/14. Владелец CpuWindowRuntimeEvidence.cs, CpuWindowRuntimeInspect.cs, CpuWindowExpectationCommand.cs, ProductionPipelineCommand.cs, Program.cs — Core. Новый локальный pipeline prepare-cpu-expectations принимает исходные файлы C610 и отдельный одобренный набор cw.cpu-window-artifact-pins/v1 с AttemptId, RequestSha256, SnapshotSha256, StepSourceSha256, Frames[{Ordinal,CanonicalBirSha256,EffectMapSha256}]. Три абсолютных пути с внешними SHA, 256/256/16 КиБ, глубина 16. Возвращает cw.cpu-window-expectations/v1 с Frames и ExpectationSha256 для проверки CPU до preview. Для STA требуется карта, для NOP явный null. Внешние артефакты и наблюдения предоставляет CPU, независимое одобрение и custody остаются у SEM/Host. Формат checkpoint, HB и Studio сохраняется.
+
+### CW-C613-WHOLE-CPU v1 · ReaderReady → WriterReady
+
+Редактор Codex Core CLI/Verification. Prepare читает входы C610 без checkpoint, сверяет отдельно закреплённый список SHA и порядок эффектов каждой версии памяти, затем вызывает RequireSemVector для входного STA. CLI выдаёт кадры и digest только для рассмотрения CPU. Компилятор проверяет внешние SHA при preview и retain. Владелец CPU проверяет байты до их использования. Обмен, исполнение и квалификация NotRun. [C613](../../TEST_TODO.md#c613--whole-cpu--independent-expectations).
+
+### CW-C614-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Roslyn. FG-02/03/04/15. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс C611–C613 CLI/Verification и документы. Заняты Behavioral/{ProcessOpSourceBinding,StepSourceBinding,StepMemoryBirProjection,PinnedProcessOp}.cs и очередь C614. Внутренний RequireDispatch → RequireCall для 00/32 по одному byte fetch, константным меткам и прямому return без guard. Проверяются Compilation, символы, PC, memory, this, span и SHA исходника. Внешняя схема прежняя. Для исполнения нужны векторы CPU, custody Host и Linux/EDA.
+
+### CW-C614-WHOLE-CPU v1 · Core source path
+
+Редактор Codex Core Roslyn. Общий выбор вызовов для Step, STA BIR, NOP admission и standalone ProcessOp. Reader использует точный span и прежние pins. Новый способ записи switch подключён внутри Core. Внешний writer и схема прежние. SourceReviewed, CLI BuildConfirmed. CandidateOnly. Обмен, выполнение и квалификация NotRun. [C614](../../TEST_TODO.md#c614--whole-cpu--processop-dispatch).
