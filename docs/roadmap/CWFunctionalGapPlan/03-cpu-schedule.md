@@ -34,3 +34,11 @@ C593 проверяет одного владельца Step и исходник
 C622 добавляет `pipeline preview-cpu-mixed` для семантической сверки STA/NOP/CMA с покадровыми ожиданиями; аппаратное планирование и replay смешанного профиля не заявлены. Подробности — [фаза 02](02-control-memory.md) и [очередь C622](../../TEST_TODO.md#c622--cpu--mixed-window-preview).
 
 [SEM1/SEM2](SEM1-SEM2-independent-vectors.md) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance) · [Core/HB](../RepairPlan/handoff-core-hb.md)
+
+<a id="c624-смешанный-checkpoint-и-rtl"></a>
+
+## C624 · Смешанный checkpoint и RTL
+
+- **Core Orchestration.** Холодный reader связывает попытку, запрос, Compilation/BIR, ожидания и точные байты обоих физических вариантов. Проверяет перенос A и порядок эффектов при повторе BIR/HWIR. Writer включается после готовности reader. Сохранить чтение прежнего STA/NOP и проверить отказ при подмене версии, артефакта или pins.
+- **Core Verification.** Подключить один профиль EXT03 для смешанной пары к `pipeline prepare-cpu-rtl` и `pipeline inspect-cpu-rtl`. Сверить точные порты A и временного результата, их удержание на disabled edge, однократное обновление A/PC на retirement и запись нового A последующим STA. Проверить обе схемы и отказ при расхождении трассы или профиля портов.
+- **Текущая граница.** В Core `3185a6e` присутствуют части mixed EXT03. Штатный retain по-прежнему отклоняет CMA. C624 остаётся `Proposed`, адресное исполнение `NotRun`. Внешний прогон зависит от CPU oracle, target pins, Host custody и Linux/EDA.

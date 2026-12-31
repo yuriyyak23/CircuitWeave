@@ -19,8 +19,16 @@
 
 ## Whole CPU
 
-Семантический preview C622 принимает смешанное окно STA/NOP/CMA из одной закреплённой Compilation и сверяет кадры с независимыми ожиданиями; результат `PreviewOnly`, исполнение `NotRun`. Аппаратный маршрут остаётся `CandidateOnly` для STA/NOP: два расписания, HWIR, checkpoint, чтение RTL-наблюдений и импорт физических отчётов `ReportOnly`. Runtime и квалификация не подтверждены; полная модель CPU остаётся открытой. [Маршрут и ограничения](03-cpu-schedule.md) · [SEM1/SEM2](SEM1-SEM2-independent-vectors.md)
+C622 добавляет семантический preview STA/NOP/CMA. C623 доводит смешанное окно до preview двух HWIR-вариантов в `pipeline preview-cpu-window` с общими BIR pins, отдельным FU CMA и переносом A. Этот срез имеет статус `BuildConfirmed`. Retain, холодное чтение и импорт отчётов в действующем `CandidateOnly` маршруте охватывают STA/NOP. Полная модель CPU, runtime и квалификация остаются открытыми. [Фаза 03](03-cpu-schedule.md) · [SEM1/SEM2](SEM1-SEM2-independent-vectors.md)
 
 RW-47 / T28 прошёл SourceReviewed и Release BuildConfirmed. В checkpoint graph v2 ключи Compilation/BIR отделены от календарей и физических артефактов; `compare-cpu-window` проверяет закреплённые пары, но не выполняет повторную компиляцию или retain. Повторный retain, cold-open с новыми pins, инвариант A/B и обмен остаются `NotRun`; граф v1 требует повторного retain. Сквозной прогон зависит от capture и независимых ожиданий владельца CPU, профилей и HWIR pins владельца цели, а также custody и утверждённого инструмента Host/Linux. [Текущая очередь RepairPlan](../RepairPlan/CURRENT.md)
+
+## Ближайшие открытые пакеты
+
+| Пакет | Владелец и следующий проверяемый результат |
+|---|---|
+| C624 · FG-00/12/13/14 | Core Orchestration и Verification. Закончить холодное чтение смешанного checkpoint прежде, чем включать retain. Свести RTL-сценарий, парсер и провайдер EXT03 на одном профиле портов. [Критерии фазы 03](03-cpu-schedule.md#c624-смешанный-checkpoint-и-rtl) |
+| Сквозной прогон · FG-00/13/14/S01…08 | Владелец CPU передаёт независимые ожидания, владелец цели закрепляет параметры и pins, Host/Linux предоставляет custody и утверждённые инструменты. Core проверяет пару RTL и сопоставимость PPA. Studio Integration/UIv2 читает результат по согласованному handoff. [Фаза 00](00-capture-studio.md) · [Фаза 08](08-ppa-backends.md) |
+| Независимые FG-07…12/15/16 | Брать строки матрицы с доступными входами, пока сквозной прогон ждёт владельцев. Для каждой строки определить штатного потребителя, наблюдаемый эффект и диагностический отказ. [Матрица](matrix.md) |
 
 [Матрица](matrix.md) · [Команды и результаты проверок](../../TEST_TODO.md#cw-functional-gap-acceptance) · [Core/HB](../RepairPlan/handoff-core-hb.md) · [Studio](../RepairPlan/handoff-studio.md) · [ADR-0031](../../adr/ADR-0031-optional-qualification.md)
