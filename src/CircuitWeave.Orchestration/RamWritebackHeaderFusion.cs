@@ -221,8 +221,12 @@ internal static class RamWritebackHeaderFusion
             string translated;
             switch (original.GetValueOrDefault(id))
             {
-                case HwRegisterNode input when loop.BoundInput is int ordinal &&
-                    id == FormattableString.Invariant($"cw_arg_{ordinal}"):
+                case HwRegisterNode input when input.Type.Signedness is HwSignedness.Signed or HwSignedness.Unsigned:
+                    int? sampled = loop.BoundInput is int first && id == FormattableString.Invariant($"cw_arg_{first}")
+                        ? first : loop.SecondBoundInput is int second && id == FormattableString.Invariant($"cw_arg_{second}")
+                            ? second : null;
+                    if (sampled is not int ordinal || !loop.MatchesBoundInput(ordinal, input.Type.Width,
+                            input.Type.Signedness == HwSignedness.Signed)) throw Invalid();
                     // The translated comparison must use the same sampled
                     // transaction input on the initial and bypassed headers.
                     if (original.GetValueOrDefault(input.NextValue) is not HwMuxNode sample ||

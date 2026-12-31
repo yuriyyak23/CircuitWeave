@@ -250,7 +250,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IBinaryOperation shift when SupportsShiftExpression(shift):
                 return LowerShiftExpression(shift, type);
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsLifted &&
-                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary)):
+                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary)):
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
                     binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
@@ -264,7 +265,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 // for the ordered loop-bound and memory-address proofs.
                 string LowerOperand(IOperation operand)
                 {
-                    if (opcode == BehavioralOpcode.BitwiseAnd && binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                    if (opcode is (BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor) &&
+                        binary.Type?.SpecialType == SpecialType.System_Int32 &&
                         operand is IUnaryOperation
                         {
                             OperatorKind: UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus,
@@ -278,7 +280,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(opcode, [LowerOperand(binary.LeftOperand), LowerOperand(binary.RightOperand)],
                     type, binary, null, null, null);
             }
-            case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsChecked && !unary.IsLifted:
+            case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsLifted &&
+                (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNegation(unary)):
             {
                 if (!BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out BehavioralOpcode opcode) ||
                     unary.Operand.Type is null || RoslynBehavioralScalarBuilder.ScalarType(unary.Operand.Type) is not { } operandType ||
@@ -631,10 +634,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!, compound, BigInteger.Zero, null, null);
     }
 
-    internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound,
+        IOperation? previous = null)
     {
         if (compound.OperatorMethod is not null || compound.IsLifted ||
-            compound.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(compound) ||
+            compound.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(compound) &&
+                (previous is null || !RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound, previous)) ||
             !compound.InConversion.Exists || !compound.OutConversion.Exists ||
             !compound.InConversion.IsNumeric || !compound.OutConversion.IsNumeric ||
             !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Type) ||
@@ -650,9 +655,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
         return BehavioralScalarOperationRules.HasValidSignature(opcode, [promoted, promoted], promoted);
     }
 
-    internal string LowerNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    internal string LowerNarrowCompoundAssignment(ICompoundAssignmentOperation compound, IOperation? previous = null)
     {
-        if (!SupportsNarrowCompoundAssignment(compound) ||
+        if (!SupportsNarrowCompoundAssignment(compound, previous) ||
             !BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode))
             throw new BehavioralExpressionRefusalException("Unsupported narrow compound assignment or conversion.");
         var target = RoslynBehavioralScalarBuilder.ScalarType(compound.Target.Type)!;
@@ -664,12 +669,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             BehavioralConversionKind.Truncate);
     }
 
-    internal void LowerLocalNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    internal void LowerLocalNarrowCompoundAssignment(ICompoundAssignmentOperation compound, IOperation? previous = null)
     {
         if (compound.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } local ||
             !locals.ContainsKey(local.Local))
             throw new BehavioralExpressionRefusalException("Narrow compound assignment requires an initialized by-value local.");
-        locals[local.Local] = LowerNarrowCompoundAssignment(compound);
+        locals[local.Local] = LowerNarrowCompoundAssignment(compound, previous);
     }
 
     internal void DeclareLocal(IVariableDeclaratorOperation variable, IMethodSymbol owner)

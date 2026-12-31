@@ -1,3 +1,4 @@
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -1406,6 +1407,133 @@ internal static class RoslynScalarOperationFacts
         return TryDivisorExponent(constant, out shift);
     }
 
+    // A wrapping integer FU is equivalent to checked evaluation only when every
+    // intermediate fits. Leave actual operand evaluation to the normal lowerer.
+    internal static bool IsSafeCheckedPromotedArithmetic(IBinaryOperation operation) =>
+        operation.IsChecked && TryPromotedRange(operation) is not null;
+
+    internal static bool IsSafeCheckedNegation(IUnaryOperation operation) =>
+        operation.IsChecked && operation.OperatorKind == UnaryOperatorKind.Minus &&
+        TryPromotedRange(operation) is not null;
+
+    // Preflight sees the lexical block. The CFG builder independently supplies
+    // its own predecessor, so a branch or capture cannot carry this proof.
+    internal static bool IsSafeCheckedLocalArithmetic(ICompoundAssignmentOperation update,
+        IOperation? previous = null)
+    {
+        if (!update.IsChecked || update.IsLifted || update.OperatorMethod is not null ||
+            update.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply) ||
+            update.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } local } ||
+            !SymbolEqualityComparer.Default.Equals(update.Type, local.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { IsBoolean: false } target)
+            return false;
+        if (target.Width is 8 or 16)
+        {
+            if (update.Value.Type?.SpecialType != SpecialType.System_Int32 ||
+                update.InConversion is not { Exists: true, IsNumeric: true, IsUserDefined: false } ||
+                update.OutConversion is not { Exists: true, IsNumeric: true, IsUserDefined: false })
+                return false;
+        }
+        else if (target.Width is not (32 or 64) ||
+                 !SymbolEqualityComparer.Default.Equals(update.Value.Type, local.Type) ||
+                 update.InConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+                 update.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false })
+            return false;
+        if (previous is null)
+        {
+            if (update.Parent is not IExpressionStatementOperation { Parent: IBlockOperation block } statement)
+                return false;
+            int position = block.Operations.IndexOf(statement);
+            if (position <= 0) return false;
+            previous = block.Operations[position - 1];
+        }
+        if (previous is IExpressionStatementOperation expression) previous = expression.Operation;
+        IOperation? initial = previous switch
+        {
+            IVariableDeclarationGroupOperation { Declarations: [{ Declarators: [var declarator] }] }
+                when SymbolEqualityComparer.Default.Equals(declarator.Symbol, local) => declarator.Initializer?.Value,
+            ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation assigned } assignment
+                when SymbolEqualityComparer.Default.Equals(assigned.Local, local) => assignment.Value,
+            _ => null
+        };
+        if (initial is null || !SymbolEqualityComparer.Default.Equals(initial.Type, local.Type) ||
+            TryPromotedRange(initial, allowLiteral: true) is not { } left ||
+            TryPromotedRange(update.Value, allowLiteral: true) is not { } right) return false;
+        var result = ArithmeticBounds(update.OperatorKind, left, right);
+        // For narrow storage this also proves the promoted Int32 operation:
+        // every representable storage value lies inside the Int32 domain.
+        var domain = IntegralDomain(target);
+        return result.Min >= domain.Min && result.Max <= domain.Max;
+    }
+
+    private static (BigInteger Min, BigInteger Max)? TryPromotedRange(IOperation operation, bool allowLiteral = false)
+    {
+        if (RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } target ||
+            target.Width is not (32 or 64) && !(allowLiteral && target.Width is 8 or 16)) return null;
+        var domain = IntegralDomain(target);
+        int remaining = 128;
+        return Operand(operation, 0);
+
+        (BigInteger Min, BigInteger Max)? Operand(IOperation value, int depth)
+        {
+            while (value is IParenthesizedOperation group) value = group.Operand;
+            if (!SymbolEqualityComparer.Default.Equals(value.Type, operation.Type)) return null;
+            if ((depth != 0 || allowLiteral) && value.ConstantValue is { HasValue: true, Value: { } literal })
+            {
+                BigInteger? number = literal switch
+                {
+                    sbyte sb => sb, byte b => b, short s => s, ushort us => us, char c => (int)c,
+                    int i => i, uint u => u, long l => l, ulong ul => ul, _ => null
+                };
+                return number is { } n && n >= domain.Min && n <= domain.Max ? (n, n) : null;
+            }
+            if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: UnaryOperatorKind.Minus } negate)
+            {
+                if (depth > 8 || --remaining < 0 || !target.IsSigned ||
+                    Operand(negate.Operand, depth + 1) is not { } range ||
+                    range.Min == domain.Min) return null;
+                return (-range.Max, -range.Min);
+            }
+            if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
+            {
+                if (depth > 8 || --remaining < 0 || Operand(binary.LeftOperand, depth + 1) is not { } left ||
+                    Operand(binary.RightOperand, depth + 1) is not { } right) return null;
+                // The proof itself must not wrap, including UInt64 products.
+                var (low, high) = ArithmeticBounds(binary.OperatorKind, left, right);
+                return low >= domain.Min && high <= domain.Max ? (low, high) : null;
+            }
+            if (value is not IConversionOperation conversion ||
+                !BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out var source, out _, out var kind) ||
+                source.Width >= target.Width || source.IsSigned && !target.IsSigned ||
+                kind != (source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+                return null;
+            return IntegralDomain(source);
+        }
+
+    }
+
+    private static (BigInteger Min, BigInteger Max) ArithmeticBounds(BinaryOperatorKind kind,
+        (BigInteger Min, BigInteger Max) a, (BigInteger Min, BigInteger Max) b)
+    {
+        if (kind == BinaryOperatorKind.Add) return (a.Min + b.Min, a.Max + b.Max);
+        if (kind == BinaryOperatorKind.Subtract) return (a.Min - b.Max, a.Max - b.Min);
+        if (kind != BinaryOperatorKind.Multiply) throw new ArgumentOutOfRangeException(nameof(kind));
+        var p = a.Min * b.Min;
+        var q = a.Min * b.Max;
+        var r = a.Max * b.Min;
+        var s = a.Max * b.Max;
+        return (BigInteger.Min(BigInteger.Min(p, q), BigInteger.Min(r, s)),
+            BigInteger.Max(BigInteger.Max(p, q), BigInteger.Max(r, s)));
+    }
+
+    private static (BigInteger Min, BigInteger Max) IntegralDomain(BehavioralScalarType type)
+    {
+        var limit = BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0));
+        return (type.IsSigned ? -limit : BigInteger.Zero, limit - 1);
+    }
+
     internal static bool TryGetSafeCheckedArithmeticIdentity(IBinaryOperation operation, out bool resultIsZero)
     {
         resultIsZero = false;
@@ -1511,13 +1639,20 @@ internal static class RoslynScalarOperationFacts
         if (update.OperatorKind == BinaryOperatorKind.RightShift ||
             !target.IsSigned && update.OperatorKind is (BinaryOperatorKind.UnsignedRightShift or BinaryOperatorKind.And))
             return true;
+        if (update.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr)
+        {
+            // Both inputs are extensions of a value representable in storage.
+            // Bitwise operations preserve those repeated sign bits or zeroes.
+            // This proof never evaluates the RHS or changes the target read.
+            var storage = IntegralDomain(target);
+            if (update.Value.ConstantValue is { HasValue: true, Value: int bits })
+                return bits >= storage.Min && bits <= storage.Max;
+            return TryPromotedRange(update.Value) is { } rhs &&
+                rhs.Min >= storage.Min && rhs.Max <= storage.Max;
+        }
         if (update.Value.ConstantValue is not { HasValue: true, Value: int value }) return false;
-        int limit = 1 << (target.Width - (target.IsSigned ? 1 : 0));
         return update.OperatorKind switch
         {
-            // Two sign-extended words remain sign-extended after bitwise operations.
-            BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr =>
-                value >= (target.IsSigned ? -limit : 0) && value < limit,
             BinaryOperatorKind.LeftShift => (value & 31) == 0,
             BinaryOperatorKind.UnsignedRightShift => (value & 31) == 0 || (value & 31) >= 33 - target.Width,
             BinaryOperatorKind.Add or BinaryOperatorKind.Subtract => value == 0,
@@ -1572,6 +1707,7 @@ internal static class RoslynScalarOperationFacts
 
     public static bool IsPureShortCircuitBoolean(IOperation? operation, bool behavioral = false)
     {
+        const int MaxDepth = 64;
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
         return operation is IBinaryOperation
@@ -1584,7 +1720,6 @@ internal static class RoslynScalarOperationFacts
 
         bool IsPureBooleanValue(IOperation value, int depth)
         {
-            const int MaxDepth = 64;
             if (depth > MaxDepth) return false;
             while (value is IParenthesizedOperation parenthesized)
                 value = parenthesized.Operand;
@@ -1594,7 +1729,7 @@ internal static class RoslynScalarOperationFacts
                 ISwitchExpressionOperation selection when behavioral =>
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection),
                 IIsPatternOperation match when behavioral =>
-                    IsPureScalarLeaf(match.Value) &&
+                    IsPureScalarValue(match.Value, depth + 1) &&
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match),
                 IDefaultValueOperation when behavioral => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
@@ -1618,19 +1753,46 @@ internal static class RoslynScalarOperationFacts
                     LeftOperand: { } left, RightOperand: { } right } comparison =>
                     comparison.Type?.SpecialType == SpecialType.System_Boolean &&
                     SymbolEqualityComparer.Default.Equals(left.Type, right.Type) &&
-                    IsPureScalarLeaf(left) && IsPureScalarLeaf(right),
+                    IsPureScalarValue(left, depth + 1) && IsPureScalarValue(right, depth + 1),
                 _ => false
             };
         }
 
-        bool IsPureScalarLeaf(IOperation value, bool allowDivision = true)
+        // Select may evaluate a skipped operand. Every intermediate must be
+        // effect-free and total, including the dividend and the shift count.
+        bool IsPureScalarValue(IOperation value, int depth)
         {
+            if (depth > MaxDepth) return false;
             while (value is IParenthesizedOperation parenthesized)
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
-            if (allowDivision && value is IBinaryOperation division &&
-                (TryUnsignedPowerOfTwoDivisor(division, out _) || TrySignedPowerOfTwoOrNegativeDivisor(division, out _)))
-                return IsPureScalarLeaf(division.LeftOperand, allowDivision: false);
+            if (value is IConversionOperation conversion &&
+                (IsScalarIdentityConversion(conversion) ||
+                 BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)))
+                return IsPureScalarValue(conversion.Operand, depth + 1);
+            if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false } unary &&
+                SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) &&
+                RoslynBehavioralScalarBuilder.ScalarType(unary.Type) is { IsBoolean: false, Width: 32 or 64 } &&
+                (IsSafeCheckedUnaryIdentity(unary) || IsSafeCheckedNegation(unary) || !unary.IsChecked &&
+                    unary.OperatorKind is (UnaryOperatorKind.Plus or UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation)))
+                return IsPureScalarValue(unary.Operand, depth + 1);
+            if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false } binary &&
+                RoslynBehavioralScalarBuilder.ScalarType(binary.Type) is { IsBoolean: false })
+            {
+                if (TryUnsignedPowerOfTwoDivisor(binary, out _) || TrySignedPowerOfTwoOrNegativeDivisor(binary, out _))
+                    return IsPureScalarValue(binary.LeftOperand, depth + 1);
+
+                bool exactArithmetic = !binary.IsChecked &&
+                    binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                        BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                        BinaryOperatorKind.ExclusiveOr) &&
+                    SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) &&
+                    SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type);
+                if (exactArithmetic || IsSafeCheckedIntegralBitwise(binary) || IsSafeCheckedPromotedArithmetic(binary) ||
+                    BehavioralScalarExpressionLowerer.SupportsShiftExpression(binary))
+                    return IsPureScalarValue(binary.LeftOperand, depth + 1) &&
+                        IsPureScalarValue(binary.RightOperand, depth + 1);
+            }
             return value switch
             {
                 ISwitchExpressionOperation selection when behavioral =>

@@ -3734,3 +3734,84 @@ SourceReviewed, редактор Codex Core, базовый HEAD `f08741cd8e75d6
 SourceReviewed, редактор Codex Core, базовый HEAD `f08741cd8e75d6bef3610373d339ab9fb5b42ee0`. Локальная проверка `AdmittedStepHwirMaterializer.cs`. Full-BIR — CandidateOnly, target pins отсутствуют. Сборка, restore, тесты, runtime и qualification — NotRun.
 
 Проверить валидированный admitted Step с четырьмя effects, тремя reads, NextMemory 65 536 байт и корректными pins. Ожидается typed refusal после всех проверок. Зафиксировать отсутствие HWIR consumer и сохранить отказ при malformed boundary или пустых коллекциях.
+
+
+## C506 · FG-02/03 · T12/C01/C06 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core, базовый HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` плюс локальный diff в `RoslynScalarOperationFacts.cs`, `RoslynScalarEffectPreflight.cs`, `TransactionLoopBound.cs` и `BehavioralStateSnapshotTransitionInterpreter.Transaction.cs`. BuildConfirmed для Release. Вызов `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` завершён с 0 ошибками и 1150 предупреждениями. Сценарии, runtime и эквивалентность NotRun.
+
+- [ ] Через `BoundedRoslynHardwareFrontend.Extract` сопоставить C#, BIR и HWIR для `enabled && ((x >> n) & 7) == 3` и `skip || ((x + 1) / 4) % 8 == 2` в unchecked. Проверить обе ветви, знаковые границы, счётчики −1, 31, 32, 63, 64, вложенные преобразования и сохранение ширины.
+- [ ] Для делителя из входа, checked-переполнения, вызова с эффектом, перегрузки, lifted-операции и неподдержанного преобразования проверить HWR0405 либо более раннюю диагностику. Сверить глубины 64 и 65. Недоказанное выражение не должно попасть в пропускаемую ветвь `Select`.
+- [ ] Сравнить `i < (x & 7)` и `i < +(x & 7)` для Int32. Проверить диапазон [0,7], маску, порядок определений, заголовок FSM и интерпретатор снимка. Проверить отказ при неверном типе, обратном порядке определения, недоказанной границе или трёх независимых входах.
+
+## C507 · FG-03 · C06 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core. HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными изменениями C506 и C507. Входы C507 — `TransactionFsmBir.cs`, `TransactionLoopBound.cs`, `RamControlBinding.cs`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q`. Ошибок 0, предупреждений 1150 и 1048 соответственно. Поведение, RTL и эквивалентность NotRun.
+
+- [ ] Сверить верхнюю границу в Roslyn, `TransactionLoopBound.Derive` и `RamControlBinding.ValidatePhysical` для `i < ((x & 7) & 131071)`, перестановки маски и варианта с унарным плюсом. Ожидается 7. Для `((x & 10) & 5) + 1` ожидается 1. Проверить нулевой проход при входе 0 в первом примере и однократность записи на каждой фактической итерации.
+- [ ] Для `byte b` проверить `b & 131071` с максимумом 255. Для `ushort u` проверить `u & 65543` с максимумом 7. Для `sbyte` со значением −1 сохранить знаковое расширение и отказ при превышении лимита. Проверить отказ при недоказанном промежуточном переполнении, трёх разных формальных входах и подмене физической границы.
+
+## C508 · FG-03 · C06 · Synthetic/NotRun
+
+SourceReviewed, редактор Codex Core. HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C508. Входы — `BehavioralScalarExpressionLowerer.cs`, `TransactionFsmBir.cs`, `TransactionLoopBound.cs` и `RamControlBinding.cs`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q`. Ошибок 0, предупреждений 1150 и 1048 соответственно. Поведение и эквивалентность NotRun.
+
+- [ ] Для Int32 `i < (((x & 7) | -8) ^ -1)` сверить исходное условие, порядок BIR и физическую границу. Промежуточный диапазон от −8 до −1, итог равен `7 - (x & 7)`. Проверить x = 0, 7, −1 и Int32.MinValue, перестановку констант, формы `~7` и `~0`, нулевой проход и однократность записи.
+- [ ] Сверить отказ при недоказанном знаке источника XOR с отрицательной константой, выходе за предел цикла, подмене физической константы с изменением максимума и подмене входа. Проверить, что перегрузка оператора и эффектный операнд не сворачиваются в константу.
+
+## C509 · FG-03 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C509. Состав и границы передачи описаны в [журнале Core](roadmap/RepairPlan/handoff-core-hb.md#c509--fg-03-c06--ramloopboundv2--proposed). BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q`. Итоговые сборки дали 0 ошибок, 1150 и 1048 предупреждений соответственно. Поведение и эквивалентность NotRun.
+
+- [ ] Сверить в C#, BIR, снимке и HWIR цикл от нуля с шагом один до `(x & 7) + (y & 3)`. Ожидать 0, 7, 3 и 10 проходов для пар (0,0), (7,0), (0,3), (−1,−1). Перестановка операндов сохраняет порядок номеров по возрастанию. Проверить произведение, переменный сдвиг, повторное использование одного параметра и вложенные циклы.
+- [ ] После старта изменить оба порта, ввести stalls и сверить удержание исходной пары, число записей и выходы при включённом и выключенном объединении заголовка с записью. Проверить reset. Для одиночного входа сравнить прежние байты JSON и поддержку узких типов.
+- [ ] Ожидать отказ при третьем входе, несоответствии типов пары её описанию, переполнении промежуточного значения, дубликате или перестановке номеров в свидетельстве, пропавшем регистре и замене второго регистра первым при совпадающем максимуме.
+
+## C510 · FG-03 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C510. [Состав и форма данных](roadmap/RepairPlan/handoff-core-hb.md#c510--fg-03-c06--ramloopboundv21--proposed). BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` и `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q`. Ошибок 0, предупреждений 1450 и 1048 соответственно. Поведение и совместимость байтов NotRun.
+
+- [ ] Сверить Roslyn, BIR, снимок и HWIR для границы `(b & 7) + (s & 3)`, где b — byte, s — short. Максимум 10, при b = 255 и s = −1 ожидается 10 проходов от нуля с шагом один. Поменять порядок операндов и отдельно порядок параметров. Сопоставить тип каждого номера и регистр, проверить удержание при stalls, reset и однократность записей.
+- [ ] Проверить `b + (x & 3)` для byte и Int32 с максимумом 258 в пределах бюджета фаз. Проверить `(b & 511) + (u & 512)` для byte и ushort с максимумом 767, исключить использование ширины первого входа для второго.
+- [ ] Сверить старые байты при отсутствии InputPairTypes, чтение false для беззнакового входа и отказ при недостающем поле, лишней паре типов для двух Int32, ошибочной ширине, подмене sext/zext, Mixed, третьем номере и подмене регистра. Проверить сохранение отказа при недоказанной границе.
+
+## C511 · FG-02/03/04/10 · T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C511. Входы — RoslynScalarOperationFacts, RoslynScalarEffectPreflight, BehavioralScalarExpressionLowerer, BoundedRoslynHardwareFrontend, TransactionFsmBir, RoslynMemoryAccessAnalysis и RoslynMemoryIndexDataflow. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Сверить C#, BIR и HWIR для `checked(a * b + 1)` с двумя short. Для −32768 и −32768 ожидать 1073741825. Проверить byte + byte, sbyte − ushort, константу слева и справа, порядок вычислений и расширения типов. Сравнить прямой путь и helper, чистый предикат, границу цикла и индекс RAM с отдельной проверкой размера банка.
+- [ ] Ожидать отказ при произведении двух ushort, `checked((a + int.MaxValue) - int.MaxValue)` для byte a, перегрузке, lifted и неизвестном диапазоне. Проверить, что маска после возможного переполнения не снимает отказ, а unchecked сохраняет wrap.
+
+## C512 · FG-02/03/04/10 · T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C512. Те же файлы, что в C511. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Сверить прямой HWIR и BIR Negate для `checked(-(a - b))` над byte. Ожидать −255 при (255,0), 255 при (0,255) и 0 при равенстве. Для `checked(-s)` над short ожидать 32768 при s = −32768. Проверить вложенность, порядок и однократное вычисление операнда, отрицание в сравнении, адресе RAM и границе цикла.
+- [ ] Сохранить отказ для произвольного Int32, `checked(-(int.MinValue + b))` при byte b, перегрузки, lifted и превышения бюджета. Сверить, что допустимость отрицания не разрешает отрицательный индекс. Проверить прежнее поведение unchecked при Int32.MinValue.
+
+## C513 · FG-02/10 · T02/T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C513. Изменён `RoslynScalarOperationFacts.TryPromotedRange`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Сверить через Extract прямой HWIR и BIR для `checked((long)x * y)` с двумя int.MinValue (результат 4611686018427387904) и `checked((ulong)u * v)` с двумя uint.MaxValue (18446744065119617025). Проверить знаковое и нулевое расширение, унарный минус, вложенные операции, маскирование пропускаемой ветви и сохранение единственного вычисления операндов.
+- [ ] Для тех же uint проверить отказ при умножении с результатом long, а также для вычитания без доказанной нижней границы в ulong, знакового расширения в беззнаковый тип с возможной потерей значения и промежуточного переполнения перед вычитанием. Проверить пограничные глубины 8/9 и бюджет 128 операций.
+
+## C514 · FG-02/04/10 · T12/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C514. Изменён `RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate`. Проверены вызовы в `SupportsNarrowCompoundAssignment`, `TransactionBoundaryProjector.BankUpdate` и `UpdateByte`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Сверить локальные переменные, поля поддержанного состояния и byte RAM для динамического `checked { b ^= flags; }` с byte b = 0xA5 и byte flags = 0x3C. Ожидать 0x99. Проверить OR и AND на границах signed/unsigned 8 и 16 бит, например short −32768 с byte 255 даёт −32513 при OR. Сверить расширение в Int32, вычисление, сужение, единственное чтение старого значения до правой части и отсутствие повторной записи при stalls.
+- [ ] Проверить отказ при недоказанном диапазоне правой части, несовместимом знаке, перегрузке и lifted-операции. Различать ошибку связывания C# и отказ frontend. Для unsigned AND сохранить прежнее правило. Независимо подтвердить границы адресов и порядок доступа к памяти.
+
+## C515 · FG-02/10 · T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C515. Входы — RoslynScalarOperationFacts, RoslynScalarEffectPreflight и RoslynBehavioralScalarControlFlowBuilder. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Через Extract для byte a, b проверить `checked { int x = a; x += b; return x; }` на 0 и 255. Для вычитания ожидать диапазон −255…255, для умножения 0…65025. Повторить с отдельным присваиванием в том же блоке, для long с двумя int и ulong с двумя uint. Сверить символ переменной, предыдущее значение SSA, порядок и однократное вычисление правой части, диапазон и знак HWIR.
+- [ ] Сохранить отказ при переходе через слияние, посторонней операции между определением и обновлением, ином символе, ref-алиасе, возможном переполнении или отрицательном результате uint. Проверить, что прежние безопасные тождественные обновления и unchecked сохраняют допуск.
+
+## C516 · FG-02/10 · T10/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на HEAD `82309f11ad4e4fe646ae20a2805c8074104cbe7b` с локальными C506–C516. Входы — путь C515 и BehavioralScalarExpressionLowerer. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений). Поведение и эквивалентность NotRun.
+
+- [ ] Для byte a, b сверить `checked { short x = a; x += b; return x; }` с максимумом 510 и вычитание с минимумом −255. Для `ushort x = a; x *= b;` ожидать 65025 при a = b = 255. Для `byte x = 0; x += b;` ожидать b. Сопоставить тип прежнего значения, расширения, одну операцию Int32 и сужение в BIR и HWIR.
+- [ ] Для тех же входов отклонить умножение с записью в short, отрицательную разность с записью в ushort и сумму с записью в byte при недоказанном диапазоне. Сверить отказ при переходе через phi и изменении символа. Подтвердить, что локальное доказательство не используется для поля или RAM и не меняет порядок чтения, вызовов и записи.

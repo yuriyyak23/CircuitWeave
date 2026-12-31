@@ -143,9 +143,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                  TryIntegralShape(unary.Type, out _, out _) &&
                  SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) =>
             PureIndexValue(unary.Operand, pureCall, captured),
-        IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+        IUnaryOperation { OperatorMethod: null, IsLifted: false,
             OperatorKind: UnaryOperatorKind.Minus, Type.SpecialType: SpecialType.System_Int32 } negate
-            when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
+            when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) &&
+                 (!negate.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNegation(negate)) =>
             PureIndexValue(negate.Operand, pureCall, captured),
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
@@ -173,7 +174,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                 BinaryOperatorKind.And or
                 BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary
-            when !binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) =>
+            when !binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) ||
+                 RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary) =>
             PureIndexValue(binary.LeftOperand, pureCall, captured) && PureIndexValue(binary.RightOperand, pureCall, captured),
         IInvocationOperation call when pureCall?.Invoke(call) == true =>
             call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall, captured)),
@@ -778,6 +780,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     return FiniteCells(plus.Operand, depth + 1, budget);
                 if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false,
                         OperatorKind: UnaryOperatorKind.Minus } minus &&
+                    (!minus.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNegation(minus)) &&
                     minus.Type.SpecialType is (SpecialType.System_Int32 or SpecialType.System_UInt32) &&
                     minus.Operand.Type?.SpecialType == minus.Type.SpecialType)
                 {
@@ -937,8 +940,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                          SymbolEqualityComparer.Default.Equals(complement.Operand.Type, complement.Type) =>
                     NormalizeIntegralMask(~MustMask(complement.Operand), complement.Type),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Minus, OperatorMethod: null,
-                    IsLifted: false, IsChecked: false, Type.SpecialType: SpecialType.System_Int32 } negate
-                    when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
+                    IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } negate
+                    when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) &&
+                         (!negate.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNegation(negate)) =>
                     NormalizeIntegralMask(AddAbstractMasks(~MustMask(negate.Operand), ~Mask(negate.Operand), 1, 1, 32).May,
                         negate.Type),
                 IBinaryOperation checkedIdentity
@@ -999,17 +1003,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     when TryIntegralShape(union.Type, out _, out _) =>
                     NormalizeIntegralMask(Mask(union.LeftOperand) | Mask(union.RightOperand), union.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract,
-                    OperatorMethod: null, IsChecked: false, IsLifted: false } arithmetic
+                    OperatorMethod: null, IsLifted: false } arithmetic
                     when TryIntegralShape(arithmetic.Type, out int width, out _) &&
                          arithmetic.LeftOperand.Type?.SpecialType == arithmetic.Type.SpecialType &&
-                         arithmetic.RightOperand.Type?.SpecialType == arithmetic.Type.SpecialType =>
+                         arithmetic.RightOperand.Type?.SpecialType == arithmetic.Type.SpecialType &&
+                         (!arithmetic.IsChecked ||
+                          RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(arithmetic)) =>
                     NormalizeIntegralMask(ArithmeticMask(arithmetic.LeftOperand, arithmetic.RightOperand,
                         arithmetic.OperatorKind == BinaryOperatorKind.Subtract, width), arithmetic.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.Multiply, OperatorMethod: null,
-                    IsChecked: false, IsLifted: false } product
+                    IsLifted: false } product
                     when TryIntegralShape(product.Type, out int productWidth, out _) &&
                          SymbolEqualityComparer.Default.Equals(product.Type, product.LeftOperand.Type) &&
-                         SymbolEqualityComparer.Default.Equals(product.Type, product.RightOperand.Type) =>
+                         SymbolEqualityComparer.Default.Equals(product.Type, product.RightOperand.Type) &&
+                         (!product.IsChecked ||
+                          RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(product)) =>
                     NormalizeIntegralMask(ProductMask(product.LeftOperand, product.RightOperand, productWidth),
                         product.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
@@ -1615,9 +1623,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         return shiftedUpper; // The effective count may be zero.
                 }
 
-                if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
                         Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
                         OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Multiply or BinaryOperatorKind.And } binary &&
+                    (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary)) &&
                     SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) &&
                     SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type))
                 {

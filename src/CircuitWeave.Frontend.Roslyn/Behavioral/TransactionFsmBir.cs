@@ -113,7 +113,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             source is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
                 Type.SpecialType: SpecialType.System_Int32 } } && PromotedRange(source) is null)
             return false;
-        mask = n;
+        mask = PromotedRange(source) is { Minimum: 0 } unsigned ? n & unsigned.Maximum : n;
         return true;
     }
 
@@ -127,6 +127,19 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         }
 
         IParameterSymbol? formal = null;
+        IParameterSymbol? other = null;
+        bool Bind(IParameterSymbol parameter)
+        {
+            formal ??= parameter;
+            if (SymbolEqualityComparer.Default.Equals(formal, parameter)) return true;
+            // Narrow parameters reach Bind only through the exact Int32
+            // promotion checked by PromotedRange, never through a user cast.
+            if (formal.Ordinal == parameter.Ordinal ||
+                !SymbolEqualityComparer.Default.Equals(formal.ContainingSymbol, parameter.ContainingSymbol))
+                return false;
+            other ??= parameter;
+            return SymbolEqualityComparer.Default.Equals(other, parameter);
+        }
         int remaining = 256;
         static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
             uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)maximum));
@@ -140,12 +153,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (allowFullSignedInput && operation is IParameterReferenceOperation
                 { Parameter: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } parameter })
             {
-                if (formal is not null && !SymbolEqualityComparer.Default.Equals(formal, parameter)) return null;
-                formal = parameter;
+                if (!Bind(parameter)) return null;
                 return (int.MinValue, int.MaxValue, null);
             }
-            if (operation is IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+            if (operation is IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: UnaryOperatorKind.Plus, Type.SpecialType: SpecialType.System_Int32,
+                    Operand.Type.SpecialType: SpecialType.System_Int32 } plus)
+                return Range(plus.Operand, depth + 1);
+            if (operation is IUnaryOperation { OperatorMethod: null, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32 } unary &&
+                (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNegation(unary)) &&
                 unary.OperatorKind is UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation)
             {
                 if (Range(unary.Operand, depth + 1,
@@ -234,8 +251,20 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 }
                 IOperation bitwiseLiteral = bitwiseConstantLeft ? bitwiseLeft : bitwiseRight;
                 IOperation bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
-                if (bitwiseLiteral.ConstantValue is not { HasValue: true, Value: int bitwiseBits } || bitwiseBits < 0 ||
-                    Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange) return null;
+                if (bitwiseLiteral.ConstantValue is not { HasValue: true, Value: int bitwiseBits } ||
+                    Range(bitwiseSource, depth + 1) is not { } sourceRange) return null;
+                if (bitwiseBits < 0)
+                {
+                    if (bitwise.OperatorKind == BinaryOperatorKind.ExclusiveOr && sourceRange.Maximum < 0)
+                    {
+                        uint possible = PossibleBits(null, ~sourceRange.Minimum) | (uint)~bitwiseBits;
+                        return (0, (int)possible, possible);
+                    }
+                    if (bitwise.OperatorKind == BinaryOperatorKind.Or && sourceRange.Minimum >= 0)
+                        return (bitwiseBits, bitwiseBits | (int)PossibleBits(sourceRange.MayBits, sourceRange.Maximum), null);
+                    return null;
+                }
+                if (sourceRange.Minimum < 0) return null;
                 uint bitwiseUpper = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) | (uint)bitwiseBits;
                 return bitwiseUpper <= int.MaxValue
                     ? (bitwise.OperatorKind == BinaryOperatorKind.Or ? bitwiseBits : 0, (int)bitwiseUpper, bitwiseUpper) : null;
@@ -255,19 +284,20 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     uint mayBits = PossibleBits(source.MayBits, source.Maximum) & unchecked((uint)bits);
                     return (0, Math.Min(source.Maximum, (int)mayBits), mayBits);
                 }
-                if (Range(operand, depth + 1, allowFullSignedInput: true) is null)
-                    return null;
-                return (0, bits, (uint)bits);
+                if (Range(operand, depth + 1, allowFullSignedInput: true) is not { } inner) return null;
+                if (inner.Minimum < 0) return (0, bits, (uint)bits);
+                uint retained = PossibleBits(inner.MayBits, inner.Maximum) & (uint)bits;
+                return (0, Math.Min(inner.Maximum, (int)retained), retained);
             }
-            if (operation is not IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+            if (operation is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32,
-                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
+                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary ||
+                binary.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary))
             {
                 bool hasMask = TryMaskedBound(operation, out int mask);
                 if (FormalRange(operation) is not { } primitive ||
                     operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>().SingleOrDefault() is not { } leaf ||
-                    formal is not null && !SymbolEqualityComparer.Default.Equals(formal, leaf.Parameter)) return null;
-                formal = leaf.Parameter;
+                    !Bind(leaf.Parameter)) return null;
                 return (primitive.Minimum, primitive.Maximum, hasMask ? (uint)mask : null);
             }
             IOperation left = Ungroup(binary.LeftOperand), right = Ungroup(binary.RightOperand);

@@ -345,7 +345,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 // The input register is sampled on transaction entry and
                 // held throughout the loop. Never substitute a live port.
                 if (instruction.Opcode == BehavioralOpcode.Argument &&
-                    (instruction.ArgumentOrdinal is not int ordinal || ordinal != loop.BoundInput ||
+                    (instruction.ArgumentOrdinal is not int ordinal ||
+                     loop.SecondBoundInput is int orderedSecond &&
+                         (loop.BoundInput is not int orderedFirst || orderedSecond <= orderedFirst) ||
+                     !loop.MatchesBoundInput(ordinal, instruction.Type.Width, instruction.Type.IsSigned) ||
                      (uint)ordinal >= (uint)program.Boundary.Parameters.Count ||
                      instruction.Type != program.Boundary.Parameters[ordinal].Type ||
                      instruction.Operands.Count != 0)) return false;
@@ -363,7 +366,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             BehavioralOpcode.Constant or BehavioralOpcode.Copy or BehavioralOpcode.Convert or
             BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.BitwiseAnd or
             BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor or BehavioralOpcode.LogicalNot or
-            BehavioralOpcode.Argument or BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement or
+            BehavioralOpcode.Argument or BehavioralOpcode.UnaryPlus or BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement or
             BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight or BehavioralOpcode.Multiply;
     }
 

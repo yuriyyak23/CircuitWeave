@@ -20,7 +20,6 @@
 - Статус: `Blocked/NotRun` для H1–H3 complete capture. Блокеры: Deployment — approved binary/inventory tuple; Host — same-attempt authority и live lease; Host — same-attempt custody и approved authority. Ближайший результат 00-base — существующий локальный путь и consumer/refusal inventory по исходникам; он не требует живого cross-project runtime и не переводит H1–H3 в Integrated.
 
 <a id="contracts"></a>
-<a id="contracts"></a>
 ## Реестр межрепозиторных переходов
 
 У каждой строки ровно один schema owner для конкретного сообщения. Producer и consumer не делят ownership схемы. Слова `Draft` и `Proposed` обозначают плановый идентификатор спецификации, а не готовый wire identifier. Если действующее сообщение перечислено с версией, это подтверждает только наличие reader/source в зафиксированной ревизии. `ReaderReady`, `WriterReady` или runtime `Integrated` этим фактом не присваиваются.
@@ -143,6 +142,6 @@
 
 ## Обмен кандидатом NOP
 
-<a id="c2"></a><a id="c3"></a>Core владеет cw.nop-reader-ready/v1. PinnedStep связывает три роли с одной Compilation. NopReaderReadyExportCodecV1.TryExport требует уникальные пути в порядке ordinal. Перед экспортом нужно свернуть совпадающие роли по пути при идентичных байтах и SHA, отсортировать и отклонить конфликт. Проверить связь фасада с admission.
+<a id="c2"></a><a id="c3"></a>Core владеет `cw.nop-reader-ready/v1`. [PinnedStep](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) повторно связывает admission с одной Compilation и собирает три source roles. [Кодек](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs) требует уникальные пути в порядке ordinal. Открытая задача producer — канонизировать совпадающие роли с идентичными байтами и SHA перед экспортом, сортировать пути и отклонять конфликт.
 
 HB и Studio должны прочитать один исходный массив байтов Core. Сверить camelCase, base64, пару refusalCode/refusalReason и оба false-флага. Host выдаёт независимые ожидания, lease и custody одной попытки. До проверки обмена статус Proposed / Blocked.

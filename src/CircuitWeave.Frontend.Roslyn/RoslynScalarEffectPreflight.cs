@@ -377,7 +377,7 @@ public sealed class RoslynScalarEffectPreflight
                         !(RoslynScalarOperationFacts.TryGetPrunedConstantShortCircuit(shortCircuit,
                               out IBinaryOperation pruned, out _) && ReferenceEquals(pruned, shortCircuit) &&
                           IsDirectPrunedRoot(shortCircuit)))
-                        Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
+                        Error("HWR0405", "Short-circuit operands must be pure built-in Boolean expressions with supported, non-faulting scalar computations.", operation);
                     break;
                 // Only behavioral lowering consumes these immutable bindings. The
                 // direct path still rejects allocations and non-scalar locals.
@@ -412,6 +412,7 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
+                    if (RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compound)) break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
@@ -438,7 +439,10 @@ public sealed class RoslynScalarEffectPreflight
                         compound.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                             BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
                         !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Value.Type))
-                        Error("HWR0402", "Expected an unchecked local update with exact operands or supported integer promotion.", operation);
+                        Error("HWR0402", compound.IsChecked &&
+                            compound.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
+                            ? "Checked arithmetic update requires a supported local type, an immediately preceding definition of the same local and a result proven to fit storage."
+                            : "Expected a supported local update with exact operands or supported integer promotion.", operation);
                     break;
                 case ISimpleAssignmentOperation assignment:
                     if (tupleLocalCopy && ReferenceEquals(assignment.Value, tupleShape!.ReassignmentValue)) break;
@@ -479,7 +483,8 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
                 case IUnaryOperation unary:
-                    if (RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary))
+                    if (RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) ||
+                        RoslynScalarOperationFacts.IsSafeCheckedNegation(unary))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary))
                         break;
@@ -507,7 +512,8 @@ public sealed class RoslynScalarEffectPreflight
                         break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(binary))
                         break;
-                    if (RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(binary, out _))
+                    if (RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(binary, out _) ||
+                        RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
                         RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary))
@@ -558,7 +564,7 @@ public sealed class RoslynScalarEffectPreflight
                                   guardedWordDivisionShape!.OverflowGuard.Condition)) &&
                             !(guardedSignedInt32Division && ReferenceEquals(binary,
                                   guardedSignedInt32DivisionShape!.OverflowGuard.Condition)))
-                            Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
+                            Error("HWR0405", "Short-circuit operands must be pure built-in Boolean expressions with supported, non-faulting scalar computations.", operation);
                         break;
                     }
                     if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual)

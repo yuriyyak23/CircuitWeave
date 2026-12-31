@@ -2112,6 +2112,7 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case IUnaryOperation unary when !unary.IsLifted &&
                 (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedNegation(unary) ||
                     RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary)) &&
                 unary.OperatorMethod is null &&
                 unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus or UnaryOperatorKind.Not):
@@ -2207,7 +2208,8 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case IBinaryOperation binary when !binary.IsLifted &&
                 (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
-                    RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary)) &&
+                    RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary)) &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                     BinaryOperatorKind.Multiply or BinaryOperatorKind.And or

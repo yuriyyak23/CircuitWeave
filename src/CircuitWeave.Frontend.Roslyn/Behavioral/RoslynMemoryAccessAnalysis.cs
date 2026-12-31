@@ -384,9 +384,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     steps.Add(new(BinaryOperatorKind.None, Dependency: slot));
                     return true;
                 }
-                if (expression is IUnaryOperation { IsChecked: false, IsLifted: false, OperatorMethod: null,
+                if (expression is IUnaryOperation { IsLifted: false, OperatorMethod: null,
                     OperatorKind: UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation } unary)
                 {
+                    if (unary.IsChecked && (unary.OperatorKind != UnaryOperatorKind.Minus ||
+                        !RoslynScalarOperationFacts.IsSafeCheckedNegation(unary))) return false;
                     if (--remaining < 0) return false;
                     steps.Add(new(BinaryOperatorKind.None, Constant: unary.OperatorKind == UnaryOperatorKind.Minus ? 0 : -1));
                     if (!Read(unary.Operand)) return false;
@@ -1259,11 +1261,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             when (!binary.IsChecked ||
                                   RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
                                   RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary) ||
                                   RoslynScalarOperationFacts.IsSafeCheckedComparison(binary)) &&
                                  binary.OperatorMethod is null && !binary.IsLifted &&
                                  Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
                         case IUnaryOperation unary
                             when (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedNegation(unary) ||
                                   RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) &&
                                  unary.OperatorMethod is null && !unary.IsLifted &&
                                  (Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _) ||
@@ -1563,14 +1567,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     kind == (source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend) => true,
                 IUnaryOperation { OperatorMethod: null, IsLifted: false,
                     OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation } unary
-                    when !unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) =>
+                    when !unary.IsChecked || (unary.OperatorKind == UnaryOperatorKind.Minus
+                        ? RoslynScalarOperationFacts.IsSafeCheckedNegation(unary)
+                        : RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) =>
                     Visit(unary.Operand, depth + 1),
                 IBinaryOperation shift when
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) =>
                     Visit(shift.LeftOperand, depth + 1) && Visit(shift.RightOperand, depth + 1),
-                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                IBinaryOperation { OperatorMethod: null, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
-                        BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
+                        BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary
+                    when !binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary) =>
                     Visit(binary.LeftOperand, depth + 1) && Visit(binary.RightOperand, depth + 1),
                 _ => false
             };

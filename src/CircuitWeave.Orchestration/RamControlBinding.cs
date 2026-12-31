@@ -242,6 +242,19 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (witness.BoundInput is int ordinal)
             {
                 string argument = $"cw_arg_{ordinal}";
+                string? secondArgument = witness.SecondBoundInput is int secondOrdinal &&
+                    secondOrdinal > ordinal ? $"cw_arg_{secondOrdinal}" : null;
+                HashSet<string> usedArguments = new(StringComparer.Ordinal);
+                bool MatchesSampledInput(string id, int inputOrdinal) =>
+                    nodes.GetValueOrDefault(id) is HwRegisterNode input &&
+                    input.Type.Signedness is (HwSignedness.Signed or HwSignedness.Unsigned) &&
+                    witness.MatchesBoundInput(inputOrdinal, input.Type.Width,
+                        input.Type.Signedness == HwSignedness.Signed);
+                if (!MatchesSampledInput(argument, ordinal) || secondArgument is not null &&
+                    !MatchesSampledInput(secondArgument, witness.SecondBoundInput!.Value)) throw Invalid();
+                bool SignedInput(string id) => nodes.GetValueOrDefault(id) is HwRegisterNode
+                    { Type: { Width: 32, Signedness: HwSignedness.Signed } };
+                string[] candidates = secondArgument is null ? [argument] : [argument, secondArgument];
                 bool Literal(string id, out int value)
                 {
                     value = 0;
@@ -260,6 +273,8 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     // possible floor. The hardware comparison still uses its
                     // actual sampled input, including zero-trip executions.
                     return affineRange is { } provenRange &&
+                        (secondArgument is null || usedArguments.Contains(argument) &&
+                            usedArguments.Contains(secondArgument)) &&
                         (descending ? provenRange.Minimum : provenRange.Maximum) == extremum;
 
                     static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
@@ -269,9 +284,11 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     {
                         if (depth > 8 || --remaining < 0) return null;
                         id = Select(id, $"cw_pc_{boundPhase}");
-                        if (id == argument && nodes.GetValueOrDefault(id) is HwRegisterNode
-                            { Type: { Width: 32, Signedness: HwSignedness.Signed } })
+                        if ((id == argument || id == secondArgument) && SignedInput(id))
+                        {
+                            usedArguments.Add(id);
                             return (int.MinValue, int.MaxValue, null);
+                        }
                         if (nodes.GetValueOrDefault(id) is not HwOperationNode operation) return null;
                         if (operation.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
                             operation.Overflow != HwOverflowMode.Wrap || operation.Faults != HwFaultSemantics.None)
@@ -359,9 +376,10 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         if (operation.Opcode == "not" && operation.Operands is [var unaryOperand])
                         {
                             unaryOperand = Select(unaryOperand, $"cw_pc_{boundPhase}");
-                            (int Minimum, int Maximum, uint? MayBits)? unaryRange = unaryOperand == argument &&
-                                nodes.GetValueOrDefault(unaryOperand) is HwRegisterNode
-                                    { Type: { Width: 32, Signedness: HwSignedness.Signed } }
+                            bool direct = (unaryOperand == argument || unaryOperand == secondArgument) &&
+                                SignedInput(unaryOperand);
+                            if (direct) usedArguments.Add(unaryOperand);
+                            (int Minimum, int Maximum, uint? MayBits)? unaryRange = direct
                                 ? (int.MinValue, int.MaxValue, null) : Range(unaryOperand, depth + 1);
                             if (unaryRange is not { } complementRange) return null;
                             return (~complementRange.Maximum, ~complementRange.Minimum, null);
@@ -395,7 +413,18 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                 uint mayBits = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) & unchecked((uint)mask);
                                 return (0, Math.Min(sourceRange.Maximum, (int)mayBits), mayBits);
                             }
-                            if (!AffineFormal(maskedValue, true) && Range(maskedValue, depth + 1) is null) return null;
+                            if (!AffineFormal(maskedValue, true, out HwRegisterNode? formalInput))
+                            {
+                                if (Range(maskedValue, depth + 1) is not { } sourceRange) return null;
+                                if (sourceRange.Minimum < 0) return (0, mask, (uint)mask);
+                                uint mayBits = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) & (uint)mask;
+                                return (0, Math.Min(sourceRange.Maximum, (int)mayBits), mayBits);
+                            }
+                            if (formalInput is { Type.Signedness: HwSignedness.Unsigned, Type.Width: 8 or 16 } narrow)
+                            {
+                                uint mayBits = ((1u << narrow.Type.Width) - 1) & (uint)mask;
+                                return (0, (int)mayBits, mayBits);
+                            }
                             return (0, mask, (uint)mask);
                         }
                         if ((operation.Opcode is "or" or "xor") &&
@@ -425,16 +454,27 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             }
                             if (!bitwiseConstantLeft && !Literal(bitwiseRight, out bits)) return null;
                             string bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
-                            if (bits < 0 || Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange)
-                                return null;
+                            if (Range(bitwiseSource, depth + 1) is not { } sourceRange) return null;
+                            if (operation.Opcode == "xor" && bits < 0 && sourceRange.Maximum < 0)
+                            {
+                                uint upper = PossibleBits(null, ~sourceRange.Minimum) | (uint)~bits;
+                                return (0, (int)upper, upper);
+                            }
+                            if (operation.Opcode == "or" && bits < 0 && sourceRange.Minimum >= 0)
+                            {
+                                uint upperBits = PossibleBits(sourceRange.MayBits, sourceRange.Maximum);
+                                int upper = bits | (int)upperBits;
+                                return (bits, upper, null);
+                            }
+                            if (bits < 0 || sourceRange.Minimum < 0) return null;
                             uint combinedBits = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) | (uint)bits;
                             if (combinedBits > int.MaxValue) return null;
                             return (operation.Opcode == "or" ? bits : 0, (int)combinedBits, combinedBits);
                         }
                         if (operation.Opcode is "sext" or "bitcast")
                         {
-                            if (!AffineFormal(id, false)) return null;
-                            int width = ((HwRegisterNode)nodes[argument]).Type.Width;
+                            if (!AffineFormal(id, false, out HwRegisterNode? formalInput)) return null;
+                            int width = formalInput!.Type.Width;
                             int sign = operation.Opcode == "sext" ? 1 << (width - 1) : 0;
                             return (-sign, (1 << width) - 1 - sign, null);
                         }
@@ -444,7 +484,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         bool constantLeft = Literal(left, out int amount);
                         if (!constantLeft && !Literal(right, out amount))
                         {
-                            // Both leaves must resolve to the witness ordinal through AffineFormal.
+                            // Both subtrees must resolve to sampled inputs named by this witness.
                             if (Range(left, depth + 1) is not { } a ||
                                 Range(right, depth + 1) is not { } b) return null;
                             long low, high;
@@ -478,26 +518,38 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         return lower >= int.MinValue && maximum <= int.MaxValue ? ((int)lower, (int)maximum, null) : null;
                     }
 
-                    bool AffineFormal(string id, bool masked)
+                    bool AffineFormal(string id, bool masked, out HwRegisterNode? matchedInput)
                     {
-                        if (nodes.GetValueOrDefault(argument) is not HwRegisterNode input) return false;
-                        if (id == argument)
-                            return masked && input.Type is { Width: 32, Signedness: HwSignedness.Signed };
-                        if (input.Type.Width is not (8 or 16) ||
-                            nodes.GetValueOrDefault(id) is not HwOperationNode conversion ||
-                            conversion.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
-                            conversion.Overflow != HwOverflowMode.Wrap || conversion.Faults != HwFaultSemantics.None)
-                            return false;
-                        if (conversion.Opcode == "sext")
-                            return input.Type.Signedness == HwSignedness.Signed &&
-                                conversion.Operands is [var source] && source == argument;
-                        return input.Type.Signedness == HwSignedness.Unsigned &&
-                            conversion.Opcode == "bitcast" && conversion.Operands is [var extended] &&
-                            nodes.GetValueOrDefault(extended) is HwOperationNode
+                        matchedInput = null;
+                        foreach (string candidate in candidates)
+                        {
+                            if (nodes.GetValueOrDefault(candidate) is not HwRegisterNode input) continue;
+                            if (id == candidate && masked && SignedInput(id))
                             {
-                                Opcode: "zext", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
-                                Operands: [var wire], Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
-                            } && wire == argument;
+                                matchedInput = input;
+                                usedArguments.Add(candidate);
+                                return true;
+                            }
+                            if (id == candidate || input.Type.Width is not (8 or 16) ||
+                                nodes.GetValueOrDefault(id) is not HwOperationNode conversion ||
+                                conversion.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
+                                conversion.Overflow != HwOverflowMode.Wrap || conversion.Faults != HwFaultSemantics.None)
+                                continue;
+                            bool signedWiden = input.Type.Signedness == HwSignedness.Signed &&
+                                conversion.Opcode == "sext" && conversion.Operands is [var source] && source == candidate;
+                            bool unsignedWiden = input.Type.Signedness == HwSignedness.Unsigned &&
+                                conversion.Opcode == "bitcast" && conversion.Operands is [var extended] &&
+                                nodes.GetValueOrDefault(extended) is HwOperationNode
+                                {
+                                    Opcode: "zext", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                    Operands: [var wire], Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
+                                } && wire == candidate;
+                            if (!signedWiden && !unsignedWiden) continue;
+                            matchedInput = input;
+                            usedArguments.Add(candidate);
+                            return true;
+                        }
+                        return false;
                     }
                 }
                 // A raw Int32 input has no useful upper bound. Only a

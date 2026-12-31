@@ -2,6 +2,19 @@ using System.Collections.Immutable;
 
 namespace CircuitWeave.Frontend;
 
+/// <summary>Source types before Int32 promotion, ordered by parameter ordinal.</summary>
+public sealed record RamBoundInputPairTypes(
+    [property: System.Text.Json.Serialization.JsonRequired] int FirstWidth,
+    [property: System.Text.Json.Serialization.JsonRequired] bool FirstSigned,
+    [property: System.Text.Json.Serialization.JsonRequired] int SecondWidth,
+    [property: System.Text.Json.Serialization.JsonRequired] bool SecondSigned)
+{
+    internal bool IsCanonical() =>
+        (FirstWidth is 8 or 16 || FirstWidth == 32 && FirstSigned) &&
+        (SecondWidth is 8 or 16 || SecondWidth == 32 && SecondSigned) &&
+        (FirstWidth != 32 || SecondWidth != 32);
+}
+
 /// <summary>Reconstructible witness for the bounded transaction profile.
 /// The digest covers the complete ordered instructions, effects and edge arguments.</summary>
 public sealed record RamLoopBound(string BirSha256, string Entry, string Header, string Latch,
@@ -9,6 +22,26 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
     int? BoundInput, int MaximumIterations, int MaximumEnabledEdges,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamLoopBank> Banks)
 {
+    /// <summary>Optional higher parameter ordinal for a pair of sampled inputs.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? SecondBoundInput { get; init; }
+
+    /// <summary>Absent for one input or two signed Int32 inputs.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RamBoundInputPairTypes? InputPairTypes { get; init; }
+
+    /// <summary>Check the sampled type before any sign or zero extension.</summary>
+    public bool MatchesBoundInput(int ordinal, int width, bool signed)
+    {
+        if (BoundInput is not int first || first < 0) return false;
+        if (SecondBoundInput is not int second) return ordinal == first && InputPairTypes is null;
+        if (second <= first || ordinal != first && ordinal != second) return false;
+        if (InputPairTypes is not { } pair) return width == 32 && signed;
+        return pair.IsCanonical() && (ordinal == first
+            ? width == pair.FirstWidth && signed == pair.FirstSigned
+            : width == pair.SecondWidth && signed == pair.SecondSigned);
+    }
+
     // Latch and Increment identify the first update for legacy consumers.
     // All incoming edges are encoded in the ordered phase graph and typed SSA.
     [System.Text.Json.Serialization.JsonIgnore]
@@ -51,6 +84,8 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
                 item.Phases.IsDefault || !Phases.SequenceEqual(item.Phases) ||
                 item.MaximumIterations < 1 || item.MaximumIterations > TripCapacity(Phases.Length) ||
                 item.BoundInput is < 0 ||
+                item.SecondBoundInput is int second && (item.BoundInput is not int first || second <= first) ||
+                item.InputPairTypes is { } pairTypes && (item.SecondBoundInput is null || !pairTypes.IsCanonical()) ||
                 item.Induction is { } range && range.Trips(Phases.Length) != item.MaximumIterations ||
                 previous != 0 && (!item.NestedLoops.IsDefault ||
                     item.MaximumEnabledEdges != EdgeCeiling(item.MaximumIterations, Phases.Length)) ||

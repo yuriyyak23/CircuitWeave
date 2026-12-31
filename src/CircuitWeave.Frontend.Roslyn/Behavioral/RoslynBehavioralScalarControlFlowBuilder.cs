@@ -939,8 +939,9 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
                     constantTables: tables);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
-                foreach (IOperation operation in block.Operations)
+                for (int position = 0; position < block.Operations.Length; position++)
                 {
+                    IOperation operation = block.Operations[position];
                     cancellationToken.ThrowIfCancellationRequested();
                     if (operation is IFlowCaptureOperation flowCapture)
                     {
@@ -1024,9 +1025,10 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             lowerer.LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(compoundAssignment);
                             continue;
                         }
-                        if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment))
+                        IOperation? precedingDefinition = position == 0 ? null : block.Operations[position - 1];
+                        if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment, precedingDefinition))
                         {
-                            lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment);
+                            lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment, precedingDefinition);
                             continue;
                         }
                         bool isArithmetic = compoundAssignment.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract;
@@ -1036,10 +1038,9 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             return Refuse("Only built-in unchecked addition and subtraction compound assignments are supported.");
                         if (isBitwise && compoundAssignment.IsChecked)
                             return Refuse("Checked-context bitwise compound assignments are outside the shared CFG diagnostic profile.");
-                        if (isMultiply && compoundAssignment.IsChecked)
-                            return Refuse("Checked compound multiplication is unsupported.");
-                        if (isArithmetic && compoundAssignment.IsChecked)
-                            return Refuse("Only built-in unchecked addition and subtraction compound assignments are supported.");
+                        if (compoundAssignment.IsChecked && (position == 0 ||
+                            !RoslynScalarOperationFacts.IsSafeCheckedLocalArithmetic(compoundAssignment, block.Operations[position - 1])))
+                            return Refuse("Checked local update requires a preceding definition in this block and a proven non-overflowing result.");
                         if (compoundAssignment.Target is not ILocalReferenceOperation compoundTarget)
                             return Refuse("Compound arithmetic target must be an exact method-owned scalar local.");
                         if (compoundTarget.Local.RefKind != RefKind.None)
@@ -1049,7 +1050,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             !SymbolEqualityComparer.Default.Equals(compoundTarget.Type, compoundAssignment.Type) ||
                             !SymbolEqualityComparer.Default.Equals(compoundTarget.Local.Type, compoundAssignment.Type) ||
                             !SymbolEqualityComparer.Default.Equals(compoundAssignment.Value.Type, compoundAssignment.Type) ||
-                            (isMultiply && !SymbolEqualityComparer.Default.Equals(
+                            (isMultiply && !compoundAssignment.IsChecked && !SymbolEqualityComparer.Default.Equals(
                                 semanticModel.GetTypeInfo(compoundAssignment.Value.Syntax, cancellationToken).Type,
                                 compoundAssignment.Target.Type)) ||
                             !compoundAssignment.InConversion.IsIdentity || !compoundAssignment.OutConversion.IsIdentity ||
