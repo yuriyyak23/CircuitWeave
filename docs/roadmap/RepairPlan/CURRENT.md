@@ -1,21 +1,24 @@
 # RepairPlan · текущая очередь
 
-Активный источник истины для функционального ремонта — этот файл, [Core/HB handoff](handoff-core-hb.md), [Studio handoff](handoff-studio.md) и [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md). Старый append-only текст сохранён в [архиве](archive/CURRENT-legacy-20261230.md); его claims считаются историческими.
+Этот файл задаёт активный межпроектный статус RepairPlan. Функциональный CPU backlog ведётся отдельно в [CWFunctionalGapPlan](../CWFunctionalGapPlan/README.md). Порядок задач и внешние блокеры уточняет [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md). Handoff [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md) — append-only журналы. Проверяй запись с тем же ID и точной ревизией.
 
 ## Актуальный baseline
 
-- Core `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`: semantic reader, BIR/export и typed refusals.
-- Studio Integration `0376e142a9f7635104bd4014ded0eb942082192e`: consumer boundary `CandidateOnly`.
-- HybridCPU/HB `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`: raw reader/refusal path; полного Host custody bundle нет.
-- `CircuitWeave.Studio.WinUI` исключён из чтения, правок, сборки и запуска.
+### Ревизии, просмотренные для этой сводки
+
+- Core HEAD: `89c129a0e31b3f93640a57da5a307a76ee474f37`.
+- HybridCPU Compilers HEAD: `4668d3c5d703f5174e45fc088645304fa18f500d`.
+- Оба репозитория имеют локальные изменения. HEAD не включает незакоммиченные правки и не подтверждает их сборку или интеграцию.
+- Последний Studio baseline следует читать только из принадлежащего Studio handoff. Эта сводка не переутверждает его на текущей ревизии.
+- CircuitWeave.Studio.WinUI исключён из чтения, правок, сборки, тестирования и запуска.
 
 ## Открытые направления и ближайший проверяемый результат
 
 | Пул | Владелец | Ближайший результат |
 |---|---|---|
-| G0 · Проверки чистого checkout | Core CI + владельцы входных артефактов | По внешнему аудиту на Core `4f98fb665e23a83643de14e77a405119edae4321` P06 и architecture job net11-scaffold отказали из-за отсутствующего `samples/HybridCPU/bindings.v0.2.json`. P15 отказал по старому пути `07_EXECUTION_PACKAGES.md`, документ теперь в архиве. Согласовать источники входов и проверить чистый checkout. Локальный повтор NotRun. [P06](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931636) · [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931634) · [P15](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931653) |
-| F00/FW · Host custody | HB/Host + Deployment | same-AttemptId bundle с OwnerId, CustodyId, LeaseId, DeadlineUtc, source/canonical artifacts и pins; до этого `Blocked` |
-| P2 · Studio admission | Studio + Core/HB | live ExpectedContext, approved bridge DLL/SHA и durable ACK; reader остаётся CandidateOnly |
+| G0 · Clean checkout | Core CI + владельцы входных артефактов | Внешний аудит относится к Core `4f98fb665e23a83643de14e77a405119edae4321`: P06 и net11-scaffold отказали на отсутствующем binding input, P15 использовал устаревший путь. Это исторический audit, локальный повтор не выполнен. Сверить актуальные inputs и повторить адресные jobs. [P06](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931636) · [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931634) · [P15](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931653) |
+| F00/FW · Host custody | HB/Host + Deployment | OwnerId, CustodyId, LeaseId, deadline, source/canonical artifacts и независимые pins одной попытки. Полный Host bundle не подтверждён. |
+| P2 · Studio admission | Studio + Core/HB | Live ExpectedContext, approved bridge DLL/SHA и durable ACK для одного attempt. Reader остаётся CandidateOnly до same-attempt подтверждения. |
 | R1/R2/U3 · retention/recovery | HB/Core/Studio | fresh/resumed comparison и CAS/ACK evidence одной попытки |
 | SEM1/SEM2 · semantic replay | Core | bounded CFG/alias/effects и production replay одной версии BIR |
 | A1–A3 · architecture/Source→RTL | Core/HB | authoritative hardwareBindings, exact HWIR profile и независимый verdict |
@@ -29,4 +32,4 @@
 
 ## История
 
-Подробные старые очереди и отчёты оставлены в `archive/` и в тематических разделах RepairPlan. Перед переносом historical pins в текущую запись сверяй их с исходниками и handoff.
+Append-only очередь сохранена в [CURRENT-legacy-20261230.md](archive/CURRENT-legacy-20261230.md). Её статусы и pins относятся к указанным попыткам. Не переносить их на HEAD или локальный diff без сверки исходных bytes и handoff.

@@ -47,8 +47,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 string birSha = Sha(bir), imageSha = Sha(image);
                 Require(frame.SourceSha256 == sourceSha && frame.CanonicalBirSha256 == birSha &&
                     frame.InitialImageSha256 == imageSha &&
-                    (i == 0 || frame.ProgramCounter == observed[i - 1].NextPc), $"artifact or image lineage differs at {i}.");
-                if (frame.Write is not null)
+                    (i == 0 || frame.ProgramCounter == observed[i - 1].NextPc &&
+                        frame.Accumulator == (observed[i - 1].NextAccumulator ?? observed[i - 1].Accumulator)),
+                    $"artifact, image or accumulator lineage differs at {i}.");
+                if (frame.IsCma())
+                {
+                    Require(i > 0 && stepSymbol is not null && plan.Schedules[i] is null && map.Length == 0 &&
+                        frame.EffectMapSha256 is null && image[frame.ProgramCounter] == 0x2F &&
+                        frame.Reads.Length == 1 && frame.Reads[0] == new StaOracleRead(frame.ProgramCounter, 0x2F) &&
+                        frame.Write is null && frame.Cycles == 4 &&
+                        frame.NextPc == unchecked((ushort)(frame.ProgramCounter + 1)) &&
+                        frame.ResultImageSha256 == imageSha && frame.NextAccumulator is not null,
+                        $"invalid CMA at {i}.");
+                    var cma = CmaStepBir.ReplayCanonical(bir, stepSymbol, frame.ProgramCounter, frame.Accumulator, image, token);
+                    Require(frame.NextAccumulator == cma.NextAccumulator && frame.NextPc == cma.NextPc &&
+                        frame.Cycles == cma.Cycles && frame.ResultImageSha256 == imageSha,
+                        $"typed CMA transition differs at {i}.");
+                    observed.Add(frame with { Reads = [new StaOracleRead(frame.ProgramCounter, 0x2F)], Write = null,
+                        NextPc = cma.NextPc, NextAccumulator = cma.NextAccumulator, Cycles = cma.Cycles,
+                        ResultImageSha256 = imageSha });
+                }
+                else if (frame.Write is not null)
                 {
                     Require(plan.Schedules[i]?.Problem.BirIntent is { }, $"missing STA intent at {i}.");
                     var schedule = plan.Schedules[i]!;
@@ -91,7 +110,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     if (i == 0) ClockedStaReplay.RequireSemVector(oracle, imageSha);
                     PinnedStaObservationComparer.RequireMatch(oracle, observation, token);
                     observed.Add(frame with { Reads = observation.Reads, Write = observation.Writes[0],
-                        NextPc = r.NextPc, Cycles = r.Cycles, ResultImageSha256 = observation.ResultImageSha256 });
+                        NextPc = r.NextPc, NextAccumulator = null, Cycles = r.Cycles,
+                        ResultImageSha256 = observation.ResultImageSha256 });
                     image = r.NextMemory.ToArray();
                 }
                 else
@@ -108,7 +128,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         lines[8].StartsWith("nop=M:", StringComparison.Ordinal) &&
                         lines[9] == "source=" + sourceSha && lines[10] == "", $"noncanonical NOP at {i}.");
                     observed.Add(frame with { Reads = [new StaOracleRead(frame.ProgramCounter, 0)], Write = null,
-                        NextPc = unchecked((ushort)(frame.ProgramCounter + 1)), Cycles = 4, ResultImageSha256 = imageSha });
+                        NextPc = unchecked((ushort)(frame.ProgramCounter + 1)), NextAccumulator = null,
+                        Cycles = 4, ResultImageSha256 = imageSha });
                 }
             }
             var trace = observed.MoveToImmutable();

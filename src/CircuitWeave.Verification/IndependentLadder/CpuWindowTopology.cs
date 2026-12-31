@@ -39,12 +39,22 @@ public static class CpuWindowTopology
     public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
         CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
         (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues, bool earlyOperandAddress, bool overlappedPc)
+        => RequireDistinct(dedicated, shared, token, sharedOperandAddress, delayedAddressIssueCycle,
+            delayedOperandIssues, earlyOperandAddress, overlappedPc, null);
+
+    /// <summary>Also bind mixed-CMA capture and retirement to its scheduled complement profile.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
+        (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues, bool earlyOperandAddress, bool overlappedPc,
+        int? cmaRetirementCycle)
     {
         ArgumentNullException.ThrowIfNull(dedicated);
         ArgumentNullException.ThrowIfNull(shared);
         token.ThrowIfCancellationRequested();
         if (earlyOperandAddress && (!sharedOperandAddress || delayedOperandIssues is null))
             Fail("Early operand address requires two scheduled issue and capture phases.");
+        if (cmaRetirementCycle is < 0 or > 253)
+            Fail("CMA retirement phase is outside the controller phase range.");
         HwModule a = Admit(dedicated, token), b = Admit(shared, token);
         if (a.Id != b.Id || a.Name != b.Name || a.Origin != b.Origin ||
             !a.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).SequenceEqual(b.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
@@ -154,7 +164,21 @@ public static class CpuWindowTopology
                 Fail("Overlapped STA PC capture must coincide with the accepted write.");
         }
         int delta = expressions[pcAdd].B;
-        if (!IsMux(delta) || !Is(expressions[delta].A, "op", bit, "eq") ||
+        int nopSelector = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+            Intern(new("const", octet, "00000000"))));
+        bool cmaEnabled = cmaRetirementCycle is not null;
+        if (cmaEnabled)
+        {
+            int cmaSelector = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+                Intern(new("const", octet, "00101111"))));
+            if (!IsMux(delta) || expressions[delta].A != cmaSelector ||
+                !Is(expressions[delta].B, "const", word, "0000000000000001") ||
+                !IsMux(expressions[delta].C) || expressions[expressions[delta].C].A != nopSelector ||
+                !Is(expressions[expressions[delta].C].B, "const", word, "0000000000000001") ||
+                !Is(expressions[expressions[delta].C].C, "const", word, "0000000000000011"))
+                Fail("CMA and NOP PC delta selectors differ from the admitted opcode profile.");
+        }
+        else if (!IsMux(delta) || expressions[delta].A != nopSelector ||
             !Is(expressions[delta].B, "const", word, "0000000000000001") ||
             !Is(expressions[delta].C, "const", word, "0000000000000011"))
             Fail("Dedicated PC delta or address assembly selector differs.");
@@ -201,6 +225,75 @@ public static class CpuWindowTopology
                 pending.Push(expression.C);
             }
             return false;
+        }
+        if (cmaEnabled)
+        {
+            int cycle = cmaRetirementCycle!.Value;
+            int cma = Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
+                Intern(new("const", octet, "00101111"))));
+            int valid = Intern(new("op", bit, "not", ga.Roots["cw_q_fault"]));
+            int atCapture = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet),
+                Intern(new("const", octet, Convert.ToString(cycle, 2).PadLeft(8, '0')))));
+            int capture = Intern(new("op", bit, "and", valid,
+                Intern(new("op", bit, "and", cma, atCapture))));
+            int atRetire = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet),
+                Intern(new("const", octet, Convert.ToString(cycle + 1, 2).PadLeft(8, '0')))));
+            int[] doneMuxes = gb.Muxes.Where(id => Is(id, "mux", bit, "") &&
+                expressions[id].A == cma && expressions[id].B == atRetire).ToArray();
+            if (doneMuxes.Length != 1 || !Contains(gb.Roots["cw_q_retired"], doneMuxes[0]) ||
+                !gb.OutputExpressions.TryGetValue("next_pc", out int nextPcOutput) ||
+                !gb.OutputExpressions.TryGetValue("next_accumulator", out int nextAccumulatorOutput) ||
+                !gb.OutputExpressions.TryGetValue("accumulator", out int accumulatorOutput) ||
+                !gb.OutputExpressions.TryGetValue("retired", out int retiredOutput) ||
+                nextPcOutput != Leaf("cw_q_next_pc", word) ||
+                nextAccumulatorOutput != Leaf("cw_q_next_accumulator", octet) ||
+                accumulatorOutput != Leaf("cw_q_accumulator", octet) ||
+                retiredOutput != Leaf("cw_q_retired", bit))
+                Fail("Mixed CMA must retain one scheduled retirement and its PC/accumulator outputs.");
+            int[] pcMuxes = gb.Muxes.Where(id => IsMux(id) && expressions[id].A == cma &&
+                expressions[id].B == capture).ToArray();
+            if (pcMuxes.Length != 1 || !Contains(gb.Roots["cw_q_next_pc"], pcMuxes[0]))
+                Fail("CMA PC result must have its separately scheduled, fault-gated capture selector.");
+
+            var wide = new HwBitVectorType(32);
+            int[] complementCandidates = ga.Resources.Where(id =>
+                Is(id, "op", octet, "trunc") &&
+                Is(expressions[id].A, "op", wide, "not") &&
+                Is(expressions[expressions[id].A].A, "op", wide, "zext") &&
+                Is(expressions[expressions[expressions[id].A].A].A, "register", octet, "cw_q_accumulator"))
+                .ToArray();
+            if (complementCandidates.Length != 1 || !gb.Resources.Contains(complementCandidates[0]))
+                Fail("CMA needs one shared typed complement of the live accumulator, separate from address/PC ADD16.");
+            int nextAccumulatorHold = Leaf("cw_q_next_accumulator", octet);
+            int[] accumulatorCaptures = gb.Muxes.Where(id => Is(id, "mux", octet, "") &&
+                expressions[id].A == capture && expressions[id].B == complementCandidates[0] &&
+                expressions[id].C == nextAccumulatorHold).ToArray();
+            if (accumulatorCaptures.Length != 1 || !Contains(gb.Roots["cw_q_next_accumulator"], accumulatorCaptures[0]))
+                Fail("CMA complement must be captured on the pinned phase and held otherwise.");
+            int accumulatorSelect = Unique(gb.Muxes.Where(id => Is(id, "mux", octet, "") &&
+                expressions[id].B == nextAccumulatorHold &&
+                expressions[id].C == Leaf("cw_q_accumulator", octet)), "CMA architectural accumulator commit");
+            int retireCma = Intern(new("op", bit, "and", gb.Roots["cw_q_retired"], cma));
+            if (expressions[accumulatorSelect].A != retireCma || gb.Roots["cw_q_accumulator"] != accumulatorSelect)
+                Fail("CMA accumulator changes only on its fault-gated architectural retirement.");
+            // Dedicated and shared variants must use identical opcode, capture and commit controls.
+            int dedicatedCmaCapture = Unique(ga.Muxes.Where(id => Is(id, "mux", octet, "") &&
+                expressions[id].A == capture && expressions[id].B == complementCandidates[0] &&
+                expressions[id].C == nextAccumulatorHold), "dedicated CMA complement capture");
+            if (!Contains(ga.Roots["cw_q_next_accumulator"], dedicatedCmaCapture) ||
+                !ga.OutputExpressions.TryGetValue("next_pc", out int dedicatedNextPc) ||
+                !ga.OutputExpressions.TryGetValue("next_accumulator", out int dedicatedNextAccumulator) ||
+                !ga.OutputExpressions.TryGetValue("accumulator", out int dedicatedAccumulator) ||
+                !ga.OutputExpressions.TryGetValue("retired", out int dedicatedRetired) ||
+                dedicatedNextPc != Leaf("cw_q_next_pc", word) ||
+                dedicatedNextAccumulator != Leaf("cw_q_next_accumulator", octet) ||
+                !ga.Muxes.Any(id => IsMux(id) && expressions[id].A == cma && expressions[id].B == capture &&
+                    Contains(ga.Roots["cw_q_next_pc"], id)) ||
+                dedicatedAccumulator != Leaf("cw_q_accumulator", octet) ||
+                dedicatedRetired != Leaf("cw_q_retired", bit) ||
+                ga.Roots["cw_q_accumulator"] != accumulatorSelect ||
+                ga.Roots["cw_q_retired"] != gb.Roots["cw_q_retired"])
+                Fail("Dedicated and shared CMA capture/commit controls differ.");
         }
         if (sharedOperandAddress)
         {
@@ -290,7 +383,8 @@ public static class CpuWindowTopology
     }
 
     private sealed record Graph(Dictionary<string, int> Roots, List<int> Muxes, List<int> Resources,
-        Dictionary<string, HwRegisterNode> Registers, Dictionary<string, string> Outputs);
+        Dictionary<string, HwRegisterNode> Registers, Dictionary<string, string> Outputs,
+        Dictionary<string, int> OutputExpressions);
 
     private static Graph Build(HwModule module, Func<Expression, int> intern, CancellationToken token)
     {
@@ -328,7 +422,9 @@ public static class CpuWindowTopology
         }
         var roots = registers.ToDictionary(p => p.Key, p => values[p.Value.NextValue], StringComparer.Ordinal);
         var outputs = module.Nodes.OfType<HwOutputDriveNode>().ToDictionary(d => d.OutputPort, d => d.Value, StringComparer.Ordinal);
-        return new(roots, muxes, resources, registers, outputs);
+        var outputExpressions = module.Nodes.OfType<HwOutputDriveNode>()
+            .ToDictionary(d => d.OutputPort, d => values[d.Value], StringComparer.Ordinal);
+        return new(roots, muxes, resources, registers, outputs, outputExpressions);
     }
 
     private static void Fail(string reason) => throw new InvalidDataException("CPU window topology: " + reason);

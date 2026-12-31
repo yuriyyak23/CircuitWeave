@@ -20,6 +20,8 @@ public sealed record CpuWindowTarget(ScheduleMemoryPortConstraint Memory, int Is
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool OverlapNextPc { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduleOperationProfile? CmaComplement { get; init; }
 }
 
 public sealed partial class BoundedRoslynHardwareFrontend
@@ -29,9 +31,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop,
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, HwToolchainIdentity toolchain,
-        out CpuWindowPlan? admitted, CancellationToken token = default)
+        out CpuWindowPlan? admitted, CancellationToken token = default, HardwareBindingSource? cma = null)
         => LowerCpuWindow(attemptId, step, processOp, sta, nop, initialImage, expectations, expectedTraceSha256,
-            artifacts, target, toolchain, out admitted, false, out _, out _, token);
+            artifacts, target, toolchain, out admitted, false, out _, out _, token, cma);
 
     /// <summary>Bind once, then reserve two lanes or restrict the same physical supply to lane zero.</summary>
     public HwValidationResult ExtractPinnedCpuWindowPair(Guid attemptId, HardwareBindingSource step,
@@ -39,16 +41,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, HwToolchainIdentity toolchain,
         out CpuWindowPlan? dedicated, out HwValidationResult? sharedDesign, out CpuWindowPlan? shared,
-        CancellationToken token = default)
+        CancellationToken token = default, HardwareBindingSource? cma = null)
         => LowerCpuWindow(attemptId, step, processOp, sta, nop, initialImage, expectations, expectedTraceSha256,
-            artifacts, target, toolchain, out dedicated, true, out sharedDesign, out shared, token);
+            artifacts, target, toolchain, out dedicated, true, out sharedDesign, out shared, token, cma);
 
     private HwValidationResult LowerCpuWindow(Guid attemptId, HardwareBindingSource step,
         HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop,
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, HwToolchainIdentity toolchain,
         out CpuWindowPlan? admitted, bool requirePair, out HwValidationResult? sharedDesign,
-        out CpuWindowPlan? shared, CancellationToken token)
+        out CpuWindowPlan? shared, CancellationToken token, HardwareBindingSource? cma)
     {
         token.ThrowIfCancellationRequested();
         admitted = null;
@@ -64,14 +66,32 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return Refuse("Missing bindings, bounded initial memory, pinned frames or CPU target.");
         try
         {
+            bool hasCma = expectations.Any(frame => frame?.IsCma() == true);
+            if (hasCma != (target.CmaComplement is not null))
+                return Refuse("The CMA target profile must exactly match the explicitly pinned CMA frames.");
             if (CpuWindowPlan.ExpectationDigest(attemptId, expectations) != expectedTraceSha256)
                 return Refuse("The expected retirement stream differs from the external trace pin.");
-            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token);
+            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token, cma);
             var symbols = new RoslynHardwareSymbolResolver();
             var stepMethod = symbols.ResolveWithEvidence(owner.Compilation, step);
             var processMethod = symbols.ResolveWithEvidence(owner.Compilation, processOp);
             var staMethod = symbols.ResolveWithEvidence(owner.Compilation, sta);
             StepSourceBinding.Bind(owner.Compilation, stepMethod.Method, processMethod.Method, staMethod.Method, token);
+            var cmaMethod = cma is null ? null : symbols.ResolveWithEvidence(owner.Compilation, cma);
+            var cmaEvidence = cmaMethod is null ? null : CmaSourceBinding.Bind(owner.Compilation,
+                stepMethod.Method, processMethod.Method, cmaMethod.Method, inputs.SourcePins(), token);
+            string? cmaBackingSymbol = cmaEvidence is null ? null :
+                cmaEvidence.BackingRegionId[(cmaEvidence.BackingRegionId.LastIndexOf('/') + 1)..];
+            string? cmaBinding = null;
+            if (cmaMethod is not null)
+            {
+                using var cmaHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                cmaHash.AppendData("cw.cpu-cma/binding/v1"u8);
+                foreach (string pin in new[] { inputs.ComputeInputsDigest(toolchain), stepMethod.SymbolDigest,
+                             processMethod.SymbolDigest, cmaMethod.SymbolDigest })
+                    cmaHash.AppendData(Convert.FromHexString(pin));
+                cmaBinding = Convert.ToHexStringLower(cmaHash.GetHashAndReset());
+            }
             var stepFile = files[step.Path.Replace('\\', '/')];
             var processFile = files[processOp.Path.Replace('\\', '/')];
             byte[] image = initialImage.ToArray();
@@ -124,6 +144,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             stage.StepExactSymbol != stepMethod.Method.GetDocumentationCommentId() ||
                             stage.BoundaryCheckpointSha256 != frame.CanonicalBirSha256 ||
                             stage.SourceSha256 != frame.SourceSha256 || stage.Projection.BackingRegionId is null ||
+                            cmaBackingSymbol is not null && stage.Projection.BackingRegionId !=
+                                stage.Identity.MemoryId + "/" + cmaBackingSymbol ||
                             first is not null && (first.Projection.BackingRegionId != stage.Projection.BackingRegionId ||
                                 first.Identity.CpuId != stage.Identity.CpuId ||
                                 first.Identity.RegistersId != stage.Identity.RegistersId ||
@@ -187,6 +209,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         schedules.Add(null);
                         break;
                     }
+                    case 0x2F:
+                    {
+                        if (cma is null || cmaMethod is null || cmaEvidence is null || cmaBinding is null ||
+                            artifact.StorePins is not null || frame.Write is not null || frame.Reads.Length != 1 ||
+                            frame.Reads[0] != new StaOracleRead(pc, 0x2F) || frame.EffectMapSha256 is not null ||
+                            frame.Cycles != 4 || frame.NextPc != unchecked((ushort)(pc + 1)) ||
+                            frame.NextAccumulator != unchecked((byte)~accumulator) ||
+                            frame.ResultImageSha256 != frame.InitialImageSha256)
+                            return Refuse("CMA frame does not match the opt-in source binding, fetch, or exact architectural result.");
+                        var evaluated = CmaStepBir.Evaluate(cmaEvidence, stepMethod.Method.GetDocumentationCommentId()!,
+                            cmaBinding, pc, accumulator, image, token);
+                        if (frame.CanonicalBirSha256 != Convert.ToHexStringLower(SHA256.HashData(evaluated.CanonicalBir)) ||
+                            evaluated.NextPc != frame.NextPc || evaluated.NextAccumulator != frame.NextAccumulator ||
+                            evaluated.Cycles != frame.Cycles)
+                            return Refuse("CMA typed BIR bytes or result differ from the pinned frame.");
+                        admittedReads.Add([opcode]);
+                        schedules.Add(null);
+                        pc = evaluated.NextPc;
+                        accumulator = evaluated.NextAccumulator;
+                        break;
+                    }
                     default:
                         return Refuse($"FG03-DISPATCH: unsupported fetch at ordinal {ordinal}.");
                 }
@@ -195,9 +238,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (first is null || entry is null)
                 return Refuse("The window requires a pinned STA entry.");
             if (nopDigest is not null) lineage.AppendData(Convert.FromHexString(nopDigest));
+            if (expectations.Any(frame => frame.IsCma()))
+            {
+                if (cma is null || cmaMethod is null || cmaEvidence is null || cmaBinding is null)
+                    return Refuse("CMA frame requires an opt-in pinned source binding.");
+                lineage.AppendData(Convert.FromHexString(cmaBinding));
+            }
             string binding = Convert.ToHexStringLower(lineage.GetHashAndReset());
             var program = new CpuWindowPlan(attemptId, binding, expectations, schedules.MoveToImmutable())
-            { OperandAddress = target.OperandAddress };
+            {
+                OperandAddress = target.OperandAddress,
+                CmaComplement = expectations.Any(frame => frame.IsCma()) ? target.CmaComplement : null
+            };
             var origin = new HwSourceOrigin(step.Repository, step.Commit, step.Path.Replace('\\', '/'),
                 step.Assembly, step.Type, step.Member, first.StepSymbolDigest, HwSourceRole.Primary);
             var design = AdmittedStepHwirMaterializer.MaterializeBus(first, entry, toolchain, origin, token, program, admittedReads);
@@ -214,7 +266,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 CpuWindowTopology.RequireDistinct(validation.Validated, checkedDesign.Validated, token,
                     program.OperandAddress is not null, target.Address.ResultLatencyCycles == 2 ? Slot("sta.form-address") : null,
                     program.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
-                    program.UsesEarlyOperandAddress(), program.Schedules[0]!.IsNextPcOverlapped());
+                    program.UsesEarlyOperandAddress(), program.Schedules[0]!.IsNextPcOverlapped(),
+                    program.CmaComplement is { } complement
+                        ? CpuWindowSchedule.CmaRetirementCycle(program.Schedules[0]!, complement) : null);
                 shared = alternate;
                 sharedDesign = checkedDesign;
             }

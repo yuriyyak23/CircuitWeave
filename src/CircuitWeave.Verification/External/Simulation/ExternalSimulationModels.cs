@@ -90,6 +90,14 @@ public static class ExternalSimulationDigests
             new("gap", 8, ExternalSimulationDirection.Output)
         });
 
+    /// <summary>Exact CPU bus with the architectural and pending CMA accumulator outputs.</summary>
+    public static IReadOnlyList<ExternalSimulationPort> CpuWindowMixedPorts { get; } =
+        Array.AsReadOnly(CpuWindowPorts.Concat(new ExternalSimulationPort[]
+        {
+            new("accumulator", 8, ExternalSimulationDirection.Output),
+            new("next_accumulator", 8, ExternalSimulationDirection.Output)
+        }).ToArray());
+
     public static string Sha256(byte[] data) =>
         Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 

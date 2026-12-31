@@ -304,16 +304,20 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                 throw new SimulationRefusal("CWEXT03-TOOL-PIN", "Explicit binary and version pins required.");
         }
         IReadOnlyList<ExternalSimulationPort> ports = r.Scenario.Ports;
+        bool MatchesCpuPorts(IReadOnlyList<ExternalSimulationPort> expected) =>
+            ports.OrderBy(p => p.Name, StringComparer.Ordinal)
+                .SequenceEqual(expected.OrderBy(p => p.Name, StringComparer.Ordinal));
         if (ports.Any(p => p is null || p.Name is null ||
                 p.Name.Length > 64 || !Identifier.IsMatch(p.Name) ||
                 p.Width is < 1 or > 64 || !Enum.IsDefined(p.Direction)) ||
             ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != ports.Count ||
-            (cpu ? !ports.OrderBy(p => p.Name, StringComparer.Ordinal).SequenceEqual(ExternalSimulationDigests.CpuWindowPorts.OrderBy(p => p.Name, StringComparer.Ordinal)) :
+            (cpu ? !MatchesCpuPorts(ExternalSimulationDigests.CpuWindowPorts) &&
+                !MatchesCpuPorts(ExternalSimulationDigests.CpuWindowMixedPorts) :
                 ports.Count(p => p.Direction == ExternalSimulationDirection.Output) != 1) ||
             ports.All(p => p.Direction != ExternalSimulationDirection.Input) ||
             ports.Any(p => p.Name == "cw_ext03_tb"))
             throw new SimulationRefusal("CWEXT03-PORTS",
-                "Only unique flat 1..64-bit ports with exactly one output are supported.");
+                "Expected unique flat 1..64-bit ports matching the selected simulation profile.");
         Dictionary<string, int> inputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Input)
             .ToDictionary(p => p.Name, p => p.Width, StringComparer.Ordinal);
         Dictionary<string, int> outputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Output)

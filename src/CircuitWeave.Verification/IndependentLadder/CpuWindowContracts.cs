@@ -11,6 +11,11 @@ public sealed record CpuWindowFrame(Guid AttemptId, int Ordinal, ushort ProgramC
     string InitialImageSha256, string ResultImageSha256, ushort NextPc, int Cycles, ImmutableArray<StaOracleRead> Reads,
     StaOracleWrite? Write, string SourceSha256, string CanonicalBirSha256, string? EffectMapSha256)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte? NextAccumulator { get; init; }
+
+    public bool IsCma() => !Reads.IsDefaultOrEmpty && Reads[0]?.Value == 0x2F;
+
     public PinnedStaOracleResult AsSta()
     {
         if (Write is null || Reads.IsDefault || Reads.Length != 3 || Reads[0]?.Value != 0x32)
@@ -38,6 +43,10 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
     /// <summary>Optional independently bound address unit for the two operand reads.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ScheduleOperationProfile? OperandAddress { get; init; }
+
+    /// <summary>Target reservation for the CMA accumulator complement.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduleOperationProfile? CmaComplement { get; init; }
 
     /// <summary>Recompute the graph identity even for a record copy with changed calendar or frame pins.</summary>
     public string SemanticId
@@ -93,7 +102,8 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             throw new VerificationRefusal("HWV1040", "A window requires one attempt and 2 through 64 explicit expectations.");
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
-        writer.Write("cw.cpu-window/expectation/v1");
+        bool mixed = frames.Any(frame => frame?.IsCma() == true);
+        writer.Write(mixed ? "cw.cpu-window/expectation/v2" : "cw.cpu-window/expectation/v1");
         writer.Write(attemptId.ToByteArray());
         writer.Write(frames.Length);
         void WritePin(string? value)
@@ -111,11 +121,17 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                 frame.Reads[0].Address != frame.ProgramCounter ||
                 i > 0 && (frames[i - 1].NextPc != frame.ProgramCounter ||
                     frames[i - 1].ResultImageSha256 != frame.InitialImageSha256 ||
-                    frame.Accumulator != frames[0].Accumulator || frame.SourceSha256 != frames[0].SourceSha256))
+                    frame.Accumulator != (frames[i - 1].NextAccumulator ?? frames[i - 1].Accumulator) ||
+                    frame.SourceSha256 != frames[0].SourceSha256))
                 throw new VerificationRefusal("HWV1040", $"Discontinuous retirement, image or attempt at ordinal {i}.");
+            bool cma = frame.IsCma();
+            if (cma ? frame.NextAccumulator != unchecked((byte)~frame.Accumulator) : frame.NextAccumulator is not null)
+                throw new VerificationRefusal("HWV1040", $"Invalid accumulator retirement at ordinal {i}.");
             writer.Write(i);
             writer.Write(frame.ProgramCounter);
             writer.Write(frame.Accumulator);
+            if (mixed)
+                writer.Write(frame.NextAccumulator ?? frame.Accumulator);
             writer.Write(frame.NextPc);
             writer.Write(frame.Cycles);
             writer.Write(frame.Reads.Length);
@@ -137,12 +153,12 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                 writer.Write(write.Value);
                 WritePin(frame.EffectMapSha256);
             }
-            else if (i == 0 || frame.Reads.Length != 1 || frame.Reads[0].Value != 0 ||
+            else if (i == 0 || frame.Reads.Length != 1 || frame.Reads[0].Value is not (0 or 0x2F) ||
                 frame.EffectMapSha256 is not null || frame.Cycles != 4 ||
                 frame.NextPc != unchecked((ushort)(frame.ProgramCounter + 1)) ||
                 frame.ResultImageSha256 != frame.InitialImageSha256)
-                throw new VerificationRefusal("HWV1040", "Only a source-bound 00 fetch may preserve the image.");
-            else
+                throw new VerificationRefusal("HWV1040", "A fetch-only frame requires a valid NOP or CMA retirement.");
+            else if (!cma)
             {
                 // Fetch-only v1 encodes the three method identities and source,
                 // never the current PC or memory version. One dispatch has one body.
@@ -196,6 +212,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
     {
         if (Schedules.IsDefaultOrEmpty || Schedules.Length != Frames.Length || Schedules[0] is not { } entry)
             throw new VerificationRefusal("HWV1040", "Window requires a serial entry calendar.");
+        _ = ExpectationDigest(AttemptId, Frames);
         var target = entry.Problem;
         var memory = target.MemoryPorts.Single();
         var capacities = target.Resources.ToDictionary(row => row.Id, StringComparer.Ordinal);
@@ -219,6 +236,25 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
         int pcLatency = pcProfile.ResultLatencyCycles.Value;
         int addressInterval = Math.Max(capacities[form.ResourceId].IssueIntervalCycles, addressProfile.ResourceOccupancyCycles);
         int pcInterval = Math.Max(capacities[pc.ResourceId].IssueIntervalCycles, pcProfile.ResourceOccupancyCycles);
+        int cmaInterval = 0, cmaRetire = 0, cmaSlot = 0;
+        if (Frames.Any(frame => frame.IsCma()) != (CmaComplement is not null))
+            throw new VerificationRefusal("HWV1042", "CMA frames require a bound complement unit.");
+        if (CmaComplement is { } complement)
+        {
+            if (complement is not { Id: "cma.complement", ResultLatencyCycles: 1 or 2,
+                    ResourceModelKnown: true, ResourceOccupancyCycles: >= 1 and <= 32,
+                    CombinationalDelayPicoseconds: >= 0, RequiredResourceId: { } unitId } ||
+                complement.ResourceOccupancyCycles < complement.ResultLatencyCycles ||
+                complement.CombinationalDelayPicoseconds > target.ClockPeriodPicoseconds ||
+                unitId == memory.ResourceId || unitId == form.ResourceId || unitId == pc.ResourceId ||
+                unitId == OperandAddress?.RequiredResourceId ||
+                !capacities.TryGetValue(unitId, out var unit) || unit.Capacity != 1 ||
+                unit.IssueIntervalCycles is < 1 or > 32)
+                throw new VerificationRefusal("HWV1042", "CMA needs a distinct bounded complement unit.");
+            cmaInterval = Math.Max(unit.IssueIntervalCycles, complement.ResourceOccupancyCycles);
+            cmaRetire = CpuWindowSchedule.CmaRetirementCycle(entry, complement);
+            cmaSlot = cmaRetire - complement.ResultLatencyCycles.Value;
+        }
         int operandInterval = 0, lowSlot = 0, highSlot = 0;
         bool earlyOperandAddress = UsesEarlyOperandAddress();
         if (OperandAddress is { } operand)
@@ -246,7 +282,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                     lowSlot < fetchReady || highSlot < lowReady) || slots["sta.read-high"].StartCycle < lowReady)
                 throw new VerificationRefusal("HWV1040", "Operand address transfers do not fit the certified read calendar.");
         }
-        int nextFetch = 0, addressFree = 0, pcFree = 0, memoryFree = 0, operandFree = 0;
+        int nextFetch = 0, addressFree = 0, pcFree = 0, memoryFree = 0, operandFree = 0, cmaFree = 0;
         var gaps = ImmutableArray.CreateBuilder<int>(Frames.Length);
         for (int i = 0; i < Frames.Length; i++)
         {
@@ -261,8 +297,11 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
                  variant.RetirementCycle != entry.RetirementCycle))
                 throw new VerificationRefusal("HWV1040", "Every memory and functional unit needs the same target across dispatch.");
 
-            int pcSlot = store ? pc.StartCycle : nopRetire - pcLatency;
+            bool cma = Frames[i].IsCma();
+            int retire = store ? entry.RetirementCycle : cma ? cmaRetire : nopRetire;
+            int pcSlot = store ? pc.StartCycle : retire - pcLatency;
             int start = Math.Max(nextFetch, Math.Max(memoryFree, pcFree - pcSlot));
+            if (cma) start = Math.Max(start, cmaFree - cmaSlot);
             if (store) start = Math.Max(start, addressFree - form.StartCycle);
             if ((store && OperandAddress is not null) || earlyOperandAddress)
                 start = Math.Max(start, operandFree - lowSlot);
@@ -271,13 +310,14 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             if (i > 0) gaps.Add(checked(start - nextFetch));
             memoryFree = start + (store ? slots["sta.write-accumulator"].StartCycle : 0) + interval;
             pcFree = start + pcSlot + pcInterval;
+            if (cma) cmaFree = start + cmaSlot + cmaInterval;
             if (store) addressFree = start + form.StartCycle + addressInterval;
             if (store && OperandAddress is not null)
                 operandFree = start + highSlot + operandInterval;
             else if (earlyOperandAddress)
                 operandFree = start + lowSlot + operandInterval;
             if (fold) addressFree = pcFree;
-            nextFetch = start + (store ? entry.RetirementCycle : nopRetire) + 1;
+            nextFetch = start + retire + 1;
         }
         gaps.Add(0);
         if (gaps.Any(delay => delay is < 0 or > 255))

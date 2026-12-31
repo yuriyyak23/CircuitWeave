@@ -18,6 +18,15 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
         return Math.Max(interval, checked(memory.ReadLatencyCycles + 1 + latency.Value));
     }
 
+    /// <summary>First enabled edge on which both architectural results are ready.</summary>
+    public static int CmaRetirementCycle(StepStaScheduleV1 entry, ScheduleOperationProfile complement)
+    {
+        if (complement.ResultLatencyCycles is not (1 or 2))
+            throw new VerificationRefusal("HWV1042", "CMA requires a one- or two-cycle complement result.");
+        int fetchReady = checked(entry.Problem.MemoryPorts.Single().ReadLatencyCycles + 1);
+        return Math.Max(NopRetirementCycle(entry), checked(fetchReady + complement.ResultLatencyCycles.Value));
+    }
+
     internal static CpuWindowSchedule Compose(CpuWindowPlan plan, ImmutableArray<int> gaps, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -42,6 +51,7 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
             string retire = prefix + "step.retire";
             var frame = plan.Frames[i];
             var schedule = plan.Schedules[i];
+            int retireCycle = schedule?.RetirementCycle ?? nopRetire;
             if (previousCommit is not null)
             {
                 dependencies.Add(new(previousCommit, fetch, 1, 0, ScheduleDependenceKind.Control));
@@ -111,8 +121,7 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
             }
             else
             {
-                // NOP reuses the admitted fetch and incrementer contracts. Its only
-                // operand is the PC read on the zero-opcode branch, with a delta of one.
+                // Fetch-only dispatch shares the PC incrementer. CMA also reserves a complement lane.
                 var read = target.Operations.Single(op => op.Id == "step.fetch-opcode");
                 var increment = target.Operations.Single(op => op.Id == "step.next-pc");
                 var commit = target.Operations.Single(op => op.Id == "step.retire");
@@ -121,6 +130,16 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                 operations.Add(commit with { Id = retire });
                 dependencies.Add(new(fetch, pc, memory.ReadLatencyCycles + 1, 0, ScheduleDependenceKind.Control));
                 int latency = increment.ResultLatencyCycles!.Value;
+                if (frame.IsCma() && plan.CmaComplement is { } complement)
+                {
+                    retireCycle = CmaRetirementCycle(entry, complement);
+                    string complementId = prefix + complement.Id;
+                    int complementLatency = complement.ResultLatencyCycles!.Value;
+                    operations.Add(complement with { Id = complementId });
+                    dependencies.Add(new(fetch, complementId, memory.ReadLatencyCycles + 1, 0, ScheduleDependenceKind.Control));
+                    dependencies.Add(new(complementId, retire, complementLatency, 0, ScheduleDependenceKind.Value));
+                    placements.Add(new(complementId, start + retireCycle - complementLatency, complement.RequiredResourceId, 0));
+                }
                 dependencies.Add(new(pc, retire, latency, 0, ScheduleDependenceKind.Control));
                 placements.Add(new(fetch, start, memory.ResourceId, 0));
                 if (earlyOperandAddress && plan.OperandAddress is { } operand)
@@ -134,11 +153,11 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                     placements.Add(new(lowAddress, checked(start + issue), operand.RequiredResourceId, 0));
                 }
                 int lane = entry.Certificate.Assignments.Single(a => a.OperationId == "step.next-pc").ResourceInstance!.Value;
-                placements.Add(new(pc, start + nopRetire - latency, increment.RequiredResourceId, lane));
-                placements.Add(new(retire, start + nopRetire, null, null));
+                placements.Add(new(pc, start + retireCycle - latency, increment.RequiredResourceId, lane));
+                placements.Add(new(retire, start + retireCycle, null, null));
             }
             previousCommit = retire;
-            start = checked(start + (schedule?.RetirementCycle ?? nopRetire) + 1 + gaps[i]);
+            start = checked(start + retireCycle + 1 + gaps[i]);
         }
 
         // Per-STA typed intents and the private NOP binding remain separate in the

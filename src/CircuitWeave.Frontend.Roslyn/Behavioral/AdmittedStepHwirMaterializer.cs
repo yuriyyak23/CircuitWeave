@@ -1,6 +1,7 @@
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
@@ -34,6 +35,24 @@ internal static class AdmittedStepHwirMaterializer
         bool commonPool = addressUnit.ResourceId == pcUnit.ResourceId;
         bool share = commonPool && pcUnit.ResourceInstance == 0;
         bool overlappedPc = plan.IsNextPcOverlapped();
+        bool hasCma = window?.Frames.Any(frame => frame.IsCma()) == true;
+        ScheduleOperationProfile? cmaComplement = window?.CmaComplement;
+        int cmaLatency = cmaComplement?.ResultLatencyCycles ?? 0;
+        int cmaRetirement = hasCma
+            ? CpuWindowSchedule.CmaRetirementCycle(plan, cmaComplement ??
+                throw new InvalidDataException("CMA frame has no explicit complement reservation."))
+            : 0;
+        if (hasCma && (cmaComplement is not
+                { Id: "cma.complement", ResultLatencyCycles: 1 or 2,
+                    ResourceModelKnown: true, ResourceOccupancyCycles: >= 1 and <= 32,
+                    CombinationalDelayPicoseconds: >= 0, RequiredResourceId: { } cmaResource } ||
+                cmaComplement.ResourceOccupancyCycles < cmaLatency ||
+                cmaComplement.CombinationalDelayPicoseconds > plan.Problem.ClockPeriodPicoseconds ||
+                cmaResource == memory.ResourceId || cmaResource == addressUnit.ResourceId ||
+                cmaResource == pcUnit.ResourceId || cmaResource == window?.OperandAddress?.RequiredResourceId ||
+                plan.Problem.Resources.SingleOrDefault(resource => resource.Id == cmaResource) is not { Capacity: 1 } ||
+                plan.Certificate.Assignments.Any(assignment => assignment.ResourceId == cmaResource)))
+            throw new InvalidDataException("CMA requires a distinct bounded complement functional unit.");
         if (overlappedPc && (window is null || !commonPool || share || pcUnit.ResourceInstance != 1))
             throw new InvalidDataException("Overlapped next-PC requires a window and two lanes in one pool.");
         if (commonPool && window is null || addressUnit.ResourceInstance != 0 ||
@@ -128,6 +147,14 @@ internal static class AdmittedStepHwirMaterializer
             string equal = Op("eq", bit, "read_data", ExpectedByte(i));
             invalid = Or(invalid, And(due[i], Not(equal)));
         }
+        if (hasCma)
+        {
+            string opcodeIsSta = Op("eq", bit, "read_data", Constant(0x32, octet));
+            string opcodeIsNop = Op("eq", bit, "read_data", zeroByte);
+            string opcodeIsCma = Op("eq", bit, "read_data", Constant(0x2F, octet));
+            string supportedOpcode = Or(opcodeIsSta, Or(opcodeIsNop, opcodeIsCma));
+            invalid = Or(invalid, And(fetch, Not(supportedOpcode)));
+        }
         // Never squash a write which the external memory has already accepted.
         // The last response is checked before the registered write request can rise.
         string checkResponse = And(window is null ? uncommitted : Not(At(0)),
@@ -142,15 +169,27 @@ internal static class AdmittedStepHwirMaterializer
         string duration = Constant(stage.Retirement.Cycles, octet);
         string? restart = null;
         string? ordinal = null;
+        string? cmaCapture = null;
         if (window is not null)
         {
             int nopRetire = CpuWindowSchedule.NopRetirementCycle(plan);
             Drive("opcode", octet, Select(And(valid, fetch), "read_data", "cw_q_opcode", octet));
             string nop = Op("eq", bit, "cw_q_opcode", zeroByte);
             done = Select(nop, At(nopRetire + 1), done, bit);
+            if (hasCma)
+            {
+                string cma = Op("eq", bit, "cw_q_opcode", Constant(0x2F, octet));
+                done = Select(cma, At(cmaRetirement + 1), done, bit);
+                cmaCapture = And(valid, And(cma, At(cmaRetirement)));
+                pcSlot = Select(cma, cmaCapture, pcSlot, bit);
+            }
             pcSlot = Select(nop, At(nopRetire), pcSlot, bit);
             delta = Select(nop, Constant(1, word), delta, word);
+            if (hasCma)
+                delta = Select(Op("eq", bit, "cw_q_opcode", Constant(0x2F, octet)), Constant(1, word), delta, word);
             duration = Select(nop, Constant(4, octet), duration, octet);
+            if (hasCma)
+                duration = Select(Op("eq", bit, "cw_q_opcode", Constant(0x2F, octet)), Constant(4, octet), duration, octet);
             ordinal = Op("add", octet, "cw_q_ordinal", Constant(1, octet));
         }
         if (overlappedPc) pcSlot = And(valid, pcSlot);
@@ -221,7 +260,7 @@ internal static class AdmittedStepHwirMaterializer
         if (restart is not null) request = Or(request, restart);
         Drive("request", bit, And(valid, request));
         Drive("write", bit, And(valid, store));
-        Drive("write_data", octet, Constant(stage.Accumulator, octet), stage.Accumulator);
+        Drive("write_data", octet, hasCma ? "cw_q_accumulator" : Constant(stage.Accumulator, octet), stage.Accumulator);
         // Load the registered store address on the form-address completion edge.
         // For a later store slot the address register holds its previous value.
         string busAddress = Select(captureAddress, address, "cw_q_address", word);
@@ -270,6 +309,17 @@ internal static class AdmittedStepHwirMaterializer
         Drive("next_pc", word, Select(pcSlot, pcResult, "cw_q_next_pc", word));
         Drive("cycles", octet, Select(retire, duration, "cw_q_cycles", octet));
         Drive("retired", bit, retire);
+        if (hasCma)
+        {
+            string accumulatorWide = Op("zext", wide, "cw_q_accumulator");
+            string complementedWide = Add(new HwOperationNode("cw_op_cma_complement", "not", [accumulatorWide], wide));
+            string complemented = Op("trunc", octet, complementedWide);
+            string cma = Op("eq", bit, "cw_q_opcode", Constant(0x2F, octet));
+            Drive("next_accumulator", octet,
+                Select(cmaCapture!, complemented, "cw_q_next_accumulator", octet), stage.Accumulator);
+            Drive("accumulator", octet,
+                Select(And(retire, cma), "cw_q_next_accumulator", "cw_q_accumulator", octet), stage.Accumulator);
+        }
         var contract = new HwHardwareContract(window?.SemanticId ?? "cw_step_" + plan.Certificate.ProblemDigest, HwModuleKind.Clocked,
             ports, new(1, 1, clock), reset);
         var module = new HwModule(moduleId, moduleId, ports, nodes, [], contract, origin,

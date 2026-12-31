@@ -4927,3 +4927,27 @@ SHA-256 C622
 - src/CircuitWeave.Frontend.Roslyn/Behavioral/CmaStepBir.cs 701D93F5DA34F25F9F20291C363FE99CD8E0204B91218388F3E94EA7A7BB9331
 - src/CircuitWeave.Cli/ProductionPipelineCommand.cs E24C4FD84146A43E3FB644095E11FF8E5108E069F8E305C749BD85D63158CC17
 - src/CircuitWeave.Cli/Program.cs 40578E14073F59C592D91323EA351899FBADCF3D24EEEE75C1FB28097E481E13
+
+## C623 · Whole CPU · CMA calendar and replay
+
+FG-03/04/05/06/15. Core Roslyn and Verification. HEAD 89c129a0e31b3f93640a57da5a307a76ee474f37 plus local C623. SourceReviewed and BuildConfirmed for the calendar, HWIR materializer, bus replay and typed BIR replay with `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 errors, 2112 warnings). Fixed initial compile errors in the new cold BIR pattern. Tests, runtime and qualification NotRun.
+
+- Compare pinned STA → CMA → STA → NOP with independent normal-entry state. Verify A holds until CMA retires, then the second STA writes the complemented byte. Both variants must share the same semantic expectation digest and BIR pins, and validate their own schedules.
+- Exercise complement latency 1/2, extended occupancy/II, disabled edges and a missing or wrong opcode response. Verify PC and A commit together once, and no store is issued by CMA. Substitute CMA BIR bytes, A continuity, or complement profile and require a typed refusal.
+- Repeat the earlier STA/NOP pair with exact legacy expectation digest and port profile. Complete C550–C554 in queue before extending the physical verification claims.
+- Core still needs to connect source admission, topology, checkpoint and EXT03 to this profile. External execution still requires independent CPU expectations, target pins, Host custody and approved Linux tools.
+
+C623 preview integration. The later Release CLI build with source admission, topology, and `pipeline preview-cpu-window` wiring passed (0 errors, 2114 warnings). Pass an exact `Cma` binding, `Target.CmaComplement`, and independently pinned mixed frames; the command checks both materialized HWIR variants against the same expectation digest. The mixed retention entry returns `FG-CPU-WINDOW-CAPTURE` pending checkpoint reader support. Addressed executions are NotRun.
+
+Final BuildConfirmed slice (SHA-256, after CMA/STA backing check).
+- src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindowCapture.cs D27E1632CE3E89863B46621C9532F5B99226A706B718BA13AF52E10A7E91B43D
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedCpuWindow.cs F689CBEB79E809CFC503BCE69DA7AB1E72810C7ADE7F7BD962B6CE6A99A3FAB5
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedCpuWindowArtifacts.cs C2BCDEBC3CDE1FCA5E7C1A6ED883BADA605818C1A0499491074B17DDB5BD6631
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedCpuWindowReplay.cs 579186DD933BCFC1212DB2EBC159705F997AE189533C799B872728500923D749
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/CmaStepBir.cs 1E9A33A3B88EB4F7E63578FBB2FF4F81FDD79F1FAAF91748A3A652396A0A26DA
+- src/CircuitWeave.Frontend.Roslyn/Behavioral/AdmittedStepHwirMaterializer.cs 1D8C318F6BA715111B085349624753C9BAC2AEBF4937B05D3568ADF48E5A7537
+- src/CircuitWeave.Verification/IndependentLadder/CpuWindowContracts.cs CD98725D2A0682CA915484D34564898A9458C9B58986D64C54AA6D16C1E0A650
+- src/CircuitWeave.Verification/IndependentLadder/CpuWindowSchedule.cs 12499EFECE2FFFEE09A29F655F47E96D0207A3CE92A60710E403A0E8B0DBA758
+- src/CircuitWeave.Verification/IndependentLadder/CpuWindowBusReplay.cs B08208F76DE72FC55148F6162CB9508CFEC9A6B81F3FC73E61EF1A664EEF8F70
+- src/CircuitWeave.Verification/IndependentLadder/CpuWindowRuntimeEvidence.cs 96F380592C8F994BAA935F7283989AF852BC4785463CDC30A1EBD9C6BCE49946
+- src/CircuitWeave.Verification/IndependentLadder/CpuWindowTopology.cs F6429FFDD92F12C94D2FA688AE5D6559A190AEC449BA5063EC59BC509F2E7440

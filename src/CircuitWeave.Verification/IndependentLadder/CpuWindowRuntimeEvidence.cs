@@ -42,7 +42,10 @@ public static class CpuWindowRuntimeEvidence
             trace.Steps.Length is < 2 or > 64 ||
             artifacts is not { SchemaVersion: "cw.cpu-window-artifact-pins/v1" } ||
             artifacts.Frames.IsDefault || artifacts.Frames.Length != trace.Steps.Length ||
-            artifacts.StepSourceSha256 != trace.StepSourceSha256)
+            artifacts.StepSourceSha256 != trace.StepSourceSha256 ||
+            artifacts.AttemptId != initial.AttemptId || artifacts.RequestSha256 != initial.RequestSha256 ||
+            artifacts.SnapshotSha256 != initial.SnapshotSha256 || trace.AttemptId != initial.AttemptId ||
+            trace.RequestSha256 != initial.RequestSha256 || trace.SnapshotSha256 != initial.SnapshotSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-ARTIFACTS",
                 "Expected one independent artifact pin per observed instruction and the same Step source.");
 
@@ -53,9 +56,16 @@ public static class CpuWindowRuntimeEvidence
             if (trace.Steps[i] is not { Before: { } before, After: { } after } step ||
                 artifacts.Frames[i] is not { } pins || pins.Ordinal != i || step.Ordinal != i)
                 throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-ORDER", $"Missing or reordered evidence at Step {i}.");
-            frames.Add(new(artifacts.AttemptId, i, before.ProgramCounter, (byte)(before.Registers >> 56),
+            byte beforeA = (byte)(before.Registers >> 56), afterA = (byte)(after.Registers >> 56);
+            bool cma = step.Reads is { Length: 1 } && step.Reads[0]?.Value == 0x2F;
+            if (cma && afterA != unchecked((byte)~beforeA))
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RETIREMENT", $"CMA accumulator result differs at Step {i}.");
+            if (!cma && afterA != beforeA)
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RETIREMENT", $"Unsupported accumulator change at Step {i}.");
+            frames.Add(new(artifacts.AttemptId, i, before.ProgramCounter, beforeA,
                 step.InitialImageSha256, step.ResultImageSha256, after.ProgramCounter, step.Cycles, step.Reads,
-                step.Write, trace.StepSourceSha256, pins.CanonicalBirSha256, pins.EffectMapSha256));
+                step.Write, trace.StepSourceSha256, pins.CanonicalBirSha256, pins.EffectMapSha256)
+            { NextAccumulator = cma ? afterA : null });
         }
 
         // Check the instruction shapes and control flow independently of the
@@ -97,6 +107,9 @@ public static class CpuWindowRuntimeEvidence
             !image.IsDefault && image.Length == 65_536 && initial.Image is { Length: 65_536 } && trace.FinalImage is { Length: 65_536 } &&
             image.AsSpan().SequenceEqual(initial.Image),
             "WINDOW", "The frozen image, source or retirement count differs from the candidate.");
+        // Reuse the canonical v1/v2 shape validator. v1 bytes remain unchanged
+        // when no frame carries an accumulator transition.
+        _ = CpuWindowPlan.ExpectationDigest(attempt, observations);
         Require(initial.State is { IsHalted: false, InterruptEnabled: false, InterruptQueueDepth: 0, InterruptEnableDelay: 0 }
             && Digest(initial.State.PortsSha256), "CONTROL", "Expected a normal, interrupt-free entry with frozen ports.");
 
@@ -109,15 +122,24 @@ public static class CpuWindowRuntimeEvidence
             token.ThrowIfCancellationRequested();
             var step = trace.Steps[i] ?? throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-TRACE", $"Missing Step {i}.");
             var frame = observations[i] ?? throw new VerificationRefusal("HWV1040", $"Missing frame {i}.");
+            bool cma = frame.IsCma();
+            byte derivedA = cma ? unchecked((byte)~frame.Accumulator) : frame.Accumulator;
+            byte nextA = frame.NextAccumulator ?? frame.Accumulator;
             Require(!frame.Reads.IsDefault && frame.Reads.Length is 1 or 3 &&
                 frame.Reads.All(read => read is not null) && frame.SourceSha256 == trace.StepSourceSha256 &&
+                (cma ? frame.NextAccumulator == derivedA && frame.Write is null && frame.Cycles == 4 :
+                    frame.NextAccumulator is null) &&
                 step.Ordinal == i && step.Before == state && frame.Ordinal == i && frame.AttemptId == attempt &&
                 frame.ProgramCounter == state.ProgramCounter && frame.Accumulator == (byte)(state.Registers >> 56) &&
                 step.InitialImageSha256 == version && frame.InitialImageSha256 == version,
                 "ENTRY", $"CPU or memory lineage differs before Step {i}.");
             Require(!step.Reads.IsDefault && step.Reads.SequenceEqual(frame.Reads) &&
                 step.Write == frame.Write && step.Cycles == frame.Cycles &&
-                step.After == state with { ProgramCounter = frame.NextPc },
+                step.After == state with
+                {
+                    ProgramCounter = frame.NextPc,
+                    Registers = (state.Registers & 0x00FFFFFFFFFFFFFFUL) | ((ulong)nextA << 56)
+                },
                 "RETIREMENT", $"Bus effects, cycles or architectural state differ at Step {i}.");
             foreach (var read in step.Reads)
                 Require(current[read.Address] == read.Value, "READ", $"Read sees the wrong image at Step {i}.");

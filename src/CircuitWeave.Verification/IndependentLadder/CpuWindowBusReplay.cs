@@ -30,6 +30,12 @@ public static class CpuWindowBusReplay
             ["low"] = new(8), ["high"] = new(8), ["cycles"] = new(8), ["next_pc"] = new(16),
             ["opcode"] = new(8), ["ordinal"] = new(8), ["gap"] = new(8)
         };
+        bool mixed = plan.CmaComplement is not null;
+        if (mixed)
+        {
+            outputs.Add("accumulator", new(8));
+            outputs.Add("next_accumulator", new(8));
+        }
         static bool TypesMatch(IReadOnlyDictionary<string, HwBitVectorType> actual,
             IReadOnlyDictionary<string, HwBitVectorType> expected) =>
             actual.Count == expected.Count && expected.All(p => actual.TryGetValue(p.Key, out var type) && type == p.Value);
@@ -53,7 +59,7 @@ public static class CpuWindowBusReplay
                 (frame.EffectMapSha256 is not null && !DigestValid(frame.EffectMapSha256)) ||
                 (i > 0 && (frame.ProgramCounter != plan.Frames[i - 1].NextPc ||
                             frame.InitialImageSha256 != plan.Frames[i - 1].ResultImageSha256 ||
-                            frame.Accumulator != plan.Frames[0].Accumulator)))
+                            frame.Accumulator != (plan.Frames[i - 1].NextAccumulator ?? plan.Frames[i - 1].Accumulator))))
                 throw Refuse($"Frame {i} has inconsistent identity or state lineage.");
             var schedule = plan.Schedules[i];
             if (frame.Write is null)
@@ -61,8 +67,8 @@ public static class CpuWindowBusReplay
                 if (schedule is not null || frame.Cycles != 4 ||
                     frame.NextPc != unchecked((ushort)(frame.ProgramCounter + 1)) ||
                     frame.Reads.IsDefault || frame.Reads.Length != 1 ||
-                    frame.Reads[0] != new StaOracleRead(frame.ProgramCounter, 0))
-                    throw Refuse($"NOP frame {i} is malformed.");
+                    frame.Reads[0] != new StaOracleRead(frame.ProgramCounter, frame.IsCma() ? (byte)0x2F : (byte)0))
+                    throw Refuse($"Fetch-only frame {i} is malformed.");
                 continue;
             }
             if (schedule?.Problem?.BirIntent is not { } intent || schedule.Certificate is null ||
@@ -120,6 +126,7 @@ public static class CpuWindowBusReplay
         var state = graph.Evaluate(outputs.Keys.ToDictionary(k => k, _ => 0UL, StringComparer.Ordinal),
             signals, enabled: true, reset: true, token);
         if (state["phase"] != 0 || state["pc"] != plan.Frames[0].ProgramCounter ||
+            mixed && state["accumulator"] != plan.Frames[0].Accumulator ||
             state["ordinal"] != 0 || state["request"] != 0 || state["retired"] != 0 || state["fault"] != 0)
             throw Refuse("Reset did not establish the initial window state.");
         signals["start"] = 1;
@@ -158,6 +165,8 @@ public static class CpuWindowBusReplay
                     observed["retired"] != 0 || observed["phase"] != 0 || observed["gap"] != 0 ||
                     observed["pc"] != state["pc"] || observed["ordinal"] != state["ordinal"] ||
                     observed["cycles"] != state["cycles"] || observed["opcode"] != state["opcode"] ||
+                    mixed && (observed["accumulator"] != state["accumulator"] ||
+                        observed["next_accumulator"] != state["next_accumulator"]) ||
                     observed["low"] != state["low"] || observed["high"] != state["high"])
                     throw Refuse($"Frame {frame} did not suppress retirement and writes after a bad response at {cycle}.");
             }
@@ -176,7 +185,10 @@ public static class CpuWindowBusReplay
             string initialSha = Digest(image);
             byte opcode = image[pc];
             bool sta = opcode == 0x32;
-            if (initialSha != expected.InitialImageSha256 || opcode is not (0 or 0x32) ||
+            bool cma = opcode == 0x2F;
+            byte nextAccumulator = cma ? unchecked((byte)~expected.Accumulator) : expected.Accumulator;
+            if (initialSha != expected.InitialImageSha256 || opcode is not (0 or 0x32 or 0x2F) ||
+                cma != expected.IsCma() || cma && !mixed ||
                 sta != (expected.Write is not null) || (sta != (calendars[i] is not null)))
                 throw Refuse($"Frame {i} opcode or image version differs.");
             var expectedReads = ImmutableArray.CreateBuilder<StaOracleRead>(sta ? 3 : 1);
@@ -198,13 +210,15 @@ public static class CpuWindowBusReplay
             var responses = new Dictionary<int, byte>();
             bool checkedUnsolicitedResponse = false;
             int retirement = sta ? plan.Schedules[i]!.RetirementCycle :
-                CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+                cma ? CpuWindowSchedule.CmaRetirementCycle(plan.Schedules[0]!, plan.CmaComplement!) :
+                    CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             bool overlap = sta && plan.Schedules[i]!.IsNextPcOverlapped();
             bool storeAccepted = false;
             for (int c = 0; c <= retirement; c++, edge++)
             {
                 token.ThrowIfCancellationRequested();
                 if (state["phase"] != (ulong)(c + 1) || state["pc"] != pc ||
+                    mixed && state["accumulator"] != expected.Accumulator ||
                     state["ordinal"] != (ulong)i || state["fault"] != 0 ||
                     state["gap"] != 0 || state["retired"] != (i > 0 && c == 0 && gaps[i - 1] == 0 ? 1UL : 0UL))
                     throw Refuse($"Frame {i} has unexpected control before edge {c}.");
@@ -272,6 +286,7 @@ public static class CpuWindowBusReplay
                     throw Refuse($"Frame {i} retired without an accepted store and captured PC.");
                 if (!isWrite && (response || c == retirement)) RequireHold(i, c);
                 ulong previousNextPc = state["next_pc"];
+                ulong previousNextAccumulator = mixed ? state["next_accumulator"] : 0;
                 ulong previousAddress = state["address"];
                 bool HasAddressOperands() => sta && state["opcode"] == opcode && reads.Count == 3 &&
                     state["low"] == reads[1].Value && state["high"] == reads[2].Value;
@@ -306,8 +321,9 @@ public static class CpuWindowBusReplay
                     state["request"] != 0 || state["write"] != 0))
                     throw Refuse($"The operand request appeared before its address completed at edge {edge}.");
                 bool pcCaptured = false;
+                bool accumulatorCaptured = false;
                 var completing = arithmetic[edge];
-                if (completing.Count() > 1 && (sta || !earlyOperandAddress))
+                if (completing.Count() > 1 && !cma && (sta || !earlyOperandAddress))
                     throw Refuse($"Unexpected simultaneous FU completions at edge {edge}.");
                 foreach (var unit in completing)
                 {
@@ -327,6 +343,16 @@ public static class CpuWindowBusReplay
                             : state["request"] != 0 || state["write"] != 0 || state["address"] != previousAddress ||
                                 state["retired"] != 0)
                             throw Refuse($"The operand-address FU capture differs at edge {edge}.");
+                    }
+                    else if (unit.OperationId == FormattableString.Invariant($"i{i}.cma.complement"))
+                    {
+                        if (!cma || plan.CmaComplement is not { } complement || c != retirement - 1 ||
+                            unit.ResourceId != complement.RequiredResourceId || unit.ResourceInstance != 0 ||
+                            unit.OccupancyCycles != complement.ResourceOccupancyCycles ||
+                            unit.CompletionCycle != unit.IssueCycle + complement.ResultLatencyCycles ||
+                            state["next_accumulator"] != nextAccumulator)
+                            throw Refuse($"The complement FU capture differs at edge {edge}.");
+                        accumulatorCaptured = true;
                     }
                     else if (unit.OperationId == FormattableString.Invariant($"i{i}.sta.form-address"))
                     {
@@ -352,11 +378,14 @@ public static class CpuWindowBusReplay
                     storeAccepted = true;
                 if (!pcCaptured && state["next_pc"] != previousNextPc)
                     throw Refuse($"The PC result changed without a reservation at edge {edge}.");
+                if (mixed && !accumulatorCaptured && state["next_accumulator"] != previousNextAccumulator)
+                    throw Refuse($"The accumulator result changed without a reservation at edge {edge}.");
             }
             bool more = i + 1 < plan.Frames.Length;
             bool immediate = more && gaps[i] == 0;
             string resultSha = Digest(image);
             if (state["retired"] != 1 || state["fault"] != 0 || state["opcode"] != opcode ||
+                mixed && state["accumulator"] != nextAccumulator ||
                 state["pc"] != expected.NextPc || state["next_pc"] != expected.NextPc ||
                 state["cycles"] != (ulong)expected.Cycles || state["ordinal"] != (ulong)(i + 1) ||
                 state["phase"] != (immediate ? 1UL : 0UL) || state["request"] != (immediate ? 1UL : 0UL) ||
@@ -368,7 +397,8 @@ public static class CpuWindowBusReplay
                 throw Refuse($"Frame {i} retirement or effects differ.");
             observations.Add(new(plan.AttemptId, i, pc, expected.Accumulator, initialSha, resultSha,
                 checked((ushort)state["pc"]), checked((int)state["cycles"]), reads.ToImmutable(), write,
-                expected.SourceSha256, expected.CanonicalBirSha256, expected.EffectMapSha256));
+                expected.SourceSha256, expected.CanonicalBirSha256, expected.EffectMapSha256)
+            { NextAccumulator = cma ? checked((byte)state["accumulator"]) : null });
             signals["response_valid"] = signals["read_data"] = 0;
             for (int wait = gaps[i]; wait > 0; wait--)
             {
@@ -380,6 +410,7 @@ public static class CpuWindowBusReplay
                 if (state["gap"] != (ulong)(wait - 1) || state["request"] != (wait == 1 ? 1UL : 0UL) ||
                     state["phase"] != (wait == 1 ? 1UL : 0UL) || state["write"] != 0 || state["fault"] != 0 ||
                     state["retired"] != 0 || state["pc"] != expected.NextPc || state["ordinal"] != (ulong)i + 1 ||
+                    mixed && state["accumulator"] != nextAccumulator ||
                     (wait == 1 && state["address"] != expected.NextPc))
                     throw Refuse($"Instruction {i} released a reserved resource early or duplicated a commit.");
             }

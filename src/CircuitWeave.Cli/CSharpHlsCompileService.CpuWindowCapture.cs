@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
@@ -20,7 +21,11 @@ public sealed record CpuWindowCapturedInput(string SnapshotSha256, Guid AttemptI
     HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
     byte[] InitialImage, ImmutableArray<CpuWindowFrame> Frames, string ExpectationSha256,
     ImmutableArray<CpuWindowCapturedArtifact> Artifacts, CpuWindowTarget Target,
-    string DedicatedHwirSha256, string SharedHwirSha256);
+    string DedicatedHwirSha256, string SharedHwirSha256)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HardwareBindingSource? Cma { get; init; }
+}
 
 /// <summary>Exact candidate HWIR for review before an independent artifact pin is supplied.</summary>
 public sealed record CpuWindowVariantPreview(string SemanticId, string HwirSha256,
@@ -34,7 +39,10 @@ public sealed partial class CSharpHlsCompileService
 {
     private sealed record BoundCpuWindowCapture(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
         HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
-        byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts);
+        byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts)
+    {
+        public HardwareBindingSource? Cma { get; init; }
+    }
 
     private sealed record CpuCaptureSources(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
         HardwareBindingSource Step, HardwareBindingSource[] Callees);
@@ -46,6 +54,8 @@ public sealed partial class CSharpHlsCompileService
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(input);
+        if (input.Cma is not null || !input.Frames.IsDefault && input.Frames.Any(frame => frame?.IsCma() == true))
+            throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Mixed CMA windows require a new checkpoint reader contract.");
         if (!ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256) ||
             !ExternalSimulationDigests.IsSha256(input.SharedHwirSha256) ||
             input.DedicatedHwirSha256 == input.SharedHwirSha256)
@@ -54,7 +64,7 @@ public sealed partial class CSharpHlsCompileService
         return CompareAndRetainScheduledCpuWindowPairAsync(store, bound.Frontend, bound.Step, bound.ProcessOp, bound.Sta, bound.Nop,
             bound.Toolchain, expectedRequestSha256, input.SnapshotSha256, input.AttemptId, bound.InitialImage,
             input.Frames, input.ExpectationSha256, bound.Artifacts, input.Target,
-            input.DedicatedHwirSha256, input.SharedHwirSha256, token);
+            input.DedicatedHwirSha256, input.SharedHwirSha256, token, bound.Cma);
     }
 
     /// <summary>Materialize and replay both HWIR candidates for independent review.</summary>
@@ -71,7 +81,7 @@ public sealed partial class CSharpHlsCompileService
         var bound = BindCpuWindowCapture(requestBytes, expectedRequestSha256, input, token);
         var first = bound.Frontend.ExtractPinnedCpuWindowPair(input.AttemptId, bound.Step, bound.ProcessOp,
             bound.Sta, bound.Nop, bound.InitialImage, input.Frames, input.ExpectationSha256, bound.Artifacts,
-            input.Target, bound.Toolchain, out var firstPlan, out var second, out var secondPlan, token);
+            input.Target, bound.Toolchain, out var firstPlan, out var second, out var secondPlan, token, bound.Cma);
         if (!first.Accepted || first.Validated is null || firstPlan is null ||
             second is not { Accepted: true, Validated: { } alternate } || secondPlan is null)
             throw new VerificationRefusal("FG-CPU-WINDOW-PREVIEW",
@@ -110,21 +120,24 @@ public sealed partial class CSharpHlsCompileService
             CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) != input.ExpectationSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE", "Expected exact request and snapshot pins and one bounded CPU trace and artifact set.");
 
+        var calleeBindings = new List<HardwareBindingSource> { input.ProcessOp, input.Sta };
+        if (input.Nop is { } nopBinding) calleeBindings.Add(nopBinding);
+        if (input.Cma is { } cmaBinding) calleeBindings.Add(cmaBinding);
         var (frontend, toolchain, step, callees) = BindCpuCaptureSources(requestBytes, expectedRequestSha256,
-            input.SnapshotSha256, input.Step, token,
-            input.Nop is null ? [input.ProcessOp, input.Sta] : [input.ProcessOp, input.Sta, input.Nop]);
+            input.SnapshotSha256, input.Step, token, calleeBindings.ToArray());
         var processOp = callees[0];
         var sta = callees[1];
-        var nop = callees.ElementAtOrDefault(2);
+        var nop = input.Nop is null ? null : callees[2];
+        var cma = input.Cma is null ? null : callees[^1];
         byte[] image = input.InitialImage.ToArray();
         if (input.Artifacts.IsEmpty)
         {
             var derived = frontend.DerivePinnedCpuWindowArtifacts(input.AttemptId, step, processOp, sta, nop,
-                image, input.Frames, input.ExpectationSha256, token);
-            return new(frontend, toolchain, step, processOp, sta, nop, image, derived);
+                image, input.Frames, input.ExpectationSha256, token, cma, toolchain);
+            return new(frontend, toolchain, step, processOp, sta, nop, image, derived) { Cma = cma };
         }
 
-        return BindCpuWindowArtifacts(input, frontend, toolchain, step, processOp, sta, nop, image, token);
+        return BindCpuWindowArtifacts(input, frontend, toolchain, step, processOp, sta, nop, image, token) with { Cma = cma };
     }
 
     private static CpuCaptureSources BindCpuCaptureSources(ReadOnlyMemory<byte> requestBytes, string expectedRequestSha256,

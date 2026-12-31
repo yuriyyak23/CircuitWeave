@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.Verification.IndependentLadder;
 
@@ -10,10 +11,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
 {
     private (RoslynProjectCompilationNode Owner, Dictionary<string, StepMemorySourceFilePin> Files)
         ResolveCpuWindowOwner(HardwareBindingSource step, HardwareBindingSource processOp,
-            HardwareBindingSource sta, HardwareBindingSource? nop, CancellationToken token)
+            HardwareBindingSource sta, HardwareBindingSource? nop, CancellationToken token,
+            HardwareBindingSource? cma = null)
     {
         static VerificationRefusal Refuse(string reason) => new("FG01-CPU-WINDOW-ARTIFACTS", reason);
-        var bindings = nop is null ? new[] { step, processOp, sta } : new[] { step, processOp, sta, nop };
+        var bindings = new List<HardwareBindingSource> { step, processOp, sta };
+        if (nop is not null) bindings.Add(nop);
+        if (cma is not null) bindings.Add(cma);
         if (bindings.Any(binding => binding is null || string.IsNullOrWhiteSpace(binding.Path) ||
                 binding.Assembly != step.Assembly ||
                 binding.Repository != step.Repository || binding.Commit != step.Commit))
@@ -39,7 +43,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         HardwareBindingSource step, HardwareBindingSource processOp, HardwareBindingSource sta,
         HardwareBindingSource? nop, ReadOnlyMemory<byte> initialImage,
         ImmutableArray<CpuWindowFrame> expectations, string expectedTraceSha256,
-        CancellationToken token = default)
+        CancellationToken token = default, HardwareBindingSource? cma = null,
+        HwToolchainIdentity? toolchain = null)
     {
         token.ThrowIfCancellationRequested();
         static VerificationRefusal Refuse(string reason) => new("FG01-CPU-WINDOW-ARTIFACTS", reason);
@@ -55,7 +60,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     expectedTraceSha256, StringComparison.Ordinal))
                 throw Refuse("The ordered retirement expectations differ from their external digest.");
 
-            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token);
+            var (owner, files) = ResolveCpuWindowOwner(step, processOp, sta, nop, token, cma);
             var stepFile = files[step.Path.Replace('\\', '/')];
             var processFile = files[processOp.Path.Replace('\\', '/')];
             var resolver = new RoslynHardwareSymbolResolver();
@@ -63,6 +68,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 resolver.ResolveWithEvidence(owner.Compilation, step).Method,
                 resolver.ResolveWithEvidence(owner.Compilation, processOp).Method,
                 resolver.ResolveWithEvidence(owner.Compilation, sta).Method, token);
+            var stepMethod = resolver.ResolveWithEvidence(owner.Compilation, step);
+            var processMethod = resolver.ResolveWithEvidence(owner.Compilation, processOp);
+            var cmaMethod = cma is null ? null : resolver.ResolveWithEvidence(owner.Compilation, cma);
+            var cmaEvidence = cmaMethod is null ? null : CmaSourceBinding.Bind(owner.Compilation,
+                stepMethod.Method, processMethod.Method, cmaMethod.Method, inputs.SourcePins(), token);
+            string? cmaBackingSymbol = cmaEvidence is null ? null :
+                cmaEvidence.BackingRegionId[(cmaEvidence.BackingRegionId.LastIndexOf('/') + 1)..];
+            string? cmaBinding = null;
+            if (cmaMethod is not null)
+            {
+                if (toolchain is null)
+                    throw Refuse("CMA artifact derivation requires the selected toolchain identity.");
+                using var cmaHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                cmaHash.AppendData("cw.cpu-cma/binding/v1"u8);
+                foreach (string pin in new[] { inputs.ComputeInputsDigest(toolchain), stepMethod.SymbolDigest,
+                             processMethod.SymbolDigest, cmaMethod.SymbolDigest })
+                    cmaHash.AppendData(Convert.FromHexString(pin));
+                cmaBinding = Convert.ToHexStringLower(cmaHash.GetHashAndReset());
+            }
 
             if (stepFile.Bytes.Length is < 1 or > 16 * 1024 * 1024)
                 throw Refuse("The pinned Step source exceeds the CPU artifact budget.");
@@ -99,7 +123,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     string checkpointSha = Hash(admitted.MemoryBoundaryCheckpointBytes.AsSpan());
                     string sourceSha = Hash(admitted.SourceBytes.AsSpan());
                     string mapSha = Hash(admitted.EffectMapBytes.AsSpan());
-                    if (admitted.InputImageSha256 != imageSha || !admitted.SourceBytes.AsSpan().SequenceEqual(source))
+                    if (admitted.InputImageSha256 != imageSha || !admitted.SourceBytes.AsSpan().SequenceEqual(source) ||
+                        cmaBackingSymbol is not null && stage.Projection.BackingRegionId !=
+                            stage.Identity.MemoryId + "/" + cmaBackingSymbol)
                         throw Refuse($"STA source or image differs from frame {ordinal}.");
 
                     totalBytes += admitted.MemoryBoundaryCheckpointBytes.Length + (long)admitted.EffectMapBytes.Length;
@@ -152,6 +178,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         throw Refuse("Derived NOP artifacts exceed the aggregate or per-artifact byte bound.");
                     artifacts.Add(new CpuWindowArtifact(proof.CanonicalBytes, null));
                     pc = unchecked((ushort)(proof.InputProgramCounter + proof.ProgramCounterDelta));
+                }
+                else if (opcode == 0x2F)
+                {
+                    if (cma is null || cmaMethod is null || cmaEvidence is null || cmaBinding is null ||
+                        frame.Write is not null || frame.Reads.Length != 1 || frame.Reads[0].Address != pc ||
+                        frame.Reads[0].Value != 0x2F || frame.EffectMapSha256 is not null ||
+                        frame.Cycles != 4 || frame.NextPc != unchecked((ushort)(pc + 1)) ||
+                        frame.NextAccumulator != unchecked((byte)~accumulator) || frame.ResultImageSha256 != imageSha)
+                        throw Refuse($"CMA frame {ordinal} is missing the opt-in source binding or does not match the architectural result.");
+                    var evaluated = CmaStepBir.Evaluate(cmaEvidence, stepMethod.Method.GetDocumentationCommentId()!,
+                        cmaBinding, pc, accumulator, image, token);
+                    if (Hash(evaluated.CanonicalBir) != frame.CanonicalBirSha256 || evaluated.NextPc != frame.NextPc ||
+                        evaluated.NextAccumulator != frame.NextAccumulator || evaluated.Cycles != frame.Cycles)
+                        throw Refuse($"CMA BIR or result differs at frame {ordinal}.");
+                    totalBytes = checked(totalBytes + evaluated.CanonicalBir.Length);
+                    if (totalBytes > 36L * 1024 * 1024 || evaluated.CanonicalBir.Length > 16 * 1024 * 1024)
+                        throw Refuse("Derived CMA artifacts exceed the aggregate or per-artifact byte bound.");
+                    artifacts.Add(new CpuWindowArtifact(ImmutableArray.CreateRange(evaluated.CanonicalBir), null));
+                    pc = evaluated.NextPc;
+                    accumulator = evaluated.NextAccumulator;
                 }
                 else
                     throw Refuse($"Unsupported instruction 0x{opcode:X2} at frame {ordinal}.");

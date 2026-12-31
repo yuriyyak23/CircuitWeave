@@ -20,10 +20,12 @@ public sealed partial class CSharpHlsCompileService
         HwToolchainIdentity toolchain, string requestSha256, string snapshotSha256, Guid attemptId,
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> frames, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, string dedicatedHwirSha256,
-        string sharedHwirSha256, CancellationToken token = default)
+        string sharedHwirSha256, CancellationToken token = default, HardwareBindingSource? cma = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         token.ThrowIfCancellationRequested();
+        if (cma is not null || !frames.IsDefault && frames.Any(frame => frame?.IsCma() == true))
+            throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "Mixed retention requires the versioned checkpoint reader.");
         if (initialImage.Length != 65_536 || artifacts.IsDefault || artifacts.Length is < 2 or > 64 ||
             artifacts[0]?.StorePins is not { } entry || entry.SourceBytes.Length is < 1 or > 16 * 1024 * 1024)
             throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "Missing bounded CPU reader artifacts.");
@@ -54,7 +56,7 @@ public sealed partial class CSharpHlsCompileService
 
         var result = await CompareScheduledCpuWindowPairAsync(frontend, step, processOp, sta, nop,
             toolchain, requestSha256, snapshotSha256, attemptId, image, frames, expectedTraceSha256,
-            frozen.MoveToImmutable(), target, dedicatedHwirSha256, sharedHwirSha256, token).ConfigureAwait(false);
+            frozen.MoveToImmutable(), target, dedicatedHwirSha256, sharedHwirSha256, token, cma).ConfigureAwait(false);
         var savedFrames = retained.MoveToImmutable();
         _ = BoundedRoslynHardwareFrontend.ReplayRetainedCpuWindowBir(result.DedicatedPlan, image, source,
             savedFrames.Select(frame => ImmutableArray.CreateRange(frame.CanonicalBir)).ToImmutableArray(),
@@ -97,7 +99,7 @@ public sealed partial class CSharpHlsCompileService
         HwToolchainIdentity toolchain, string requestSha256, string snapshotSha256, Guid attemptId,
         ReadOnlyMemory<byte> initialImage, ImmutableArray<CpuWindowFrame> frames, string expectedTraceSha256,
         ImmutableArray<CpuWindowArtifact> artifacts, CpuWindowTarget target, string dedicatedHwirSha256,
-        string sharedHwirSha256, CancellationToken token = default)
+        string sharedHwirSha256, CancellationToken token = default, HardwareBindingSource? cma = null)
     {
         token.ThrowIfCancellationRequested();
         if (frontend is null || initialImage.Length != 65_536 ||
@@ -110,7 +112,7 @@ public sealed partial class CSharpHlsCompileService
         byte[] image = initialImage.ToArray();
         var first = frontend.ExtractPinnedCpuWindowPair(attemptId, step, processOp, sta, nop,
             image, frames, expectedTraceSha256, artifacts, target, toolchain,
-            out var firstPlan, out var second, out var secondPlan, token);
+            out var firstPlan, out var second, out var secondPlan, token, cma);
         if (!first.Accepted || firstPlan is null || second is not { Accepted: true } || secondPlan is null ||
             firstPlan.BindingSha256 != secondPlan.BindingSha256)
             throw new VerificationRefusal("FG-CPU-WINDOW-PAIR", first.Diagnostics.FirstOrDefault()?.Message ??

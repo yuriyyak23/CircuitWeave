@@ -54,11 +54,18 @@ public static class CpuWindowRtlScenario
             ?? throw new VerificationRefusal("HWV1043", "CPU window RTL scenario: missing address result latency.");
         Require(latency is >= 0 and <= 30, "unsupported memory latency.");
         byte[] image = initialImage.ToArray();
+        bool mixed = plan.CmaComplement is not null;
+        var ports = mixed ? ExternalSimulationDigests.CpuWindowMixedPorts : ExternalSimulationDigests.CpuWindowPorts;
         var vectors = new List<ExternalSimulationVector>();
-        var state = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+        var state = ports.Where(p => p.Direction == ExternalSimulationDirection.Output)
             .ToDictionary(p => p.Name, _ => 0, StringComparer.Ordinal);
         state["pc"] = plan.Frames[0].ProgramCounter;
         state["write_data"] = plan.Frames[0].Accumulator;
+        if (mixed)
+        {
+            state["accumulator"] = plan.Frames[0].Accumulator;
+            state["next_accumulator"] = plan.Frames[0].Accumulator;
+        }
         void Sample(int clk, int reset, int enable, int start, int valid, int data)
         {
             token.ThrowIfCancellationRequested();
@@ -68,7 +75,7 @@ public static class CpuWindowRtlScenario
                 ["clk"] = clk.ToString("x"), ["reset"] = reset.ToString("x"), ["enable"] = enable.ToString("x"),
                 ["start"] = start.ToString("x"), ["response_valid"] = valid.ToString("x"), ["read_data"] = data.ToString("x2")
             };
-            var outputs = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+            var outputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Output)
                 .ToDictionary(p => p.Name, p => state[p.Name].ToString("x").PadLeft((p.Width + 3) / 4, '0'),
                     StringComparer.Ordinal);
             vectors.Add(new(inputs, outputs));
@@ -103,8 +110,10 @@ public static class CpuWindowRtlScenario
             var frame = plan.Frames[i];
             bool sta = frame.Write is not null;
             int pc = frame.ProgramCounter;
+            bool cma = frame.IsCma();
             Require(Sha(image) == frame.InitialImageSha256 && state["pc"] == pc &&
-                state["ordinal"] == i && image[pc] == (sta ? 0x32 : 0), $"image lineage at {i}.");
+                state["ordinal"] == i && image[pc] == (sta ? 0x32 : cma ? 0x2F : 0) &&
+                cma == mixed && (!mixed || state["accumulator"] == frame.Accumulator), $"image/state lineage at {i}.");
             var reads = new List<StaOracleRead> { new((ushort)pc, image[pc]) };
             StaOracleWrite? write = null;
             if (sta)
@@ -115,12 +124,16 @@ public static class CpuWindowRtlScenario
                 reads.Add(new(hi, image[hi]));
                 write = new((ushort)(image[lo] | image[hi] << 8), frame.Accumulator);
             }
+            byte? nextAccumulator = cma ? unchecked((byte)~frame.Accumulator) : null;
             Require(reads.SequenceEqual(frame.Reads) && write == frame.Write &&
-                frame.NextPc == unchecked((ushort)(pc + (sta ? 3 : 1))) && frame.Cycles == (sta ? 13 : 4),
+                frame.NextPc == unchecked((ushort)(pc + (sta ? 3 : 1))) && frame.Cycles == (sta ? 13 : 4) &&
+                (cma ? frame.NextAccumulator == nextAccumulator : frame.NextAccumulator is null),
                 $"architectural effects at {i}.");
             var schedule = plan.Schedules[i];
             var slots = schedule?.Certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
-            int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+            int retire = sta ? schedule!.RetirementCycle : cma
+                ? CpuWindowSchedule.CmaRetirementCycle(plan.Schedules[0]!, plan.CmaComplement!)
+                : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
             bool overlap = sta && schedule!.IsNextPcOverlapped();
             bool storeAccepted = false;

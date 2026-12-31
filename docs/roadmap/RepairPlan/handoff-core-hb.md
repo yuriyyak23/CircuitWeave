@@ -3792,3 +3792,15 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C623-WHOLE-CPU v1 · Proposed
 
 Редактор Codex Core. FG-03/04/05/06/15. HEAD 78767a6519c13f8c4738aed1c45ad0bd4662bc5c с локальными C617–C622, включая mixed preview. Core Verification владеет CpuWindowContracts и CpuWindowSchedule. Core Roslyn владеет CmaStepBir и холодным повтором. Опциональные NextAccumulator только на 2F и CmaComplement для отдельного NOT8 FU. STA/NOP digest v1, mixed digest v2 закрепляет A после каждой команды, 2–64 кадра, первый STA. Latency 1/2, occupancy и II до 32, один lane. Прямой вызов CertifyDispatch, без активации writer и checkpoint. Для подключения материального потребителя нужны HWIR, RTL и checkpoint reader с проверкой CMA BIR, а для исполнения внешние ожидания CPU, target pins, Host custody и Linux tools.
+
+### CW-C623-WHOLE-CPU v1 · Core implementation in progress
+
+Редактор Codex Core. HEAD 89c129a0e31b3f93640a57da5a307a76ee474f37 плюс локальный C623. Добавлены mixed expectation digest, CMA FU calendar, typed cold replay и перенос архитектурного A через HWIR/bus. В HWIR отдельный временный результат, A меняется на retirement одновременно с PC. CLI BuildConfirmed на промежуточном срезе (0 ошибок, 2112 предупреждений). Source admission, A/B topology, checkpoint и EXT03 требуют стыковки. Исполнение, обмен и квалификация NotRun. [C623](../../TEST_TODO.md#c623--whole-cpu--cma-calendar-and-replay).
+
+C623 preview scope. Core CLI owns CSharpHlsCompileService.CpuWindowCapture.cs. Existing `preview-cpu-window` accepts an optional exact CMA source pin with the mixed expectation and independently specified target profile. Its last consumer is dual HWIR bus replay. `retain-cpu-window` refuses mixed input until the checkpoint reader contract is ready.
+
+Core preview path now joins exact CMA binding, verified ordered BIR pins, target profile, topology and both HWIR candidate replays under `pipeline preview-cpu-window`. CLI build after wiring passed with 0 errors and 2114 warnings. Mixed retention refuses pending the checkpoint reader contract. Addressed execution NotRun.
+
+### CW-C624-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core. FG-00/12/13/14. HEAD 89c129a0e31b3f93640a57da5a307a76ee474f37 плюс локальный C623 (CLI BuildConfirmed). Core Orchestration владеет checkpoint codec/store/reader, Core Verification владеет EXT03 scenario и reader. Mixed checkpoint требует явной версии, exact attempt/request/BIR/target/HWIR/RTL pins, 2–64 кадра и две проверенные схемы. EXT03 проверяет A, временный результат, PC и сохранение шины на enabled/disabled edges. Старые STA/NOP assets сохраняют прежнюю схему. Прямые вызовы CpuWindowCheckpointReader и CpuWindowRtlTraceReader. Writer включается после reader. Для исполнения требуются CPU oracle, target pins, Host custody и Linux tools.

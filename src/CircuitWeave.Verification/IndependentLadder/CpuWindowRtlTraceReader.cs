@@ -133,7 +133,7 @@ public static class CpuWindowRtlTraceReader
             string[] lines = observation.Steps[3].StandardOutput.Split('\n');
             if (lines.Length > 0 && lines[^1] == "") lines = lines[..^1];
             Require(lines.Length == scenario.Vectors.Count, "Unexpected trace row count.");
-            var outputs = ExternalSimulationDigests.CpuWindowPorts.Where(p => p.Direction == ExternalSimulationDirection.Output)
+            var outputs = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Output)
                 .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
             int width = outputs.Sum(p => p.Width);
             var states = new Dictionary<string, ulong>[lines.Length];
@@ -195,11 +195,15 @@ public static class CpuWindowRtlTraceReader
             var frame = plan.Frames[i];
             string initialSha = ExternalSimulationDigests.Sha256(image);
             bool sta = frame.Write is not null;
+            bool cma = frame.IsCma();
             var schedule = plan.Schedules[i];
             // Arithmetic may share a cycle with a bus operation, so index only bus slots.
             var busSlots = schedule?.Certificate.Assignments.Where(a => a.OperationId is "step.fetch-opcode" or
                 "sta.read-low" or "sta.read-high" or "sta.write-accumulator").ToDictionary(a => a.StartCycle, a => a.OperationId);
-            int retire = sta ? schedule!.RetirementCycle : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
+            int retire = sta ? schedule!.RetirementCycle : cma
+                ? CpuWindowSchedule.CmaRetirementCycle(plan.Schedules[0]!, plan.CmaComplement ??
+                    throw new VerificationRefusal("HWV1043", "Missing CMA complement profile."))
+                : CpuWindowSchedule.NopRetirementCycle(plan.Schedules[0]!);
             int pcCapture = retire - 1;
             bool overlap = sta && schedule!.IsNextPcOverlapped();
             bool storeAccepted = false;
@@ -223,9 +227,15 @@ public static class CpuWindowRtlTraceReader
                 string? op = sta ? (busSlots!.TryGetValue(c, out var value) ? value : null) :
                     c == 0 ? "step.fetch-opcode" : null;
                 bool request = op is not null, store = op == "sta.write-accumulator";
-                Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
+            Require(prior["phase"] == (ulong)c + 1 && prior["pc"] == frame.ProgramCounter &&
                     prior["ordinal"] == (ulong)i && prior["fault"] == 0 &&
                     prior["request"] == (request ? 1UL : 0UL) && prior["write"] == (store ? 1UL : 0UL), "Bus control differs.");
+                if (plan.CmaComplement is not null)
+                    Require(prior["accumulator"] == frame.Accumulator,
+                        "Architectural accumulator changed before instruction retirement.");
+                if (cma && c == retire)
+                    Require(prior["next_accumulator"] == frame.NextAccumulator,
+                        "CMA temporary result differs at its retirement edge.");
                 if (sta && c >= addressIssue)
                 {
                     ulong expectedAddress = c <= addressCapture!.Value
@@ -251,7 +261,7 @@ public static class CpuWindowRtlTraceReader
                 }
                 bool valid = responses.Remove(c, out byte response);
                 if ((store && i == 0 && holdPendingWrite) ||
-                    (boundaryHolds && (store || valid || c == retire ||
+                    (boundaryHolds && (store || valid || c == retire || cma && c == pcCapture ||
                         pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
                         c == operandLowCapture || c == operandHighCapture || c == discardedOperandCompletion)))
                 {
@@ -294,6 +304,12 @@ public static class CpuWindowRtlTraceReader
                     Require(states[next]["pc"] == frame.ProgramCounter && states[next]["ordinal"] == (ulong)i &&
                         states[next]["retired"] == 0 && states[next]["next_pc"] == frame.NextPc,
                         "Overlapped PC capture committed architectural state early.");
+                if (cma && c == pcCapture)
+                    Require(states[next]["pc"] == frame.ProgramCounter && states[next]["ordinal"] == (ulong)i &&
+                        states[next]["retired"] == 0 && states[next]["next_pc"] == frame.NextPc &&
+                        states[next]["accumulator"] == frame.Accumulator &&
+                        states[next]["next_accumulator"] == frame.NextAccumulator,
+                        "CMA result capture changed architectural state or missed the temporary value.");
                 if (store)
                 {
                     image[write!.Address] = write.Value;
@@ -305,9 +321,12 @@ public static class CpuWindowRtlTraceReader
             string resultSha = ExternalSimulationDigests.Sha256(image);
             Require(retired["retired"] == 1 && retired["ordinal"] == (ulong)i + 1 &&
                 retired["pc"] == frame.NextPc && retired["cycles"] == (ulong)frame.Cycles &&
-                retired["opcode"] == (sta ? 0x32UL : 0UL) && retired["fault"] == 0 &&
+                retired["opcode"] == (sta ? 0x32UL : cma ? 0x2FUL : 0UL) && retired["fault"] == 0 &&
                 reads.Count == frame.Reads.Length && write == frame.Write && responses.Count == 0 &&
                 initialSha == frame.InitialImageSha256 && resultSha == frame.ResultImageSha256, "Retirement differs.");
+            if (plan.CmaComplement is not null)
+                Require(retired["accumulator"] == (frame.NextAccumulator ?? frame.Accumulator),
+                    "Architectural accumulator differs after retirement.");
             frames.Add(frame with { ProgramCounter = checked((ushort)frame.ProgramCounter), NextPc = checked((ushort)retired["pc"]),
                 Cycles = checked((int)retired["cycles"]), Reads = reads.ToImmutable(), Write = write,
                 InitialImageSha256 = initialSha, ResultImageSha256 = resultSha });
