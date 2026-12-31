@@ -185,6 +185,7 @@ public static class CpuWindowRtlTraceReader
         int addressLatency = plan.Schedules[0]!.Problem.Operations.Single(op => op.Id == "sta.form-address").ResultLatencyCycles
             ?? throw new VerificationRefusal("HWV1043", "Missing address result latency.");
         var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
+        bool earlyOperandAddress = plan.UsesEarlyOperandAddress();
         int row = 4; // The disabled hold follows the enabled start edge.
         Require(scenario.Vectors[0].Inputs["reset"] == "1" && scenario.Vectors[2].Inputs["start"] == "1" &&
             scenario.Vectors[4].Inputs["enable"] == "0" && states[2].SequenceEqual(states[4]), "Reset/start/hold differs.");
@@ -206,6 +207,7 @@ public static class CpuWindowRtlTraceReader
             int? operandLowCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
                 ? checked(schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.read-low").StartCycle - 1)
                 : null;
+            int? discardedOperandCompletion = !sta && earlyOperandAddress ? memory.ReadLatencyCycles + 1 : null;
             int? operandHighCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
                 ? checked(schedule!.Certificate.Assignments.Single(a => a.OperationId == "sta.read-high").StartCycle - 1)
                 : null;
@@ -249,7 +251,7 @@ public static class CpuWindowRtlTraceReader
                 if ((store && i == 0 && holdPendingWrite) ||
                     (boundaryHolds && (store || valid || c == retire ||
                         pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
-                        c == operandLowCapture || c == operandHighCapture)))
+                        c == operandLowCapture || c == operandHighCapture || c == discardedOperandCompletion)))
                 {
                     int holdLow = row + 1;
                     int holdHigh = row + 2;
@@ -277,6 +279,10 @@ public static class CpuWindowRtlTraceReader
                 var inputs = scenario.Vectors[next].Inputs;
                 Require(inputs["response_valid"] == (valid ? "1" : "0") &&
                     inputs["read_data"] == (valid ? response : (byte)0).ToString("x2"), "Response timing differs.");
+                if (c == discardedOperandCompletion)
+                    Require(states[next]["request"] == 0 && states[next]["write"] == 0 &&
+                        states[next]["address"] == prior["address"] && states[next]["retired"] == 0,
+                        "Discarded operand address changed NOP bus state or retired early.");
                 if (store) image[write!.Address] = write.Value;
                 row = next;
             }

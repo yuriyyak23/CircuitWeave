@@ -25,6 +25,16 @@ public sealed record CpuWindowFrame(Guid AttemptId, int Ordinal, ushort ProgramC
 public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, ImmutableArray<CpuWindowFrame> Frames,
     ImmutableArray<StepStaScheduleV1?> Schedules)
 {
+    /// <summary>Whether the two-cycle operand unit issues PC+1 before opcode capture.</summary>
+    public bool UsesEarlyOperandAddress()
+    {
+        if (OperandAddress?.ResultLatencyCycles != 2 || Schedules.IsDefaultOrEmpty || Schedules[0] is not { } entry ||
+            entry.Problem.MemoryPorts is not [var memory] || entry.Certificate.Assignments.IsDefaultOrEmpty)
+            return false;
+        var low = entry.Certificate.Assignments.FirstOrDefault(a => a.OperationId == "sta.read-low");
+        return low is not null && low.StartCycle == memory.ReadLatencyCycles + 2;
+    }
+
     /// <summary>Optional independently bound address unit for the two operand reads.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ScheduleOperationProfile? OperandAddress { get; init; }
@@ -210,6 +220,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
         int addressInterval = Math.Max(capacities[form.ResourceId].IssueIntervalCycles, addressProfile.ResourceOccupancyCycles);
         int pcInterval = Math.Max(capacities[pc.ResourceId].IssueIntervalCycles, pcProfile.ResourceOccupancyCycles);
         int operandInterval = 0, lowSlot = 0, highSlot = 0;
+        bool earlyOperandAddress = UsesEarlyOperandAddress();
         if (OperandAddress is { } operand)
         {
             if (operand is not { Id: "sta.operand-address", ResultLatencyCycles: 1 or 2,
@@ -226,10 +237,13 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             int operandLatency = operand.ResultLatencyCycles.Value;
             lowSlot = slots["sta.read-low"].StartCycle - operandLatency;
             highSlot = slots["sta.read-high"].StartCycle - operandLatency;
+            int fetchReady = checked(slots["step.fetch-opcode"].StartCycle +
+                target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value);
+            int lowReady = checked(slots["sta.read-low"].StartCycle +
+                target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles!.Value);
             if (lowSlot < 0 || highSlot - lowSlot < operandInterval ||
-                lowSlot < target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles ||
-                highSlot - slots["sta.read-low"].StartCycle <
-                    target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles)
+                (earlyOperandAddress ? lowSlot != fetchReady - 1 || highSlot != lowReady - 1 || highSlot < fetchReady :
+                    lowSlot < fetchReady || highSlot < lowReady) || slots["sta.read-high"].StartCycle < lowReady)
                 throw new VerificationRefusal("HWV1040", "Operand address transfers do not fit the certified read calendar.");
         }
         int nextFetch = 0, addressFree = 0, pcFree = 0, memoryFree = 0, operandFree = 0;
@@ -250,7 +264,7 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             int pcSlot = store ? pc.StartCycle : nopRetire - pcLatency;
             int start = Math.Max(nextFetch, Math.Max(memoryFree, pcFree - pcSlot));
             if (store) start = Math.Max(start, addressFree - form.StartCycle);
-            if (store && OperandAddress is not null)
+            if ((store && OperandAddress is not null) || earlyOperandAddress)
                 start = Math.Max(start, operandFree - lowSlot);
             if (store && fold && pcSlot - form.StartCycle < addressInterval)
                 throw new VerificationRefusal("HWV1040", "Address and PC overlap on the selected shared lane.");
@@ -260,6 +274,8 @@ public sealed record CpuWindowPlan(Guid AttemptId, string BindingSha256, Immutab
             if (store) addressFree = start + form.StartCycle + addressInterval;
             if (store && OperandAddress is not null)
                 operandFree = start + highSlot + operandInterval;
+            else if (earlyOperandAddress)
+                operandFree = start + lowSlot + operandInterval;
             if (fold) addressFree = pcFree;
             nextFetch = start + (store ? entry.RetirementCycle : nopRetire) + 1;
         }

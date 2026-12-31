@@ -100,7 +100,7 @@ public static class CpuWindowBusReplay
         var reservations = dispatch.Reservations.Where(row => row.ResourceId == target.ResourceId)
             .ToDictionary(row => row.IssueCycle);
         var arithmetic = dispatch.Reservations.Where(row => row.ResourceId != target.ResourceId)
-            .ToDictionary(row => checked(row.CompletionCycle - 1));
+            .ToLookup(row => checked(row.CompletionCycle - 1));
         var pcIssues = dispatch.Reservations.Where(row => row.OperationId.EndsWith(".step.next-pc", StringComparison.Ordinal))
             .ToDictionary(row => row.IssueCycle);
         var delayedAddressIssues = dispatch.Reservations.Where(row =>
@@ -109,7 +109,8 @@ public static class CpuWindowBusReplay
         var delayedOperandIssues = dispatch.Reservations.Where(row => plan.OperandAddress?.ResultLatencyCycles == 2 &&
             (row.OperationId.EndsWith(".sta.low-address", StringComparison.Ordinal) ||
              row.OperationId.EndsWith(".sta.high-address", StringComparison.Ordinal)))
-            .Select(row => row.IssueCycle).ToHashSet();
+            .ToDictionary(row => row.IssueCycle);
+        bool earlyOperandAddress = plan.UsesEarlyOperandAddress();
         int edge = 0;
         var observations = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
         var signals = new Dictionary<string, ulong>(StringComparer.Ordinal)
@@ -269,7 +270,15 @@ public static class CpuWindowBusReplay
                 bool HasAddressOperands() => sta && state["opcode"] == opcode && reads.Count == 3 &&
                     state["low"] == reads[1].Value && state["high"] == reads[2].Value;
                 bool delayedAddressIssue = delayedAddressIssues.Contains(edge);
-                bool delayedOperandIssue = delayedOperandIssues.Contains(edge);
+                bool delayedOperandIssue = delayedOperandIssues.TryGetValue(edge, out var operandIssue);
+                if (delayedOperandIssue && earlyOperandAddress)
+                {
+                    bool lowIssue = operandIssue!.OperationId == FormattableString.Invariant($"i{i}.sta.low-address");
+                    bool highIssue = operandIssue!.OperationId == FormattableString.Invariant($"i{i}.sta.high-address");
+                    if ((!lowIssue && !highIssue) || (highIssue && !sta) || !response ||
+                        responseData != (lowIssue ? opcode : expectedReads[1].Value))
+                        throw Refuse($"The early operand issue lacks its certified response at edge {edge}.");
+                }
                 if (delayedAddressIssue && !HasAddressOperands())
                     throw Refuse($"The address FU operands differ at issue edge {edge}.");
                 var next = graph.Evaluate(state, signals, enabled: true, reset: false, token);
@@ -287,21 +296,30 @@ public static class CpuWindowBusReplay
                 state = next;
                 if (delayedAddressIssue && (!HasAddressOperands() || state["address"] != previousAddress || state["request"] != 0))
                     throw Refuse($"The address FU changed state before completion at edge {edge}.");
-                if (delayedOperandIssue && (state["opcode"] != opcode || state["address"] != previousAddress || state["request"] != 0))
+                if (delayedOperandIssue && (state["opcode"] != opcode || state["address"] != previousAddress ||
+                    state["request"] != 0 || state["write"] != 0))
                     throw Refuse($"The operand request appeared before its address completed at edge {edge}.");
-                if (arithmetic.Remove(edge, out var unit))
+                bool pcCaptured = false;
+                var completing = arithmetic[edge];
+                if (completing.Count() > 1 && (sta || !earlyOperandAddress))
+                    throw Refuse($"Unexpected simultaneous FU completions at edge {edge}.");
+                foreach (var unit in completing)
                 {
                     int operandOffset = unit.OperationId == FormattableString.Invariant($"i{i}.sta.low-address") ? 1 :
                         unit.OperationId == FormattableString.Invariant($"i{i}.sta.high-address") ? 2 : 0;
                     if (operandOffset != 0)
                     {
-                        if (!sta || plan.OperandAddress is not { } addressUnit ||
+                        if (plan.OperandAddress is not { } addressUnit ||
+                            (!sta && (operandOffset != 1 || !earlyOperandAddress)) ||
                             unit.ResourceId != addressUnit.RequiredResourceId || unit.ResourceInstance != 0 ||
                             unit.OccupancyCycles != addressUnit.ResourceOccupancyCycles ||
-                            unit.CompletionCycle != unit.IssueCycle + addressUnit.ResultLatencyCycles ||
-                            state["request"] != 1 || state["write"] != 0 ||
-                            state["address"] != unchecked((ushort)(pc + operandOffset)) ||
-                            state["next_pc"] != previousNextPc)
+                            unit.CompletionCycle != unit.IssueCycle + addressUnit.ResultLatencyCycles)
+                            throw Refuse($"The operand-address FU reservation differs at edge {edge}.");
+                        if (sta
+                            ? state["request"] != 1 || state["write"] != 0 ||
+                                state["address"] != unchecked((ushort)(pc + operandOffset))
+                            : state["request"] != 0 || state["write"] != 0 || state["address"] != previousAddress ||
+                                state["retired"] != 0)
                             throw Refuse($"The operand-address FU capture differs at edge {edge}.");
                     }
                     else if (unit.OperationId == FormattableString.Invariant($"i{i}.sta.form-address"))
@@ -315,8 +333,10 @@ public static class CpuWindowBusReplay
                         state["opcode"] != opcode ||
                         state["next_pc"] != expected.NextPc)
                         throw Refuse($"The PC FU capture differs at edge {edge}.");
+                    else
+                        pcCaptured = true;
                 }
-                else if (state["next_pc"] != previousNextPc)
+                if (!pcCaptured && state["next_pc"] != previousNextPc)
                     throw Refuse($"The PC result changed without a reservation at edge {edge}.");
             }
             bool more = i + 1 < plan.Frames.Length;
@@ -339,7 +359,7 @@ public static class CpuWindowBusReplay
             for (int wait = gaps[i]; wait > 0; wait--)
             {
                 token.ThrowIfCancellationRequested();
-                if (reservations.ContainsKey(edge) || arithmetic.ContainsKey(edge))
+                if (reservations.ContainsKey(edge) || arithmetic.Contains(edge))
                     throw Refuse($"Retirement {i} holds a command in the dispatch gap.");
                 edge++;
                 state = graph.Evaluate(state, signals, enabled: true, reset: false, token);
@@ -351,7 +371,7 @@ public static class CpuWindowBusReplay
             }
         }
         token.ThrowIfCancellationRequested();
-        if (edge != dispatch.EnabledEdges || reservations.Count != 0 || arithmetic.Count != 0)
+        if (edge != dispatch.EnabledEdges || reservations.Count != 0 || arithmetic.Any(group => group.Key >= edge))
             throw Refuse("The final retirement left calendar edges or physical reservations unobserved.");
         return observations.MoveToImmutable();
     }

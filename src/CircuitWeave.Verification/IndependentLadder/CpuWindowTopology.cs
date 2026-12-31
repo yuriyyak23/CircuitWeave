@@ -26,10 +26,18 @@ public static class CpuWindowTopology
     public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
         CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
         (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues)
+        => RequireDistinct(dedicated, shared, token, sharedOperandAddress, delayedAddressIssueCycle, delayedOperandIssues, false);
+
+    /// <summary>Check early operand issue independently of the fetched opcode, with gated captures.</summary>
+    public static void RequireDistinct(HwValidatedDesign dedicated, HwValidatedDesign shared,
+        CancellationToken token, bool sharedOperandAddress, int? delayedAddressIssueCycle,
+        (int LowIssueCycle, int HighIssueCycle)? delayedOperandIssues, bool earlyOperandAddress)
     {
         ArgumentNullException.ThrowIfNull(dedicated);
         ArgumentNullException.ThrowIfNull(shared);
         token.ThrowIfCancellationRequested();
+        if (earlyOperandAddress && (!sharedOperandAddress || delayedOperandIssues is null))
+            Fail("Early operand address requires two scheduled issue and capture phases.");
         HwModule a = Admit(dedicated, token), b = Admit(shared, token);
         if (a.Id != b.Id || a.Name != b.Name || a.Origin != b.Origin ||
             !a.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).SequenceEqual(b.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
@@ -58,12 +66,12 @@ public static class CpuWindowTopology
         var octet = new HwBitVectorType(8);
         int Opcode32() => Intern(new("op", bit, "eq", Leaf("cw_q_opcode", octet),
             Intern(new("const", octet, "00110010"))));
-        int AddressPhase(int phase)
+        int Phase(int phase)
         {
             int constant = Intern(new("const", octet, Convert.ToString(phase, 2).PadLeft(8, '0')));
-            int at = Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet), constant));
-            return Intern(new("op", bit, "and", at, Opcode32()));
+            return Intern(new("op", bit, "eq", Leaf("cw_q_phase", octet), constant));
         }
+        int AddressPhase(int phase) => Intern(new("op", bit, "and", Phase(phase), Opcode32()));
         int pc = Leaf("cw_q_pc", word), addressHold = Leaf("cw_q_address", word), pcHold = Leaf("cw_q_next_pc", word);
         bool Is(int id, string kind, HwBitVectorType type, string detail) => id > 0 &&
             expressions[id] is { } e && e.Kind == kind && e.Type == type && e.Detail == detail;
@@ -164,7 +172,10 @@ public static class CpuWindowTopology
                     issues.HighIssueCycle < issues.LowIssueCycle + 2)
                     Fail("Delayed operand issue cycles do not fit the controller phases.");
                 int lowCapture = AddressPhase(issues.LowIssueCycle + 2);
-                int expected = Intern(new("op", bit, "or", AddressPhase(issues.LowIssueCycle + 1), lowCapture));
+                int issuePhase = earlyOperandAddress
+                    ? Phase(issues.LowIssueCycle + 1)
+                    : AddressPhase(issues.LowIssueCycle + 1);
+                int expected = Intern(new("op", bit, "or", issuePhase, lowCapture));
                 int dedicatedOffsetSelect = expressions[operandA].B;
                 int sharedOffsetSelect = expressions[operandB].B;
                 if (!IsMux(dedicatedOffsetSelect) || !IsMux(sharedOffsetSelect) ||

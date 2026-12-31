@@ -4665,7 +4665,7 @@ SHA-256 C604.
 FG-05/06/12/14. Codex Core. HEAD 02041665de79adf148bd51e60d8f8e2d6e858b30 плюс локальные C603–C605. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 3771 предупреждение в заключительной сборке). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
 
 - [ ] После C550–C554. Preview/retain/inspect-cpu-window с памятью latency 0 и II 3, operand ADD16 latency 2, occupancy 2, II 2, form-address occupancy 5 и достаточным периодом. Проверить выдачу адресов на слотах 1 и 4, захват перед чтениями 3 и 6. Сверить календарь C602, PC wrap, наблюдения и одинаковый retirement A/B. Для однотактных профилей сравнить прежние HWIR/RTL и календарь побайтно при неизменных входах.
-- [ ] При memory II 2 и latency 0, недостаточной занятости, конкурирующем ресурсе либо нарушении фазы захвата ожидать отказ. При остановке перед каждым захватом EXT03 проверить удержание адреса и выдачу запроса на разрешённом фронте. CPU и target закрепляют входы, HWIR pins и независимые эффекты. Host/Linux предоставляет approved Bridge и custody.
+- [ ] При недостаточной занятости, конкурирующем ресурсе либо нарушении фазы захвата ожидать отказ. Для memory II 2 и latency 0 использовать обновлённый профиль C616. При остановке перед каждым захватом EXT03 проверить удержание адреса и выдачу запроса на разрешённом фронте. CPU и target закрепляют входы, HWIR pins и независимые эффекты. Host/Linux предоставляет approved Bridge и custody.
 
 SHA-256 C605.
 - AdmittedStepHwirMaterializer.cs 23DEDCC67CF0896C5E9F8AF59E07840CB035F9EFE3AE92BFA9E27CA68DD35376
@@ -4797,3 +4797,22 @@ SHA-256 C615.
 - CpuWindowCheckpointContracts.cs 8FAA6354E21465D47B3FF9A22EE578280B7DFCD383248392FF88864181D31A18
 - CpuWindowCheckpointReader.cs DF4E8EED9B4BF44451A1DA1C0DB47AE26886B5624FFCC51165F5554415268A60
 - CpuWindowCheckpointStore.cs BEF556A9ED27DDB6BEC70305837F0044A0E4F36CD80F1304BAE85326D0EB24E6
+
+## C616 · Whole CPU · Early operand address
+
+FG-05/06/14. Codex Core Scheduling/HWIR. HEAD 379f89265a87163e57cb650929e3c8525fbb2676 плюс C616. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 559 предупреждений в заключительной сборке). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] После C550–C554. Preview/retain с RAM latency 0, II 2, отдельным operand ADD16 latency/occupancy/II 2, PC ADD16 latency 1, затем latency 2. Сверить общий BIR, разные pinned варианты и календарь C602. Первый STA: выборка 0, выдача operand ADD16 0 и 2, захват на enabled edges 1 и 3, запросы low/high 2 и 4. Для NOP запланировать low ADD16 без захвата адреса, включая общее завершение с PC для latency 1. Повторить с RAM latency 1 и II 3, wrap, self-modifying STA→NOP→STA и одинаковыми порядком эффектов и retirement обеих схем.
+- [ ] Повторить C605 II 3 и latency 0 и прежний однотактный профиль. При прежних pins проверить идентичный checkpoint/cert, cold-open и compare. На новом профиле ожидать HWV1040 при operand occupancy или II больше RAM II, конфликте FU либо неверной latency. Подменить фазу low issue, разрешить захват на NOP, изменить сертификат или pins одной стороны. Ожидать отказ topology, replay либо checkpoint reader.
+- [ ] EXT03 и HWIR replay. Удержать enable до opcode response, на low response/high issue, до каждого STA захвата и на завершении отброшенного результата NOP. Проверить отсутствие преждевременного запроса и отсутствие изменения address/retired на NOP. При неверном или пропущенном ответе ждать sticky fault без лишнего запроса и записи. Для сквозного прогона владельцы CPU и цели дают независимые pins, Host/Linux предоставляет approved Bridge и custody.
+
+SHA-256 C616.
+- AdmittedStepHwirMaterializer.cs B6068FAA86113A1AEBB9409FF0CFADE06E376BE77169ED48A80929CFB58A4A54
+- PinnedCpuWindow.cs B64F1097534BE77C1190D4481807A638EAB38AFCED55B24BE5FCAB511EE5DEB5
+- CpuWindowCheckpointReader.cs B934D0B3335D925614F4ECB9F17A2D84ADB94BEB645C5AFBA476E285F5086499
+- CpuWindowBusReplay.cs F9E62BA2F7DA4EA5999E6F3E4BEDA33D1C9F22667C71213C427B4FFC083BCBD3
+- CpuWindowContracts.cs CCFD0ECEB876B3AAD12AA8929E4C0A11E8BC056D1E0C3ADB90F22DDF9FB9390E
+- CpuWindowRtlScenario.cs 264E84B5074BDD974C5B7E508DA491D1ED1215B6C9947A12B5D3761C25BBDDEB
+- CpuWindowRtlTraceReader.cs 74644A8AC7CEF9C50E6AE1580164A8F6761C5FA769122A1CE5D2420F47F026A9
+- CpuWindowSchedule.cs F31DF97DBDFB61F5B282890B0EA8C71D230F7EECC80F0BB12FE2C4C38BC2A370
+- CpuWindowTopology.cs 32A6954C148B718098844A196F899DD6311D76A25CCBAFEF2990299D9F5AB15F

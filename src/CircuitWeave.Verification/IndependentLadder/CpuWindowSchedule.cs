@@ -26,6 +26,7 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
         var memory = target.MemoryPorts.Single();
         int interval = target.Resources.Single(r => r.Id == memory.ResourceId).IssueIntervalCycles;
         int nopRetire = NopRetirementCycle(entry);
+        bool earlyOperandAddress = plan.UsesEarlyOperandAddress();
         var operations = ImmutableArray.CreateBuilder<ScheduleOperationProfile>();
         var dependencies = ImmutableArray.CreateBuilder<ScheduleDependence>();
         var placements = ImmutableArray.CreateBuilder<ScheduleAssignment>();
@@ -42,7 +43,11 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
             var frame = plan.Frames[i];
             var schedule = plan.Schedules[i];
             if (previousCommit is not null)
+            {
                 dependencies.Add(new(previousCommit, fetch, 1, 0, ScheduleDependenceKind.Control));
+                if (earlyOperandAddress)
+                    dependencies.Add(new(previousCommit, prefix + "sta.low-address", 1, 0, ScheduleDependenceKind.Control));
+            }
             // Even a write to an unchanged byte precedes every following version's
             // first read, including a fetch from a just-modified code address.
             if (previousWrite is not null)
@@ -79,12 +84,26 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                         operand.RequiredResourceId, 0));
                     placements.Add(new(highAddress, checked(start + slots["sta.read-high"].StartCycle - latency),
                         operand.RequiredResourceId, 0));
-                    dependencies.Add(new(fetch, lowAddress,
-                        target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value,
-                        0, ScheduleDependenceKind.Control));
-                    dependencies.Add(new(lowRead, highAddress,
-                        target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles!.Value,
-                        0, ScheduleDependenceKind.Control));
+                    if (earlyOperandAddress)
+                    {
+                        // PC+1 is pure and can issue on the opcode response edge.
+                        // The high issue coincides with the low response, and the
+                        // low read still completes before the high request.
+                        int reservation = Math.Max(operand.ResourceOccupancyCycles,
+                            target.Resources.Single(row => row.Id == operand.RequiredResourceId).IssueIntervalCycles);
+                        int fetchLatency = target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value;
+                        dependencies.Add(new(fetch, highAddress, fetchLatency, 0, ScheduleDependenceKind.Control));
+                        dependencies.Add(new(lowAddress, highAddress, reservation, 0, ScheduleDependenceKind.Control));
+                    }
+                    else
+                    {
+                        dependencies.Add(new(fetch, lowAddress,
+                            target.Operations.Single(op => op.Id == "step.fetch-opcode").ResultLatencyCycles!.Value,
+                            0, ScheduleDependenceKind.Control));
+                        dependencies.Add(new(lowRead, highAddress,
+                            target.Operations.Single(op => op.Id == "sta.read-low").ResultLatencyCycles!.Value,
+                            0, ScheduleDependenceKind.Control));
+                    }
                     dependencies.Add(new(lowAddress, lowRead, latency, 0, ScheduleDependenceKind.Value));
                     dependencies.Add(new(highAddress, highRead, latency, 0, ScheduleDependenceKind.Value));
                 }
@@ -104,6 +123,16 @@ public sealed record CpuWindowSchedule(ScheduleProblemInput Problem, ScheduleCer
                 int latency = increment.ResultLatencyCycles!.Value;
                 dependencies.Add(new(pc, retire, latency, 0, ScheduleDependenceKind.Control));
                 placements.Add(new(fetch, start, memory.ResourceId, 0));
+                if (earlyOperandAddress && plan.OperandAddress is { } operand)
+                {
+                    // NOP discards the speculative PC+1 result. It still occupies
+                    // the same operand lane as the first issue of a STA frame.
+                    int issue = entry.Certificate.Assignments.Single(a => a.OperationId == "sta.read-low").StartCycle -
+                        operand.ResultLatencyCycles!.Value;
+                    string lowAddress = prefix + "sta.low-address";
+                    operations.Add(operand with { Id = lowAddress });
+                    placements.Add(new(lowAddress, checked(start + issue), operand.RequiredResourceId, 0));
+                }
                 int lane = entry.Certificate.Assignments.Single(a => a.OperationId == "step.next-pc").ResourceInstance!.Value;
                 placements.Add(new(pc, start + nopRetire - latency, increment.RequiredResourceId, lane));
                 placements.Add(new(retire, start + nopRetire, null, null));

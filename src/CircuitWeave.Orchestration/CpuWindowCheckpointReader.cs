@@ -88,7 +88,8 @@ internal static class CpuWindowCheckpointReader
                 ? (int?)Slot("sta.form-address") : null;
             CpuWindowTopology.RequireDistinct(ValidateDesign(dedicated.Hwir, token), ValidateDesign(shared.Hwir, token),
                 token, dedicated.Plan.OperandAddress is not null, delayedAddressIssue,
-                dedicated.Plan.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null);
+                dedicated.Plan.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
+                dedicated.Plan.UsesEarlyOperandAddress());
 
             byte[] memory = image.ToArray();
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);

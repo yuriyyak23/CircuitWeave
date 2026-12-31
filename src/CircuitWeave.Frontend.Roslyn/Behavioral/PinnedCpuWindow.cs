@@ -209,7 +209,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 int Slot(string id) => program.Schedules[0]!.Certificate.Assignments.Single(a => a.OperationId == id).StartCycle;
                 CpuWindowTopology.RequireDistinct(validation.Validated, checkedDesign.Validated, token,
                     program.OperandAddress is not null, target.Address.ResultLatencyCycles == 2 ? Slot("sta.form-address") : null,
-                    program.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null);
+                    program.OperandAddress?.ResultLatencyCycles == 2 ? (Slot("sta.read-low") - 2, Slot("sta.read-high") - 2) : null,
+                    program.UsesEarlyOperandAddress());
                 shared = alternate;
                 sharedDesign = checkedDesign;
             }

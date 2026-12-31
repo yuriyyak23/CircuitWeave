@@ -234,7 +234,12 @@ internal static class AdmittedStepHwirMaterializer
                 throw new InvalidDataException("Operand address requires a distinct ADD16 with a bounded result latency.");
             // The high offset is the default. Keep the low offset selected across
             // its entire reservation and publish either address only at capture.
-            string lowOffset = operand.ResultLatencyCycles == 2 ? Or(IsStorePath(At(Slot(1) - 1)), readLow) : readLow;
+            bool earlyOperand = window.UsesEarlyOperandAddress();
+            if (earlyOperand && operand.ResultLatencyCycles != 2)
+                throw new InvalidDataException("Early operand address requires a two-cycle result.");
+            string lowOffset = operand.ResultLatencyCycles == 2
+                ? Or(earlyOperand ? At(Slot(1) - 1) : IsStorePath(At(Slot(1) - 1)), readLow)
+                : readLow;
             string offset = Select(lowOffset, Constant(1, word), Constant(2, word), word);
             string operandAddress = Op("add", word, "cw_q_pc", offset);
             busAddress = Select(Or(readLow, readHigh), operandAddress, busAddress, word);

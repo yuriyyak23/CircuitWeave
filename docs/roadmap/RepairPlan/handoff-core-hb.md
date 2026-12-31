@@ -3732,3 +3732,11 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C615-WHOLE-CPU v1 · Core reader path
 
 Редактор Codex Core Orchestration/CLI. На HEAD dfc9ce087c6b399b889d34edaf40e30ef16c2403 холодный reader передаёт независимые наблюдения обоих HWIR в inspect-cpu-runtime. Выход CandidateOnly после проверки обоих потоков относительно закреплённых state/trace. Схема checkpoint и отчётов прежняя. BuildConfirmed, исполнение и обмен NotRun. Вариант ранней выдачи из Proposed недостижим при штатном RAM календаре, перенос в FG-05/06 с обязательным учётом спекулятивного резерва operand ADD16 для STA и NOP. [C615](../../TEST_TODO.md#c615--whole-cpu--dual-hwir-replay).
+
+### CW-C616-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Scheduling/HWIR. FG-05/06. HEAD 379f89265a87163e57cb650929e3c8525fbb2676, рабочее дерево чистое на входе. Заняты CpuWindow{Contracts,Schedule,Topology}, AdmittedStepHwirMaterializer, PinnedCpuWindow и CpuWindowCheckpointReader. При II RAM = L+2 и двухтактном отдельном operand ADD16 резервируем чистый PC+1 на фронте ответа opcode, включая NOP. Захват адреса и выдача RAM только при подтверждённом STA. Старший адрес может стартовать на фронте ответа младшего чтения, захват позже. Нет нового поля запроса, формат checkpoint прежний. Reader проверяет сертификат, pin обоих HWIR и точный selector. Штатный вход preview/retain, холодное чтение и EXT03. Внешние входы CPU, target и Host/Linux по C615.
+
+### CW-C616-WHOLE-CPU v1 · Core reader and writer
+
+Редактор Codex Core Scheduling/HWIR. Preview/retain выводят ранний operand ADD16 только для точного RAM календаря и отдельного ресурса. Холодный reader повторно проверяет topology и обе HWIR трассы, EXT03 сверяет отсутствие захвата на NOP и удержание состояния. Формат checkpoint прежний. SourceReviewed, CLI BuildConfirmed на HEAD 379f89265a87163e57cb650929e3c8525fbb2676 с C616. CandidateOnly. Обмен, исполнение и квалификация NotRun. [C616](../../TEST_TODO.md#c616--whole-cpu--early-operand-address).

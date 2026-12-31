@@ -96,6 +96,7 @@ public static class CpuWindowRtlScenario
         Sample(0, 0, 0, 0, 0, 0);
         Sample(1, 0, 0, 0, 0, 0);
         int edges = 0;
+        bool earlyOperandAddress = plan.UsesEarlyOperandAddress();
         for (int i = 0; i < plan.Frames.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -124,6 +125,7 @@ public static class CpuWindowRtlScenario
             int? addressCapture = sta ? checked(slots!["sta.form-address"] + addressLatency - 1) : null;
             int? operandLowCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
                 ? checked(slots!["sta.read-low"] - 1) : null;
+            int? discardedOperandCompletion = !sta && earlyOperandAddress ? latency + 1 : null;
             int? operandHighCapture = sta && plan.OperandAddress?.ResultLatencyCycles == 2
                 ? checked(slots!["sta.read-high"] - 1) : null;
             var responses = new Dictionary<int, int>();
@@ -187,7 +189,7 @@ public static class CpuWindowRtlScenario
                 if ((acceptingWrite && i == 0 && holdPendingWrite) ||
                     (holdBoundaries && (acceptingWrite || valid || done ||
                         pcLatency == 2 && c == pcCapture || addressLatency == 2 && c == addressCapture ||
-                        c == operandLowCapture || c == operandHighCapture)))
+                        c == operandLowCapture || c == operandHighCapture || c == discardedOperandCompletion)))
                     HoldBoundary(valid ? 1 : 0, valid ? data : 0);
                 int gap = dispatch.Gaps[i];
                 bool immediate = done && i + 1 < plan.Frames.Length && gap == 0;
