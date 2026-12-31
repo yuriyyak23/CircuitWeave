@@ -2,6 +2,8 @@ using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 using CircuitWeave.Verification.Scheduling;
 
+[assembly: System.Runtime.CompilerServices.TypeForwardedTo(typeof(CircuitWeave.Frontend.Roslyn.BehavioralScheduleCatalogBindingResult))]
+
 namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>One target-owned functional-unit admission row.</summary>
@@ -115,16 +117,4 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
         return new(timing.Values.OrderBy(row => row.Signature, StringComparer.Ordinal).ToImmutableArray(),
             resources.Values.OrderBy(row => row.Id, StringComparer.Ordinal).ToImmutableArray(), null);
     }
-}
-
-public sealed record BehavioralScheduleCatalogBindingResult(
-    ImmutableArray<ScheduleOperationTimingBinding> TimingBindings,
-    ImmutableArray<ScheduleResourceCapacity> Resources,
-    string? Refusal)
-{
-    public bool Accepted => Refusal is null;
-
-    public static BehavioralScheduleCatalogBindingResult Reject(string reason) =>
-        new(ImmutableArray<ScheduleOperationTimingBinding>.Empty,
-            ImmutableArray<ScheduleResourceCapacity>.Empty, reason);
 }

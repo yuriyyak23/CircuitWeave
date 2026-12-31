@@ -17,7 +17,7 @@ public sealed record ConditionalUnitBinding(string ResourceId, string Opcode, st
 internal static class ConditionalUnitAllocation
 {
     // Both arms of a pure wrapping operation must be private to the same
-    // select. The new muxes consume its exact type and resource profile.
+    // select. Operand muxes need the profile of their data type.
     internal static PreparedHardwareSchedule Allocate(PreparedHardwareSchedule source,
         HardwareScheduleRequest request, CancellationToken token)
     {
@@ -65,7 +65,7 @@ internal static class ConditionalUnitAllocation
                 nodes.GetValueOrDefault(no) is not HwOperationNode b ||
                 a.Opcode != b.Opcode ||
                 (a.Operands.Count == 1 ? a.Opcode != "not" :
-                    a.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor")) ||
+                    a.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor" or "eq" or "lt_signed" or "lt_unsigned")) ||
                 a.Faults != HwFaultSemantics.None || b.Faults != HwFaultSemantics.None ||
                 a.Overflow != HwOverflowMode.Wrap || b.Overflow != HwOverflowMode.Wrap ||
                 a.ResultType != b.ResultType || a.ResultType != mux.ResultType ||
@@ -73,7 +73,7 @@ internal static class ConditionalUnitAllocation
                 !b.Operands.SequenceEqual(right.OperandValueIds.Select(Signal), StringComparer.Ordinal))
                 continue;
             // Align commutative operands only when that reduces routing.
-            bool swapFalse = a.Operands.Count == 2 && (a.Opcode is "add" or "mul" or "and" or "or" or "xor") &&
+            bool swapFalse = a.Operands.Count == 2 && (a.Opcode is "add" or "mul" or "and" or "or" or "xor" or "eq") &&
                 a.Operands[0] != b.Operands[0] && a.Operands[1] != b.Operands[1] &&
                 (a.Operands[0] == b.Operands[1] || a.Operands[1] == b.Operands[0]);
             int FalseSlot(int slot) => swapFalse ? 1 - slot : slot;
@@ -81,15 +81,49 @@ internal static class ConditionalUnitAllocation
             string? muxResource = profiles[select.OperationId].RequiredResourceId;
             bool unitOverCapacity = demand[resource] > capacity[resource];
             bool muxOverCapacity = muxResource is not null && demand[muxResource] > capacity[muxResource];
-            if (!unitOverCapacity && (slots.Length != 0 || !muxOverCapacity))
+            if (!unitOverCapacity && !muxOverCapacity)
                 continue;
-            // A second distinct operand needs a second real mux. Do not consume
-            // spare arithmetic capacity by pretending that routing is free.
-            if (slots.Length != 0 && (muxResource is null ||
-                slots.Any(i => TypeOf(a.Operands[i]) != mux.ResultType ||
-                    TypeOf(b.Operands[FalseSlot(i)]) != mux.ResultType) ||
-                slots.Length == 2 && (muxResource == resource || demand[muxResource] >= capacity[muxResource])))
-                continue;
+            HwBitVectorType inputType = mux.ResultType;
+            string inputSignature = select.Signature;
+            string? inputResource = muxResource;
+            if (a.Opcode is "eq" or "lt_signed" or "lt_unsigned")
+            {
+                if (select.Signature != "Select:bool(bool,bool,bool)" || mux.ResultType != new HwBitVectorType(1) ||
+                    TypeOf(a.Operands[0]) is not { FourState: false } operand ||
+                    a.Operands.Concat(b.Operands).Any(id => TypeOf(id) != operand))
+                    continue;
+                string? type = (operand.Width, operand.Signedness) switch
+                {
+                    (1, HwSignedness.Unsigned) when a.Opcode == "eq" => "bool",
+                    (32, HwSignedness.Signed) => "int",
+                    (32, HwSignedness.Unsigned) => "uint",
+                    (64, HwSignedness.Signed) => "long",
+                    (64, HwSignedness.Unsigned) => "ulong",
+                    _ => null
+                };
+                string comparison = a.Opcode == "eq" ? "Equal" : "LessThan";
+                if (type is null || left.Signature != $"{comparison}:bool({type},{type})" ||
+                    a.Opcode != "eq" && (a.Opcode == "lt_signed") != (operand.Signedness == HwSignedness.Signed))
+                    continue;
+                inputType = operand;
+                inputSignature = $"Select:{type}(bool,{type},{type})";
+                inputResource = request.Timing.FirstOrDefault(row => row.Signature == inputSignature)?.RequiredResourceId;
+            }
+            if (slots.Length != 0)
+            {
+                // Moving a Boolean result mux to a different data pool may
+                // relieve pressure even when comparators are plentiful.
+                if (!unitOverCapacity && inputResource == muxResource) continue;
+                if (inputResource is null || !capacity.TryGetValue(inputResource, out int limit) ||
+                    slots.Any(i => TypeOf(a.Operands[i]) != inputType ||
+                        TypeOf(b.Operands[FalseSlot(i)]) != inputType))
+                    continue;
+                // Release the original result mux before charging the new routes.
+                // A route sharing the overloaded unit pool must still reduce demand.
+                int extra = slots.Length - (inputResource == muxResource ? 1 : 0);
+                if (extra > 0 && (inputResource == resource || demand.GetValueOrDefault(inputResource) + extra > limit))
+                    continue;
+            }
             string[] args = a.Operands.ToArray();
             string[] data = left.OperandValueIds.ToArray();
             List<HwOperationNode> hardwareGroup = new List<HwOperationNode>();
@@ -102,8 +136,9 @@ internal static class ConditionalUnitAllocation
                 while (!names.Add(inputId)) inputId += "_";
                 args[slot] = inputId;
                 data[slot] = inputId;
-                hardwareGroup.Add(mux with { Id = inputId, Operands = [predicate, a.Operands[slot], b.Operands[falseSlot]] });
-                scheduledGroup.Add(select with { ResultValueId = inputId,
+                hardwareGroup.Add(mux with { Id = inputId, ResultType = inputType,
+                    Operands = [predicate, a.Operands[slot], b.Operands[falseSlot]] });
+                scheduledGroup.Add(select with { ResultValueId = inputId, Signature = inputSignature,
                     OperandValueIds = [guard, left.OperandValueIds[slot], right.OperandValueIds[falseSlot]] });
                 routing.Add(new(slot, inputId, left.OperandValueIds[slot], right.OperandValueIds[falseSlot]));
             }
@@ -118,7 +153,9 @@ internal static class ConditionalUnitAllocation
                 delay, latency,
                 unit.ResourceOccupancyCycles, pool.IssueIntervalCycles, pool.Capacity));
             demand[resource]--;
-            if (muxResource is not null) demand[muxResource] += slots.Length - 1;
+            if (muxResource is not null) demand[muxResource]--;
+            if (slots.Length != 0)
+                demand[inputResource!] = demand.GetValueOrDefault(inputResource!) + slots.Length;
         }
         if (bindings.Count == 0) return source;
 

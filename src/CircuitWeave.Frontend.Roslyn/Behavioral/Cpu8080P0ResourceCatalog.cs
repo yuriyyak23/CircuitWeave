@@ -21,8 +21,27 @@ internal static class Cpu8080P0ResourceCatalog
             Sig("Convert.ZeroExtend", "ushort", "byte"),
             Sig("Convert.ZeroExtend", "uint", "ushort"), Sig("Convert.ZeroExtend", "ulong", "uint"),
             Sig("Convert.Truncate", "ushort", "int"), Sig("Convert.Truncate", "ushort", "uint"),
-            Sig("Convert.Truncate", "uint", "ulong")])
+            Sig("Convert.Truncate", "uint", "ulong")]),
+        .. ComparisonUnits(prefix)
     ];
+
+    internal static ImmutableArray<string> ComparisonTypes { get; } = ["bool", "int", "uint", "long", "ulong"];
+
+    private static IEnumerable<BehavioralScheduleFunctionalUnitSpec> ComparisonUnits(string prefix)
+    {
+        // Separate timing rows: a one-bit result mux cannot stand in for
+        // a data mux, and signed and unsigned comparisons need distinct pins.
+        foreach (string type in ComparisonTypes)
+        {
+            yield return Unit(prefix + ".select_" + type, "select",
+                [Sig("Select", type, "bool", type, type)]);
+            yield return Unit(prefix + ".equal_" + type, "equal",
+                [Sig("Equal", "bool", type, type)]);
+            if (type != "bool")
+                yield return Unit(prefix + ".less_than_" + type, "less-than",
+                    [Sig("LessThan", "bool", type, type)]);
+        }
+    }
 
     private static BehavioralScheduleFunctionalUnitSpec Unit(string id, string family,
         IReadOnlyList<string> signatures) =>

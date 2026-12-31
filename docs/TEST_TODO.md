@@ -4208,3 +4208,40 @@ Core Verification и Roslyn. BuildConfirmed по C555. StepStaScheduleContract.c
 
 - [ ] Core Roslyn/HWIR. На входе C555 с глубиной 64 сравнить `((n & 63) + 1) & 63`, `((n & 127) - 1) & 60` с прямым смещением без внутренней маски. При n=63 первый индекс равен 0, при n=0 второй равен 60. Повторить с Int32.MinValue, Int32.MaxValue, разреженной внутренней маской 95 и конечной 31, переносом через несколько обновлений локала, отменой смещений и маской снаружи вложенного вызова.
 - [ ] Через ExtractBoundedRam и повторную проекцию v2 ExtractMemoryBir → MaterializeMemoryBir проверить одну пару ADD/AND при ненулевом смещении, отсутствие лишней записи, совпадение OldData/NewData и RTL. Отклонить `((n & 31) + 1) & 63`, `((n & 61) - 1) & 60`, утечку недоказанных битов из помощника даже при нулевых битах аргумента, а также checked-смещение без доказательства.
+
+## C560 · FG-02/04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `825e9a46842ed6210ebbd93aa4b2da5814bd162a` с локальными C547–C560. RoslynBoundedRamMaterializer.cs SHA-256 `9A2E76DFF78428CF66C48490EA56D4436E648708849FB44F2580FE997058F0C6`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` на SDK 11.0.101, 0 ошибок, 1150 предупреждений. Поведение и эквивалентность NotRun.
+
+- [ ] Core Roslyn/HWIR. В профиле C559 через ExtractBoundedRam и повторную проекцию v2 проверить `checked((n & 63) + 1) & 63` в прямом индексе и закреплённом методе. Для n=63 ожидается промежуточное 64, адрес 0. Повторить вычитание единицы при n=0 и сравнить адрес 63, BIR, HWIR и RTL для чтения и записи при коллизии.
+- [ ] Для метода `static int Next(int n) { int x = n & 63; x++; return x & 63; }` проверить обе настройки CheckOverflow, отдельные префиксные и постфиксные ++/-- и варианты +=1, -=1. Сверить однократное обновление и версии локальной копии. Отказ для использования результата вложенного обновления, непроверенного `checked(n + 1) & 63`, переполнения до взаимного сокращения смещений и безопасного по Int32, но недоказанного по битам `checked((n & 31) + 1) & 63`.
+
+C560 · Повторная сборка той же командой после смены HEAD на `ac57510ca6c49f03bc13dd036ac6acc26f94ab2b` с неизменным SHA-256 RoslynBoundedRamMaterializer.cs дала 0 ошибок и 3173 предупреждения. Вне коммита остались изменения документации.
+
+## C561 · FG-05/06 · A06 · Synthetic/NotRun
+
+Редактор Codex Core Orchestration. SourceReviewed на `ac57510ca6c49f03bc13dd036ac6acc26f94ab2b` с локальным C561, ConditionalUnitAllocation.cs SHA-256 `2DE39B850B22BC7E19B9B72A6085E5BE8211D2A38E6F0001A8720878BEA9203E`. BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1048 предупреждений). [Передача](roadmap/RepairPlan/handoff-core-hb.md#cw-c561-cmp--fg-0506-a06--proposed).
+
+- [ ] Через HardwareVariantCompiler и HardwareScheduleComposition.PrepareAsync проверить `g ? a < b : a < c` для int/uint/long/ulong при дефиците компаратора. Явно задать LessThan:bool(int,int), Select:bool(bool,bool,bool) и Select:int(bool,int,int) либо точные аналоги. Ожидать один входной mux слота 1 нужной ширины и знака и один компаратор. Сверить задержку mux в зависимости, occupancy, II и ёмкость, повторное открытие checkpoint, обе исходные привязки и fixed RTL. Повторить для дефицита только булевого mux при отдельном свободном пуле данных.
+- [ ] Для равенства проверить перестановку операндов, включая bool и ноль маршрутов у совпавших сравнений. Для `g ? a < b : b < a` требуются две линии без перестановки. Проверить границы знака, отсутствие timing или ёмкости входного mux, один общий пул, дополнительного потребителя, отказ при недопустимом расписании и отсутствие преобразования для инверсных форм. При недостаточных ресурсах маршрутизации исходный граф сохраняется. Повторить C553 и C557.
+
+## C562 · FG-05/06 · A03/A06/A18 · Synthetic/NotRun
+
+Редактор Codex Core Roslyn. SourceReviewed на `ac57510ca6c49f03bc13dd036ac6acc26f94ab2b` с локальными C560–C562. SHA-256 Cpu8080P0ResourceCatalog.cs `FBA86F7E3129B5ACCF77D84F40DDEE487C0278800D73A8A63B1684F78810DBF5`, Cpu8080P0FunctionalUnitCatalog.cs `AA89630191440A96D7FEE82BB36329B6049A242ADF144275236341B9AC97F3C0`. BuildConfirmed для `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1150 предупреждений).
+
+- [ ] Core Scheduling. Для обоих вариантов на допущенной проекции `g ? a < b : a < c` задать `fu8080.shared.less_than_int`, `fu8080.shared.select_bool`, `fu8080.shared.select_int` или парные dedicated-строки. В BuildProblem ожидать логические сравнения и выбор bool. В BindForAllocation ожидать также точный Select:int(bool,int,int) с параметрами цели. Передать TimingBindings и Resources в HardwareScheduleRequest и сверить размещение C561, календарь и сертификат. Повторить с Equal, int/uint/long/ulong и Equal для bool.
+- [ ] Исключить лишние строки для постороннего типа, повтор уже выбранного Select и дублирование при двух сравнениях. Без необязательной строки не создавать физический маршрут. Без обязательной строки, при неверном варианте, отрицательной задержке или II вне 1…32 ожидать отказ. Сверить прежние входы StaScheduleInput и отсутствие дополнительных операций в STA. Измеренные параметры и независимые векторы Actual8080 остаются за владельцами цели и SEM1/SEM2.
+
+## C563 · FG-05/06 · A18 · Synthetic/NotRun
+
+Редактор Codex Core. SourceReviewed на `ac57510ca6c49f03bc13dd036ac6acc26f94ab2b` с локальными C560–C563. [Передача](roadmap/RepairPlan/handoff-core-hb.md#cw-c563-alloc--fg-0506-a18--proposed). SHA-256 по рабочим файлам
+
+- BehavioralScheduleFunctionalUnitCatalog.cs `3DE054FDE804F555BC7EE56000EB2DD164877589E4C519CEB5E325B5AEF15EC4`
+- Cpu8080P0FunctionalUnitCatalog.cs `61623DD96F8E68BC9493ED1E832B2023A2F3F07E30A8C066D617855034C3FE8F`
+- HardwareVariantCompiler.cs `6682800273B38281752FC6069AE79DDBAD9C4561F4A85F502A1EFAD1A2AD764D`
+- ScheduleAllocationCatalog.cs `202A8CAC175BFCEE3D15A429B848D212A93C374BBC3BD16CBFA301419F45A027`
+
+BuildConfirmed для `dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -v:q` (0 ошибок, 1534 предупреждения с Verification, финальная сборка 1048) и `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` (0 ошибок, 1144 предупреждения).
+
+- [ ] Core Orchestration. Для C562 вызвать `CompileWithCatalogAsync(graph, request, new Cpu8080P0AllocationCatalog(variant, target), token)` с явно пустыми Timing и Resources и закреплёнными параметрами цели. Сопоставить результат с CompileAsync при тех же развёрнутых строках и идентичном контексте. Проверить входные mux, выдачу, занятость, II, ключ архитектуры, сертификат, checkpoint и RTL. Отдельно проверить разрешение прежнего имени типа результата из Roslyn через перенаправление в Verification.
+- [ ] Два корня с общим ресурсом должны получить одну строку ёмкости. При конфликте параметров, дубле в одном корне, пропуске требуемой сигнатуры, неизвестном ресурсе, смешении каталога с явными строками, превышении 128/32 или неверных pins ожидать отказ. При изменении параметров исключить повторное использование прежнего сертификата. Сверить отмену, неизменность источника и сохранение CandidateOnly. CLI, runtime, qualification NotRun.

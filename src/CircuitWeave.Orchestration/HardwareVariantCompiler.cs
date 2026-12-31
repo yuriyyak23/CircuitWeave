@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification.Scheduling;
 
@@ -478,7 +479,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
     }
 
-    private void ValidateVariant(HardwareSemanticGraph graph, HardwareVariantRequest request, bool discover)
+    private void ValidateVariant(HardwareSemanticGraph graph, HardwareVariantRequest request, bool discover,
+        bool pendingCatalog = false)
     {
         HardwareScheduleRequest c = request.Constraints;
         static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
@@ -495,7 +497,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             string.IsNullOrWhiteSpace(request.Target.Family) || string.IsNullOrWhiteSpace(request.Target.Backend) ||
             request.Target.ToolchainDigest is { } backend && !Pin(backend) ||
             !Pin(request.ProducerImageSha256) || !Pin(request.ProducerSourceSnapshotSha256) ||
-            request.Policy != "CandidateOnly" || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
+            request.Policy != "CandidateOnly" || c.Timing.IsDefault || c.Resources.IsDefault ||
+            c.Timing.IsEmpty != pendingCatalog || c.Resources.IsEmpty != pendingCatalog ||
             c.Timing.Length > 128 || c.Resources.Length > 32 || c.AdditionalResults.IsDefault ||
             c.AdditionalResults.Length > 15 || c.Timing.Any(t => t is null) || c.Resources.Any(r => r is null) ||
             c.AdditionalResults.Any(r => r is null || !Name(r.OutputPort) || !Bits(r.ResetBits)) ||
@@ -528,8 +531,22 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     /// Concurrent execution requires a concurrency-safe scheduler, emitter and
     /// checkpoint callbacks. External solving and the separate schedule store
     /// retain their serial ownership contract. Each result owns its invocation.</summary>
-    public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantBatchAsync(
+    public IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantBatchAsync(
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants, int maximumConcurrency,
+        CancellationToken token = default) =>
+        CompileBatchCoreAsync(graph, variants, default, maximumConcurrency, token);
+
+    /// <summary>Bind each variant's target once, serially, before batch preflight or any solver work.</summary>
+    public IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantBatchWithCatalogAsync(
+        HardwareSemanticGraph graph,
+        ImmutableArray<(HardwareVariantRequest Request, IScheduleAllocationCatalog Catalog)> variants,
+        int maximumConcurrency, CancellationToken token = default) =>
+        CompileBatchCoreAsync(graph, default, variants, maximumConcurrency, token);
+
+    private async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileBatchCoreAsync(
+        HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
+        ImmutableArray<(HardwareVariantRequest Request, IScheduleAllocationCatalog Catalog)> catalogVariants,
+        int maximumConcurrency,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(graph);
@@ -538,6 +555,26 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         if (maximumConcurrency > 1 && (solve is not null || store is not null))
             throw new InvalidDataException("Parallel variants require supplied certificates or stage checkpoints and no separate schedule store.");
         token.ThrowIfCancellationRequested();
+        if (!catalogVariants.IsDefault)
+        {
+            if (catalogVariants.Length is < 1 or > 64)
+                throw new InvalidDataException("A catalog batch requires between one and 64 variants.");
+            // Validate every envelope before exposing even the first projection.
+            foreach (var (request, catalog) in catalogVariants)
+            {
+                token.ThrowIfCancellationRequested();
+                if (request?.Constraints is null || catalog is null)
+                    throw new InvalidDataException("Missing variant, schedule constraints or allocation catalog.");
+                ValidateVariant(graph, request, discover: false, pendingCatalog: true);
+            }
+            var bound = ImmutableArray.CreateBuilder<HardwareVariantRequest>(catalogVariants.Length);
+            foreach (var (request, catalog) in catalogVariants)
+            {
+                var constraints = BindCatalog(graph, request.Constraints, catalog, token);
+                bound.Add(request with { Constraints = constraints });
+            }
+            variants = bound.MoveToImmutable();
+        }
         if (variants.IsDefaultOrEmpty || variants.Length > 64)
             throw new InvalidDataException("A variant set requires between one and 64 variants.");
         foreach (HardwareVariantRequest request in variants)
@@ -588,6 +625,60 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareVariantRequest request, CancellationToken token = default) =>
         CompileCoreAsync(graph, request, null, token);
 
+    /// <summary>Derives all scheduling rows from the admitted roots before normal validation and checkpoint lookup.</summary>
+    public Task<CompilationResult<HardwareVariantResult>> CompileWithCatalogAsync(HardwareSemanticGraph graph,
+        HardwareVariantRequest request, IScheduleAllocationCatalog catalog, CancellationToken token = default) =>
+        CompileCoreAsync(graph, request, null, token, catalog: catalog ?? throw new ArgumentNullException(nameof(catalog)));
+
+    private static HardwareScheduleRequest BindCatalog(HardwareSemanticGraph graph, HardwareScheduleRequest constraints,
+        IScheduleAllocationCatalog catalog, CancellationToken token)
+    {
+        if (graph.Sources.IsDefaultOrEmpty || graph.Sources.Length > 16)
+            throw new InvalidDataException("Catalog scheduling requires one to sixteen admitted roots.");
+
+        var timing = new SortedDictionary<string, ScheduleOperationTimingBinding>(StringComparer.Ordinal);
+        var resources = new SortedDictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        foreach (var source in graph.Sources)
+        {
+            token.ThrowIfCancellationRequested();
+            if (source is not { Projection: { } projection, Refusal: null })
+                throw new InvalidDataException("Catalog scheduling requires an admitted projection for each root.");
+            // A provider must not be able to mutate lists backing the admitted graph.
+            var rows = catalog.BindForAllocation(projection with
+            {
+                Operations = projection.Operations.Select(op => op with
+                    { OperandValueIds = op.OperandValueIds.ToImmutableArray() }).ToImmutableArray(),
+                InputValueIds = projection.InputValueIds.ToImmutableArray(),
+                ReturnValueIds = projection.ReturnValueIds.ToImmutableArray(),
+                InputArgumentOrdinals = projection.InputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
+            });
+            if (rows is null || !rows.Accepted || rows.TimingBindings.IsDefaultOrEmpty ||
+                rows.TimingBindings.Length > 128 || rows.Resources.IsDefaultOrEmpty || rows.Resources.Length > 32)
+                throw new InvalidDataException(rows?.Refusal ?? "Missing or oversized allocation catalog rows.");
+            // Validate each root in isolation before merging. Otherwise a row
+            // from another root could hide missing timing, even on a BIR stop.
+            var checkedRoot = ScheduleProblemBuilder.BuildStraightLinePure(projection,
+                constraints.ClockPort, constraints.PeriodPicoseconds, rows.TimingBindings, rows.Resources);
+            if (!checkedRoot.Accepted)
+                throw new InvalidDataException(checkedRoot.Refusal ?? "Invalid catalog projection.");
+            var localResources = rows.Resources.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var row in rows.Resources)
+            {
+                if (resources.TryGetValue(row.Id, out var previous) && previous != row)
+                    throw new InvalidDataException("Conflicting catalog resource.");
+                resources[row.Id] = row;
+            }
+            foreach (var row in rows.TimingBindings)
+            {
+                if (row.RequiredResourceId is not { } pool || !localResources.Contains(pool) ||
+                    timing.TryGetValue(row.Signature, out var previous) && previous != row)
+                    throw new InvalidDataException("Unbound or conflicting catalog timing.");
+                timing[row.Signature] = row;
+            }
+        }
+        return constraints with { Timing = [.. timing.Values], Resources = [.. resources.Values] };
+    }
+
     /// <summary>Discover the deepest compatible ancestor through HWIR. Explicit
     /// solvers always run. A supplied certificate restricts matches to that exact
     /// schedule. Without either source a unique retained schedule is required.</summary>
@@ -595,8 +686,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareVariantRequest request, CancellationToken token = default) =>
         CompileCoreAsync(graph, request, null, token, discover: true);
 
+    /// <summary>Discover compatible checkpoints only after resolving the target catalog.</summary>
+    public Task<CompilationResult<HardwareVariantResult>> CompileCompatibleWithCatalogAsync(
+        HardwareSemanticGraph graph, HardwareVariantRequest request, IScheduleAllocationCatalog catalog,
+        CancellationToken token = default) =>
+        CompileCoreAsync(graph, request, null, token, discover: true,
+            catalog: catalog ?? throw new ArgumentNullException(nameof(catalog)));
+
     private async Task<CompilationResult<HardwareVariantResult>> CompileCoreAsync(HardwareSemanticGraph graph,
-        HardwareVariantRequest request, BatchBir? batchSemantic, CancellationToken token, bool discover = false)
+        HardwareVariantRequest request, BatchBir? batchSemantic, CancellationToken token, bool discover = false,
+        IScheduleAllocationCatalog? catalog = null)
     {
         token.ThrowIfCancellationRequested();
         Guid invocation = Guid.NewGuid();
@@ -617,6 +716,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { StopAfter = request.StopAfter, ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin, PhysicalBindings = bindings }).BindResult();
         try
         {
+            if (catalog is not null)
+            {
+                ValidateVariant(graph, request, discover, pendingCatalog: true);
+                c = BindCatalog(graph, c, catalog, token);
+                request = request with { Constraints = c };
+            }
             if (batchSemantic is null) ValidateVariant(graph, request, discover);
             stages = batchSemantic?.Prefix ?? SemanticStages(graph);
 
