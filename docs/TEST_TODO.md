@@ -4783,3 +4783,17 @@ SHA-256 C614.
 - ProcessOpSourceBinding.cs BE23760386B793D1B32E222616588C7BDFBE7BB11B5E0D131D75F22E353A12B1
 - StepMemoryBirProjection.cs E56964DE4E81B2CDF33B04F17A0139E192B823913D05AB21EC08E2098EEBC761
 - StepSourceBinding.cs 853DD037AB8FBC6B831FCFF40ED61D53F6AE06277434DE9BC58B3B20205BA391
+
+## C615 · Whole CPU · Dual HWIR replay
+
+FG-00/14. Codex Core Orchestration/CLI. HEAD dfc9ce087c6b399b889d34edaf40e30ef16c2403 плюс C615. SourceReviewed и BuildConfirmed для `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q` (0 ошибок, 6224 предупреждения). Тесты не создавались и не запускались. Исполнение, обмен и квалификация NotRun.
+
+- [ ] Core Verification, после C550–C554. Открыть в новом процессе checkpoint C610–C614 с независимыми pins. Сопоставить результаты каждой HWIR схемы с CPU state/Step trace по retirements, PC, A, циклам, последовательности bus effects и версиям образа. Повторить `pipeline inspect-cpu-runtime` с RTL capture и без него. Для прежних отчётов проверить v1/v2 layout, общий CandidateOnly статус и отсутствие обязательного RTL в режиме v1.
+- [ ] Независимо подменить shared HWIR bytes/pin, shared invocation, source trace и последний digest образа. Ожидать отказ до JSON, со штатной ошибкой checkpoint для HWIR и с FG-CPU-WINDOW-RUNTIME для состояния и трассы. Handoff Host/Linux и квалификация требуют отдельных входов.
+- FG-05/06, source review. При RAM latency L, interval II и operand latency 2 календарь назначает запросы на II и 2II. С требованием завершённого fetch перед low issue получается II >= L+3, и ранняя выдача high issue до low response недостижима. Изменения календаря отложены до доказанного чистого вычисления PC+1 с резервированием operand ADD16 и на NOP. Владелец Core Scheduling.
+
+SHA-256 C615.
+- CpuWindowRuntimeInspect.cs 776660E6F1A0B1203CA358297863A1FC9D7A329746277C1FBA01637278E66C35
+- CpuWindowCheckpointContracts.cs 8FAA6354E21465D47B3FF9A22EE578280B7DFCD383248392FF88864181D31A18
+- CpuWindowCheckpointReader.cs DF4E8EED9B4BF44451A1DA1C0DB47AE26886B5624FFCC51165F5554415268A60
+- CpuWindowCheckpointStore.cs BEF556A9ED27DDB6BEC70305837F0044A0E4F36CD80F1304BAE85326D0EB24E6

@@ -42,7 +42,7 @@ public static class CpuWindowCheckpointStore
             Capture(dedicated, dedicatedPlan, pins.Dedicated), Capture(shared, sharedPlan, pins.Shared));
         var payload = CpuWindowCheckpointCodec.Encode(checkpoint, token);
         var frozen = CpuWindowCheckpointCodec.Decode(payload, token);
-        var (replayed, _) = CpuWindowCheckpointReader.Replay(frozen, pins, token);
+        var (replayed, _, _) = CpuWindowCheckpointReader.Replay(frozen, pins, token);
         var graph = BuildGraph(replayed, token);
 
         token.ThrowIfCancellationRequested();
@@ -73,7 +73,7 @@ public static class CpuWindowCheckpointStore
         RenewIfRequired(store, token);
         var retained = store.Open(manifestSha256, token);
         var checkpoint = CpuWindowCheckpointCodec.Decode(retained.Payload, token);
-        var (replayed, observations) = CpuWindowCheckpointReader.Replay(checkpoint, expected, token);
+        var (replayed, observations, sharedObservations) = CpuWindowCheckpointReader.Replay(checkpoint, expected, token);
         RequireGraph(retained.Graph, BuildGraph(replayed, token));
         token.ThrowIfCancellationRequested();
         Recheck(store, manifestSha256, token);
@@ -86,7 +86,10 @@ public static class CpuWindowCheckpointStore
             ImmutableArray.CreateRange(replayed.StepSource),
             replayed.Frames.Select(frame => new CpuWindowRetainedFrameSnapshot(
                 ImmutableArray.CreateRange(frame.CanonicalBir),
-                frame.EffectMap is { } map ? ImmutableArray.CreateRange(map) : ImmutableArray<byte>.Empty)).ToImmutableArray());
+                frame.EffectMap is { } map ? ImmutableArray.CreateRange(map) : ImmutableArray<byte>.Empty)).ToImmutableArray())
+        {
+            SharedObservations = sharedObservations
+        };
     }
 
     /// <summary>Recheck the content address and current retained lease after any downstream replay.</summary>

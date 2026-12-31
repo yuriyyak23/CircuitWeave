@@ -10,7 +10,8 @@ namespace CircuitWeave.Orchestration;
 
 internal static class CpuWindowCheckpointReader
 {
-    internal static (CpuWindowCheckpoint Checkpoint, ImmutableArray<CpuWindowFrame> Observations) Replay(CpuWindowCheckpoint checkpoint,
+    internal static (CpuWindowCheckpoint Checkpoint, ImmutableArray<CpuWindowFrame> Observations,
+        ImmutableArray<CpuWindowFrame> SharedObservations) Replay(CpuWindowCheckpoint checkpoint,
         CpuWindowCheckpointPins expected, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -137,7 +138,7 @@ internal static class CpuWindowCheckpointReader
                 "Observed bus trace differs from independent architectural replay.");
             token.ThrowIfCancellationRequested();
             return (checkpoint with { InitialImage = image, StepSource = source, Frames = frames,
-                Dedicated = dedicated, Shared = shared }, observedA);
+                Dedicated = dedicated, Shared = shared }, observedA, observedB);
         }
         catch (OperationCanceledException) { throw; }
         catch (InvalidDataException) { throw; }

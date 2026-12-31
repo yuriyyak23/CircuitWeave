@@ -80,6 +80,9 @@ internal static partial class CpuWindowInspectCommand
                 CpuWindowRuntimeEvidence.Compare(pins.AttemptId, pins.RequestSha256, pins.SnapshotSha256,
                     snapshot.InitialImage, frames, initial, options["--runtime-state-sha256"], trace, token);
             int totalCycles = Compare(snapshot.Observations);
+            if (Compare(snapshot.SharedObservations) != totalCycles)
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-HWIR",
+                    "The dedicated and shared HWIR must match the same source retirements and cycle total.");
             object? rtlObservations = null;
             if (includeRtl)
             {

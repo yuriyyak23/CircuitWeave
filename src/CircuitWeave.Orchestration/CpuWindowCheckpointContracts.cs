@@ -30,4 +30,8 @@ public sealed record CpuWindowRetainedFrameSnapshot(ImmutableArray<byte> Canonic
 public sealed record CpuWindowCheckpointSnapshot(CpuWindowCheckpointHandle Handle,
     CpuWindowVariantSnapshot Dedicated, CpuWindowVariantSnapshot Shared,
     ImmutableArray<CpuWindowFrame> Observations, ImmutableArray<byte> InitialImage,
-    ImmutableArray<byte> StepSource, ImmutableArray<CpuWindowRetainedFrameSnapshot> Frames);
+    ImmutableArray<byte> StepSource, ImmutableArray<CpuWindowRetainedFrameSnapshot> Frames)
+{
+    /// <summary>Retirements independently observed from the shared HWIR during cold replay.</summary>
+    public ImmutableArray<CpuWindowFrame> SharedObservations { get; init; }
+}

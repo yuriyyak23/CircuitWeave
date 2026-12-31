@@ -3724,3 +3724,11 @@ C569 · WriterReady внутри Core. Редактор Codex Core Roslyn. Об�
 ### CW-C614-WHOLE-CPU v1 · Core source path
 
 Редактор Codex Core Roslyn. Общий выбор вызовов для Step, STA BIR, NOP admission и standalone ProcessOp. Reader использует точный span и прежние pins. Новый способ записи switch подключён внутри Core. Внешний writer и схема прежние. SourceReviewed, CLI BuildConfirmed. CandidateOnly. Обмен, выполнение и квалификация NotRun. [C614](../../TEST_TODO.md#c614--whole-cpu--processop-dispatch).
+
+### CW-C615-WHOLE-CPU v1 · Proposed
+
+Редактор Codex Core Orchestration/CLI/Scheduling. FG-00/05/06/14. HEAD 2841af3f584ffc382a34d6a41f9594938c3e8c46 плюс C611–C614. Заняты CpuWindowCheckpoint{Contracts,Reader,Store}, CSharpHlsCompileService.CpuWindow, CpuWindowRuntimeInspect, CpuWindow{Contracts,Schedule}. Холодный reader сохраняет оба потока HWIR из той же попытки, runtime сверяет оба с независимо закреплёнными state и trace (2…64 кадра). В календаре отдельного operand ADD16 возможна выдача старшего адреса до ответа младшего чтения при сохранении opcode readiness, занятости, latency и сериализации RAM. Checkpoint, JSON и внешние pins прежние. Штатные пути preview/retain и inspect-cpu-runtime. Для исполнения нужны CPU, target и Host/Linux.
+
+### CW-C615-WHOLE-CPU v1 · Core reader path
+
+Редактор Codex Core Orchestration/CLI. На HEAD dfc9ce087c6b399b889d34edaf40e30ef16c2403 холодный reader передаёт независимые наблюдения обоих HWIR в inspect-cpu-runtime. Выход CandidateOnly после проверки обоих потоков относительно закреплённых state/trace. Схема checkpoint и отчётов прежняя. BuildConfirmed, исполнение и обмен NotRun. Вариант ранней выдачи из Proposed недостижим при штатном RAM календаре, перенос в FG-05/06 с обязательным учётом спекулятивного резерва operand ADD16 для STA и NOP. [C615](../../TEST_TODO.md#c615--whole-cpu--dual-hwir-replay).
