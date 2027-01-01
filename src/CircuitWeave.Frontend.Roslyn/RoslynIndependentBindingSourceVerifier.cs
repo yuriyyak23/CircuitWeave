@@ -375,9 +375,17 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                             Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                                 "Delegate call is not an admitted same-compilation immediate static target.");
                     }
+                    if (called.MethodKind == MethodKind.LocalFunction && !resolvedImmediate &&
+                        model.GetOperation(invocation, cancellationToken) is IInvocationOperation directCall &&
+                        ImmediateStaticDelegate.TryResolveDirectLocal(directCall, out var directTarget) &&
+                        SymbolEqualityComparer.Default.Equals(directTarget, called))
+                    {
+                        resolvedImmediate = true;
+                        needsBehavioralBoundary = true;
+                    }
                     if (called.MethodKind == MethodKind.LocalFunction && !resolvedImmediate)
                         Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
-                            "Direct local-function calls are outside the immediate static delegate profile.");
+                            "The local call lacks an exact capture-free static target.");
                     Visit(called.OriginalDefinition);
                 }
             }

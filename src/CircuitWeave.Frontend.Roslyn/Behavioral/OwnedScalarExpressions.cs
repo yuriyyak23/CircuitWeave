@@ -1006,7 +1006,8 @@ internal static class OwnedScalarExpressions
                 if (ReferenceEquals(body, root) && isHandledRootIntrinsic?.Invoke(invocation) == true) continue;
                 bool immediate = ImmediateStaticDelegate.TryResolve(invocation, out var target);
                 IMethodSymbol method = immediate ? target : invocation.TargetMethod;
-                if (method.MethodKind == MethodKind.LocalFunction && !immediate)
+                if (method.MethodKind == MethodKind.LocalFunction && !immediate &&
+                    !ImmediateStaticDelegate.TryResolveDirectLocal(invocation, out _))
                     throw new BehavioralExpressionRefusalException("Local helper calls require an immediate owned static delegate.");
                 // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still
                 // remain in this traversal, so pure scalar helpers used to compute arguments are

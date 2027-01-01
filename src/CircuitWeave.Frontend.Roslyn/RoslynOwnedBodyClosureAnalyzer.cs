@@ -153,9 +153,17 @@ public sealed class RoslynOwnedBodyClosureAnalyzer
                         immediateLocalTargets.Add(exactTarget.OriginalDefinition);
                     target = exactTarget;
                 }
+                if (target.MethodKind == MethodKind.LocalFunction &&
+                    model.GetOperation(invocation, cancellationToken) is IInvocationOperation directCall &&
+                    ImmediateStaticDelegate.TryResolveDirectLocal(directCall, out var directTarget) &&
+                    SymbolEqualityComparer.Default.Equals(directTarget, target))
+                {
+                    resolvedImmediate = true;
+                    immediateLocalTargets.Add(directTarget.OriginalDefinition);
+                }
                 if (target.MethodKind == MethodKind.LocalFunction && !resolvedImmediate)
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,
-                        "Direct local-function calls are outside the immediate static delegate profile.");
+                        "The local call lacks an exact capture-free static target.");
                 if (target.MethodKind == MethodKind.DelegateInvoke || target.IsVirtual ||
                     target.IsAbstract || target.IsOverride || target.IsGenericMethod)
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,

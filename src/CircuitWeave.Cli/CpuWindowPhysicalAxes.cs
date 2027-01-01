@@ -48,11 +48,21 @@ internal static class CpuWindowPhysicalAxes
             if (Digest(Target(a)) != Digest(Target(b)))
                 throw Refuse("Compiler input comparison requires the same target.");
 
-            var beforeSchedule = a.Schedules[0] ?? throw Refuse("Missing initial schedule.");
-            var afterSchedule = b.Schedules[0] ?? throw Refuse("Missing initial schedule.");
-            if (!beforeSchedule.Problem.Dependences.SequenceEqual(afterSchedule.Problem.Dependences) ||
-                !beforeSchedule.Certificate.Assignments.SequenceEqual(afterSchedule.Certificate.Assignments))
-                throw Refuse("Compiler input comparison requires the same initial schedule mode and placements.");
+            if (a.Schedules.Length != b.Schedules.Length)
+                throw Refuse("Compiler input comparison requires the same number of frame calendars.");
+            for (int i = 0; i < a.Schedules.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var previous = a.Schedules[i];
+                var current = b.Schedules[i];
+                if (previous is null && current is null) continue;
+                if (previous is null || current is null || previous.RetirementCycle != current.RetirementCycle ||
+                    (previous.Problem with { BirIntent = null }).ComputeDigest(token) !=
+                    (current.Problem with { BirIntent = null }).ComputeDigest(token) ||
+                    !previous.Certificate.Assignments.SequenceEqual(current.Certificate.Assignments) ||
+                    !previous.Calendar.SequenceEqual(current.Calendar))
+                    throw Refuse($"Compiler input comparison requires the same target and calendar at frame {i}.");
+            }
         }
     }
 

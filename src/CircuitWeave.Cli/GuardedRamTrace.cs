@@ -58,7 +58,9 @@ internal static class GuardedRamTrace
         Require(first.Commits == second.Commits && first.Writes == second.Writes &&
             first.Path.SequenceEqual(second.Path) &&
             first.Coverage.SequenceEqual(second.Coverage), "Logical progress or lane coverage differs.");
-        Require(first.Coverage.Contains(7), "One shared lane must exercise each writer and both guards false.");
+        int? probeBank = sharedRtl?.ProbeBank;
+        Require(lanes.Where((lane, i) => first.Coverage[i] == 7 && (probeBank is null || lane.Bank == probeBank)).Any(),
+            "One shared lane in the selected bank must exercise each writer and both guards false.");
         return new
         {
             transactions = input.Transactions.Length, first.Commits, first.Writes,
@@ -85,7 +87,8 @@ internal static class GuardedRamTrace
         var stores = (sourceOrder ? writesInPlan : writesInPlan.OrderBy(a => a.Bank).ThenBy(a => a.Order))
             .ToLookup(a => a.Phase);
         ulong expectedResult = 0;
-        void Edge(bool reset, bool enable, ulong[] inputs, ulong? completion = null)
+        void Edge(bool reset, bool enable, ulong[] inputs, ulong? completion = null,
+            IReadOnlyList<Store>? writesAtCommit = null)
         {
             if (++edges > MaximumEdges)
                 throw new InvalidDataException("FG11-GUARDED-TRACE: Physical edge budget exceeded.");
@@ -93,7 +96,7 @@ internal static class GuardedRamTrace
             if (reset) expectedResult = 0;
             else if (enable && trace.Reference.Logical.OutValid)
                 expectedResult = completion ?? throw new InvalidDataException("FG11-GUARDED-TRACE: Unexpected completion.");
-            rtl?.Add(reset, enable, inputs, trace.Reference.Logical.OutValid, expectedResult);
+            rtl?.Add(reset, enable, inputs, trace.Reference.Logical.OutValid, expectedResult, writesAtCommit);
         }
 
         // Check reset dominance on a launched, unfinished transaction. The first
@@ -104,6 +107,7 @@ internal static class GuardedRamTrace
         foreach (var transaction in transactions)
         {
             var idleInputs = new ulong[transaction.Inputs.Length];
+            var writesByStep = rtl?.ProbeBank is not null ? transaction.Writes.ToLookup(w => w.Step) : null;
             Edge(false, true, transaction.Inputs);
             path.Add(0);
             int step = 0, index = 0;
@@ -111,7 +115,10 @@ internal static class GuardedRamTrace
             {
                 var before = trace.Reference;
                 Edge(false, false, idleInputs);
-                Edge(false, true, idleInputs, transaction.ResultBits);
+                var writesAtCommit = writesByStep is not null && before.Phase <= allocation.Phases.Length
+                    ? writesByStep[step + 1].ToArray()
+                    : null;
+                Edge(false, true, idleInputs, transaction.ResultBits, writesAtCommit);
                 if (before.Phase > allocation.Phases.Length) continue;
                 path.Add(before.Phase);
                 step++;

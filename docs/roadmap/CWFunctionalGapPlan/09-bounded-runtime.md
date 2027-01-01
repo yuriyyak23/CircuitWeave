@@ -67,3 +67,29 @@ SourceReviewed. Acceptance and external execution NotRun. [Resolver](../../../sr
 The structured scalar helper planner treats a proven direct `System.Array.Empty<T>()` shape query as total when planning branches and returns. `OwnedScalarExpressions.Total` skips only the exact query subtree after the shared resolver proves the framework method, scalar element type and supported constant axis. Other expressions retain their existing effect and fault checks. Stored arrays, element reads, escaping values and unsupported queries remain outside the profile. The normal scalar lowering emits the same typed shape constants.
 
 SourceReviewed. Acceptance and external execution NotRun. [Planner](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs) · [Очередь](../../TEST_TODO.md#fg-16--framework-empty-array-structured-helpers).
+
+## FG-16 · Constant zero initialized array
+
+Fresh and exact owned-local SZ arrays with a constant Int32 extent from 1 through 256 and no initializer use the bounded zero-array projection. Shape queries use the extent and proven in-bounds element reads produce typed zero. The local binding retains exact symbol identity and the captured extent. Aliases, escape, writes and ref/out remain rejected. Nonempty explicit initializers retain the previous constant-table path. No physical memory is materialized.
+
+SourceReviewed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--constant-zero-initialized-array).
+
+## FG-16 · Initialized SZ table Int64 shape
+
+Fresh and exact owned-local nonempty rank-1 SZ constant tables admit `LongLength` and `GetLongLength(0)` on the exact built-in `System.Array` receiver. The existing table validator checks the constant initializer and bounded shape. The scalar consumer emits the length as Int64 and preserves the original initializer values for element lookups. Local ownership checks still reject aliases, escape, writes and ref/out. Jagged arrays, other axes and receiver-breaking casts are outside this Int64 profile.
+
+SourceReviewed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs) · [Ownership](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.Shape.cs) · [Очередь](../../TEST_TODO.md#fg-16--initialized-sz-table-int64-shape).
+
+## FG-16 · Initialized rectangular Int64 shape
+
+Fresh and exact owned-local rectangular constant tables of rank 2 through 4 admit built-in `System.Array.LongLength` and `GetLongLength(axis)`. The existing shape validator proves every dimension and constant initializer, with at most 256 elements in total. `GetLongLength` requires an explicit constant Int32 axis in `0..rank-1`. The scalar consumer emits the total or selected dimension as Int64. Exact local ownership and no-alias, no-escape, no-write checks remain in force. Jagged arrays, dynamic or invalid axes and receiver-breaking casts remain outside this profile.
+
+SourceReviewed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs) · [Ownership](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.Shape.cs) · [Очередь](../../TEST_TODO.md#fg-16--initialized-rectangular-int64-shape).
+
+## FG-15 · Direct static local helper
+
+The scalar behavioral profile admits direct calls to a static local function declared in the top-level block of the same ordinary method. The resolver binds the exact same-tree symbol and lexical owner, with one source declaration and supported scalar by-value arguments and result. The owned closure rejects recursion, nested local owners, escapes and captures. Existing helper substitution evaluates arguments in source order and binds them by ordinal. Immediate static delegate support remains available.
+
+The ordinary `csharp-hls produce` path and independent `pipeline qualified-candidate` consumer use the same source-owned closure. No credentials or external capture are required for source admission. Project graph and general delegate dispatch remain outside this profile.
+
+SourceReviewed, Release CLI BuildConfirmed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Queue](../../TEST_TODO.md#fg-15--direct-static-local-helper).

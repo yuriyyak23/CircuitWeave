@@ -9,13 +9,23 @@ namespace CircuitWeave.Backend.Circt;
 /// <summary>CIRCT is a versioned interchangeable backend, never the authority for C# semantics.</summary>
 public sealed class CirctMlirLowerer : IHardwareMlirLowerer
 {
+    /// <summary>Lower a bounded, emission-only observer of one guarded RAM bank.</summary>
+    public HardwareMlirModule LowerGuardedRamProbeToMlir(HwValidatedDesign design, HardwareBackendOptions options,
+        int bank, int cells, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(design);
+        ArgumentNullException.ThrowIfNull(options);
+        return new ClockedSeqCirctMlirLowerer().LowerGuardedRamProbeToMlir(design, options, bank, cells, token);
+    }
+
     public HardwareMlirModule LowerToMlir(HwValidatedDesign design,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(design);
         ArgumentNullException.ThrowIfNull(options);
         if (design.Design?.Toolchain.HardwareLanguageProfile is
-            "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset)
+            "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.TransactionFsm or
+            HwClockedProfiles.FixedPipeline)
             return new ClockedSeqCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
         return new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
     }

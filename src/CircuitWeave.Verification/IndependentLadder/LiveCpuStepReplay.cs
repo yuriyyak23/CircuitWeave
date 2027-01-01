@@ -28,7 +28,7 @@ public static class LiveCpuStepReplay
 
     public static bool SupportsBusProfile(string? profile) => profile is
         "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
-        or "reset-stale-fetch" or "store-stall";
+        or "reset-stale-fetch" or "store-stall" or "early-high-response";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -69,6 +69,8 @@ public static class LiveCpuStepReplay
             throw new VerificationRefusal("FG03-LIVE-STEP", "Missing memory port profile.");
         int latency = memoryPort.ReadLatencyCycles;
         Require(latency is >= 0 and <= 30, "Unsupported read latency.");
+        if (profile == "early-high-response")
+            Require(latency > 0, "An early high-byte response requires positive memory latency.");
         byte[] image = initialImage.ToArray();
         static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         var state = requiredOutputs.Keys.ToImmutableDictionary(name => name, _ => 0UL, StringComparer.Ordinal);
@@ -174,13 +176,14 @@ public static class LiveCpuStepReplay
         static bool SameOutputs(IReadOnlyDictionary<string, ulong> left, IReadOnlyDictionary<string, ulong> right) =>
             left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out ulong value) && value == pair.Value);
 
-        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile, bool selected = true, byte? late = null)
+        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile,
+            bool selected = true, byte? late = null, bool localOnly = false)
         {
             var probe = new Dictionary<string, ulong>(StringComparer.Ordinal)
             {
                 ["start"] = 0, ["response_valid"] = valid, ["read_data"] = data
             };
-            bool capture = recording && !capturedProbe && profile == probeProfile && selected;
+            bool capture = recording && !capturedProbe && profile == probeProfile && selected && !localOnly;
             var held = capture ? Evaluate(probe, false, false, state) :
                 graph.Evaluate(state, probe, enabled: false, reset: false, token);
             Require(state.All(pair => held[pair.Key] == pair.Value),
@@ -284,6 +287,7 @@ public static class LiveCpuStepReplay
 
             var reads = ImmutableArray.CreateBuilder<StaOracleRead>(3);
             StaOracleWrite? write = null;
+            bool postStoreObserved = false;
             var responses = new Dictionary<int, byte>();
             bool checkedUnsolicitedResponse = false;
             byte dispatchedOpcode = image[pc];
@@ -344,6 +348,16 @@ public static class LiveCpuStepReplay
                 bool valid = responses.Remove(cycle, out byte data);
                 // Probe from the same pre-edge state. Only the normal edge below
                 // advances the trace or commits a store to the image.
+                if (profile == "early-high-response" && !capturedProbe && staBranch &&
+                    cycle == highSlot + latency - 1)
+                {
+                    Require(!valid && state["write"] == 0 && write is null && reads.Count == 3 &&
+                        reads[2].Address == unchecked((ushort)(pc + 2)) &&
+                        responses.TryGetValue(cycle + 1, out byte earlyData) &&
+                        earlyData == reads[2].Value && earlyData == image[reads[2].Address],
+                        "An early response requires the outstanding high byte and no due response or store.");
+                    RequireResponseFault(1, reads[2].Value, i, cycle, "early-high-response", late: reads[2].Value);
+                }
                 if (valid)
                 {
                     bool lateHigh = profile == "late-high-response" && staBranch && cycle == highSlot + latency;
@@ -354,6 +368,16 @@ public static class LiveCpuStepReplay
                     RequireResponseFault(0, data, i, cycle,
                         lateHigh ? "late-high-response" : "missing-fetch-response", lateHigh || cycle == latency,
                         lateHigh ? data : null);
+                    if (cycle == latency && profile == "unsupported-opcode" && !capturedProbe)
+                    {
+                        // Check the entire unsupported byte domain on isolated graph
+                        // evaluations. Only the existing 0xFF probe enters the bus trace.
+                        for (int opcode = 0; opcode <= byte.MaxValue; opcode++)
+                        {
+                            if (opcode is 0x00 or 0x32) continue;
+                            RequireResponseFault(1, (ulong)opcode, i, cycle, "unsupported-opcode", localOnly: true);
+                        }
+                    }
                     if (cycle == latency)
                         RequireResponseFault(1, 0xFF, i, cycle, "unsupported-opcode", true);
                 }
@@ -380,7 +404,7 @@ public static class LiveCpuStepReplay
                     Hold();
                     inputs["response_valid"] = inputs["read_data"] = 0;
                 }
-                bool afterStore = profile == "post-store-response" && i == 0 && write is not null;
+                bool afterStore = profile == "post-store-response" && !capturedProbe && write is not null;
                 ImmutableDictionary<string, ulong>? clean = null;
                 ImmutableDictionary<string, ulong>? cleanHeld = null;
                 if (afterStore)
@@ -391,7 +415,7 @@ public static class LiveCpuStepReplay
                     clean = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
                     inputs["response_valid"] = 1;
                     inputs["read_data"] = reads[2].Value;
-                    capturedProbe = true;
+                    postStoreObserved = true;
                 }
                 if (busyStart)
                 {
@@ -431,6 +455,7 @@ public static class LiveCpuStepReplay
                 if (state["retired"] == 1) break;
             }
 
+            if (postStoreObserved) capturedProbe = true;
             var expected = witness.Frames[i];
             var observedReads = reads.ToImmutable();
             string after = Hash(image);

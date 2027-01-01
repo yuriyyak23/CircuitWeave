@@ -83,6 +83,8 @@ public sealed partial class CSharpHlsCompileService
         var root = bindings.Roots.Single();
         var replay = FixedPointPipelineReplay.Replay(hwir, vectors.HwirSha256, admission.Profile, admission.Fraction,
             root.Interface.Inputs[0].Name, root.Interface.Inputs[1].Name, root.Interface.Output.Name, vectors.Rows, token);
+        if (replay.Retired == 0)
+            throw new InvalidDataException("FG10-FIXED-REPLAY: Independent observations must include a retired transaction.");
         token.ThrowIfCancellationRequested();
         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
         {

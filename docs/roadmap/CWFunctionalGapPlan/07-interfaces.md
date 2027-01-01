@@ -33,3 +33,23 @@ SourceReviewed, Release CLI BuildConfirmed. Независимое исполн�
 ## T29/RW48 · Reset with stale fetch
 
 `pipeline preview-cpu-step --step-bus-plan reset-stale-fetch` требует положительную latency памяти. Fetch остаётся в ожидании при stall. Enabled reset отменяет его на слоте ответа, затем replay проверяет запоздалый ответ и дальнейший запуск. Для cold inspect нужны независимые `--expected` и `--expected-sha256`. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1).
+
+## FG-12 · Ответ после записи на всех разрешённых фронтах
+
+Для `post-store-response` replay повторяет старый старший байт с `response_valid=1` на каждом разрешённом фронте после принятой записи и до retirement. Состояние сравнивается с чистым переходом на том же фронте. При следующей инструкции повторный probe не запускается. Прежние схемы bus plan сохраняются.
+
+SourceReviewed, независимое исполнение NotRun. Владелец CPU предоставляет закреплённые request/image и oracle, владелец цели — timing/port profile, Host/Linux — захват с tool pins. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#fg-12--live-step-post-store-response).
+
+## FG-12/T29 · Unsupported opcode domain
+
+`pipeline preview-cpu-step --step-bus-plan unsupported-opcode` проверяет на копиях состояния все 254 байта кроме STA `0x32` и NOP `0x00`. Для каждого проверяются удержание при disabled edge, отказ без записи и retirement и сохранение отказа при повторном start. Внешняя трасса сохраняет прежний единственный probe `0xFF`. SourceReviewed, внешнее исполнение NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели закрепляет серийный календарь. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--unsupported-opcode-domain).
+
+## FG-12/T29 · Early high-byte response
+
+`pipeline preview-cpu-step --step-bus-plan early-high-response` требует положительную latency. На фронте перед ожидаемым ответом старшего байта replay проверяет отсутствие другого ответа и записи, затем предъявляет фактический байт памяти. Проверяются удержание при disabled edge, sticky fault при повторном start и ответе на штатном слоте, reset и повторный fetch. Чистый переход отдельно сохраняет архитектурную сверку. SourceReviewed, приёмка NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели закрепляет серийный календарь с положительной latency, Host/Linux предоставляет tool pins и захват. [Очередь](../../TEST_TODO.md#fg-12t29--early-high-byte-response).
+
+## FG-12/T29 · Native edge expectations
+
+`pipeline inspect-cpu-step-rtl` принимает пару `--expected <absolute-json> --expected-sha256 <pin>`. Схема `circuitweave.live-cpu-step-native-expectations/v1` связывает полный независимый сценарий с попыткой, request, CPU input, snapshot, expectation, профилем, HWIR, native RTL, plan, clock и top. Reader сверяет сценарий с повторно построенным планом и проверяет raw EXT03 capture и audits. Лимит файла 8 MiB, декодирования 160 000 JSON tokens. При наличии пары выдаётся inspection/v2 с SHA ожиданий и `independentObservation=Matched`. Прежний вызов без пары сохраняет inspection/v1 и сверку с планом.
+
+SourceReviewed, Release CLI BuildConfirmed. Приёмка NotRun. CPU/Host предоставляет независимо рассчитанные входы и Q всех фронтов, владелец цели закрепляет серийный календарь, Host/Linux предоставляет raw capture и pins инструментов. [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--native-edge-expectations).

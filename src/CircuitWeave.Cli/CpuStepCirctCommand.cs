@@ -43,7 +43,7 @@ internal static class CpuStepCirctCommand
                 files = [.. files, "--expected"];
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, required);
             string profile = options["--step-bus-plan"];
-            if (reopen && (profile is "parity-reset" or "reset-stale-fetch" or "store-stall") && !options.ContainsKey("--expected"))
+            if (reopen && (profile is "parity-reset" or "reset-stale-fetch" or "store-stall" or "early-high-response") && !options.ContainsKey("--expected"))
                 throw new InvalidDataException("The selected profile requires independently pinned clocked expectations.");
             if (!LiveCpuStepReplay.SupportsBusProfile(profile) ||
                 required.Any(key => key.EndsWith("-sha256", StringComparison.Ordinal) &&

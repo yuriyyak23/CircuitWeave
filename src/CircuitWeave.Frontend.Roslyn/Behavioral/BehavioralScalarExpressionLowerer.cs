@@ -1661,8 +1661,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             return LowerOwnedCall(target, invocation.Arguments, invocation.Type, sameStateReceiver: false,
                 delegateInvoke: invocation.TargetMethod);
 
-        if (invocation.TargetMethod.MethodKind == MethodKind.LocalFunction)
-            throw new BehavioralExpressionRefusalException("A local helper requires an immediate static delegate invocation.");
+        if (invocation.TargetMethod.MethodKind == MethodKind.LocalFunction &&
+            !ImmediateStaticDelegate.TryResolveDirectLocal(invocation, out _))
+            throw new BehavioralExpressionRefusalException("A local helper requires an exact capture-free static target.");
 
         return LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,
             invocation.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }

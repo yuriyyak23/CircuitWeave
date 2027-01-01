@@ -37,6 +37,18 @@ internal static class ClockedParityExport
                 "Export snapshot pin differs from the admitted input.");
             _ = Digest(export, "producerImageSha256");
             _ = Digest(export, "producerSourceSnapshotSha256");
+            bool guardedRam = export.TryGetProperty("guardedRam", out var ram);
+            if (guardedRam)
+            {
+                Require(audited && !export.TryGetProperty("liveStep", out _) && ram.ValueKind == JsonValueKind.Object &&
+                    ram.EnumerateObject().Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() == 5 &&
+                    ram.EnumerateObject().Count() == 5 &&
+                    Text(ram, "schema") == "circuitweave.ram-guarded-circt-context/v1" &&
+                    Text(ram, "side") is "shared" or "separate", "Invalid guarded RAM CIRCT context.");
+                _ = Digest(ram, "mlirReportSha256");
+                _ = Digest(ram, "pairPinsSha256");
+                _ = Digest(ram, "vectorsSha256");
+            }
             if (export.TryGetProperty("liveStep", out var liveStep))
             {
                 Require(audited && liveStep.ValueKind == JsonValueKind.Object &&
@@ -95,8 +107,10 @@ internal static class ClockedParityExport
             HwValidatedDesign validated = check.Validated!;
             Require(validated.CanonicalDigest == Digest(export, "canonicalDigest") &&
                 codec.Serialize(validated).AsSpan().SequenceEqual(hwir), "Canonical HWIR differs.");
+            bool transaction = design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
             Require(design.Modules is [var module] && module.Name == Text(export, "moduleName") &&
-                design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset,
+                (transaction ? audited && guardedRam && validated.TransactionFsm is not null :
+                    !guardedRam && design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset),
                 "Unsupported clocked design.");
 
             // The canonical codec sorts ports. Both exporters preserve the original
@@ -150,7 +164,7 @@ internal static class ClockedParityExport
         }
     }
 
-    private static void CheckAudit(JsonElement audit, string? stdoutSha)
+    internal static void CheckAudit(JsonElement audit, string? stdoutSha)
     {
         Require(audit.ValueKind == JsonValueKind.Object && audit.EnumerateObject().Select(p => p.Name)
             .Distinct(StringComparer.Ordinal).Count() == audit.EnumerateObject().Count(), "Duplicate tool audit fields.");
@@ -169,7 +183,7 @@ internal static class ClockedParityExport
         Require(record.DeterministicDigest == Digest(audit, "deterministicDigest"), "Tool audit digest differs.");
     }
 
-    private static void CheckInvocation(JsonElement audit, bool version, string executable, string workspace, string mlirSha)
+    internal static void CheckInvocation(JsonElement audit, bool version, string executable, string workspace, string mlirSha)
     {
         string replayed = CirctScalarCandidateEmitter.ReplayClockedAudit(version, executable, workspace, mlirSha,
             Digest(audit, "stdoutSha256"), Digest(audit, "stderrSha256"));

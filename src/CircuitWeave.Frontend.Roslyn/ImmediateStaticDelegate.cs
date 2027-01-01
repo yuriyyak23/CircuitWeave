@@ -8,6 +8,46 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Recognizes only a newly created, immediately invoked static method group.</summary>
 internal static class ImmediateStaticDelegate
 {
+    // Direct calls share the same closed, capture-free top-level local profile.
+    internal static bool TryResolveDirectLocal(IInvocationOperation invocation, out IMethodSymbol target)
+    {
+        target = null!;
+        if (invocation.Instance is not null || invocation.TargetMethod is not
+            { MethodKind: MethodKind.LocalFunction, IsStatic: true, IsGenericMethod: false,
+              IsAsync: false, IsExtern: false, ReturnsVoid: false, ReturnsByRef: false,
+              ReturnsByRefReadonly: false, DeclaringSyntaxReferences.Length: 1 } method ||
+            method.DeclaringSyntaxReferences[0].GetSyntax() is not LocalFunctionStatementSyntax
+                { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } syntax ||
+            syntax.SyntaxTree != invocation.Syntax.SyntaxTree || !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
+            invocation.SemanticModel is not { } model ||
+            !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax), method) ||
+            method.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } owner ||
+            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null ||
+            method.Parameters.Length != invocation.Arguments.Length ||
+            method.Parameters.Any(p => p.RefKind != RefKind.None ||
+                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)) return false;
+        // A sibling may call this function only from its own top-level static
+        // declaration in the very same ordinary method.
+        IMethodSymbol? caller = model.GetEnclosingSymbol(invocation.Syntax.SpanStart) as IMethodSymbol;
+        if (!SymbolEqualityComparer.Default.Equals(caller, owner) &&
+            !(caller is { MethodKind: MethodKind.LocalFunction, IsStatic: true, DeclaringSyntaxReferences.Length: 1 } &&
+              SymbolEqualityComparer.Default.Equals(caller.ContainingSymbol, owner) &&
+              caller.DeclaringSyntaxReferences[0].GetSyntax() is LocalFunctionStatementSyntax
+                  { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } callerSyntax &&
+              callerSyntax.SyntaxTree == syntax.SyntaxTree &&
+              callerSyntax.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+              SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(callerSyntax), caller)))
+            return false;
+        var seen = new HashSet<int>();
+        foreach (var argument in invocation.Arguments)
+            if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal } ||
+                (uint)formal.Ordinal >= (uint)method.Parameters.Length || !seen.Add(formal.Ordinal) ||
+                !SymbolEqualityComparer.Default.Equals(formal, method.Parameters[formal.Ordinal]) ||
+                !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type)) return false;
+        target = method;
+        return true;
+    }
+
     internal static bool TryResolve(IInvocationOperation invocation, out IMethodSymbol target)
     {
         target = null!;
@@ -98,20 +138,61 @@ internal static class ImmediateStaticDelegate
             declaration.Body is null || GetOwnedBody(model, syntax, token) is null)
             return false;
 
-        Stack<IOperation> pending = new Stack<IOperation>();
-        pending.Push(body);
-        while (pending.TryPop(out IOperation? operation))
+        // Follow only proven calls. A sibling declaration can be used solely
+        // from another reachable sibling, so a scan of the root alone is
+        // insufficient. Keep the same bounded, acyclic ownership contract.
+        HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> visited = new(SymbolEqualityComparer.Default);
+        int operations = 0;
+        bool Visit(IOperation root)
         {
-            token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(operation, body) &&
-                operation is ILocalFunctionOperation or IAnonymousFunctionOperation)
-                continue;
-            if (operation is IInvocationOperation invocation && TryResolve(invocation, out var target) &&
-                SymbolEqualityComparer.Default.Equals(target, local))
-                return true;
-            foreach (IOperation child in operation.ChildOperations)
-                pending.Push(child);
+            Stack<IOperation> pending = new();
+            pending.Push(root);
+            while (pending.TryPop(out IOperation? operation))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++operations > 16_384) return false;
+                if (!ReferenceEquals(operation, root) &&
+                    operation is ILocalFunctionOperation or IAnonymousFunctionOperation)
+                    continue;
+                if (operation is IMethodReferenceOperation reference && reference.Method.MethodKind == MethodKind.LocalFunction)
+                {
+                    IOperation receiver = reference;
+                    while (receiver.Parent is IParenthesizedOperation or IDelegateCreationOperation)
+                        receiver = receiver.Parent;
+                    if (receiver.Parent is not IInvocationOperation call || !TryResolve(call, out var method) ||
+                        !SymbolEqualityComparer.Default.Equals(method, reference.Method)) return false;
+                }
+                if (operation is IInvocationOperation invocation)
+                {
+                    bool immediate = TryResolve(invocation, out var target);
+                    if (!immediate && invocation.TargetMethod.MethodKind == MethodKind.LocalFunction &&
+                        !TryResolveDirectLocal(invocation, out target)) return false;
+                    if ((immediate || invocation.TargetMethod.MethodKind == MethodKind.LocalFunction) &&
+                        target.MethodKind == MethodKind.LocalFunction)
+                    {
+                        if (active.Contains(target)) return false;
+                        if (!visited.Contains(target))
+                        {
+                            if (visited.Count + active.Count >= 32 ||
+                                target.DeclaringSyntaxReferences is not [var site] ||
+                                site.SyntaxTree != model.SyntaxTree ||
+                                site.GetSyntax(token) is not LocalFunctionStatementSyntax
+                                    { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } targetSyntax ||
+                                GetOwnedBody(model, targetSyntax, token) is not { } targetBody)
+                                return false;
+                            active.Add(target);
+                            if (!Visit(targetBody)) return false;
+                            active.Remove(target);
+                            visited.Add(target);
+                        }
+                    }
+                }
+                foreach (IOperation child in operation.ChildOperations)
+                    pending.Push(child);
+            }
+            return true;
         }
-        return false;
+        return Visit(body) && visited.Contains(local);
     }
 }

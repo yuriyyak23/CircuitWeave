@@ -47,16 +47,20 @@ internal static partial class OwnedConstantLookup
         ReferenceEquals(property.Instance, receiver) && property.Arguments.IsEmpty &&
         property.Property is { Name: "LongLength", IsStatic: false, Type.SpecialType: SpecialType.System_Int64,
             ContainingType.SpecialType: SpecialType.System_Array } &&
-        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true };
+        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true } or
+            IArrayTypeSymbol { Rank: >= 2 and <= 4, IsSZArray: false };
 
     internal static bool IsLongDimensionReceiver(IInvocationOperation call, IOperation receiver) =>
-        ReferenceEquals(call.Instance, receiver) && receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true } &&
+        ReferenceEquals(call.Instance, receiver) &&
+        receiver.Type is IArrayTypeSymbol { Rank: >= 1 and <= 4 } array &&
+        (array.Rank == 1 ? array.IsSZArray : !array.IsSZArray) &&
         call.TargetMethod is { IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0,
             Name: "GetLongLength", ContainingType.SpecialType: SpecialType.System_Array,
             ReturnType.SpecialType: SpecialType.System_Int64,
             Parameters: [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }] } &&
         call.Arguments is [{ ArgumentKind: ArgumentKind.Explicit,
-            Value.ConstantValue: { HasValue: true, Value: 0 } }];
+            Value.Type.SpecialType: SpecialType.System_Int32, Value.ConstantValue: { HasValue: true, Value: int axis } }] &&
+        axis >= 0 && axis < array.Rank;
 
     internal static bool TryFreshBoundedQuery(IOperation operation,
         CancellationToken token, out IOperation extent, out BoundedArrayQuery query)
@@ -179,14 +183,14 @@ internal static partial class OwnedConstantLookup
             } creation ||
             RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
             dimension.Type?.SpecialType != SpecialType.System_Int32 ||
-            dimension.ConstantValue is { HasValue: true, Value: not 0 } ||
             creation.Initializer is not null &&
                 (creation.Initializer.ElementValues.Length != 0 ||
                  dimension.ConstantValue is not { HasValue: true, Value: 0 }))
             return false;
 
-        // An empty initializer contributes no evaluations. Only its exact constant
-        // zero extent may be projected, so nonempty tables retain their own path.
+        // An array without an initializer contains only typed default values.
+        // An explicit initializer is allowed only when it is empty and its extent
+        // is exactly zero, so nonempty tables retain their own path.
         int budget = 2048;
         if (!TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
             bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)

@@ -42,3 +42,9 @@ SourceReviewed, Release CLI BuildConfirmed. Replay исходников не в�
 Профиль `signed16-toward-zero-wrap` принимает два Int16, вычисляет точное произведение Int32, делит на положительную степень двойки при F=1..15 и сужает результат до Int16 в unchecked. Деление округляет к нулю. BIR вычисляет знаковую маску, формирует поправку и прибавляет её к произведению перед последним сдвигом. Core проверяет типы, зависимости и привязку операций к физическим FU.
 
 Replay выполняет закреплённый HWIR и сравнивает значения после фронтов с независимой моделью на целочисленном делении C#. Векторы привязаны к SHA HWIR и SV. SourceReviewed, Release CLI BuildConfirmed (2149 предупреждений, 0 ошибок). Внешний RTL-запуск остаётся NotRun. Владелец kernel поставляет запрос и независимые векторы, владелец цели закрепляет target и schedule, Host/Linux предоставляет независимые захваты. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--signed16-toward-zero-wrap).
+
+## FG-10 · Retirement при инспекции
+
+Штатная инспекция `fixed-point-mul-v1` выдаёт `Matched` после полного drain при наличии хотя бы одной завершённой транзакции. Векторы с одним сбросом, остановками или сбросом всех принятых транзакций отклоняются с `FG10-FIXED-REPLAY`. Обычный HWIR replay сохраняет подсчёт dropped и допускает такие последовательности для самостоятельного использования.
+
+SourceReviewed, адресная проверка NotRun. Владелец kernel предоставляет независимые векторы, включая отрицательное неделимое произведение для проверки signed rounding. [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10--fixed-point-replay-retirement).

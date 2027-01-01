@@ -1,5 +1,6 @@
 using CircuitWeave.Verification.IndependentLadder;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CircuitWeave.Verification.External;
 using CircuitWeave.Verification.External.Simulation;
@@ -16,9 +17,13 @@ internal static class CpuLiveStepInspectCommand
 
     private const int MaximumHostBytes = 8 * 1024;
     private const int MaximumCaptureBytes = 16 * 1024 * 1024;
+    private const int MaximumExpectedBytes = 8 * 1024 * 1024;
     private const string CaptureSchema = "circuitweave.live-cpu-step-rtl-capture/v1";
 
     private sealed record Receipt(string Schema, string HostProfileSha256, ExternalSimulationObservation Observation);
+    private sealed record Expectations(string Schema, Guid AttemptId, string RequestSha256, string CpuInputSha256,
+        string SnapshotSha256, string ExpectationSha256, string Profile, string HwirSha256, string NativeRtlSha256,
+        string PlanSha256, string ClockSha256, string Top, string Sampling, JsonElement Scenario);
     internal sealed record Prepared(HostProfile Host, LiveCpuStepBusArtifacts Plan, ExternalSimulationRequest Simulation);
 
     private static readonly JsonSerializerOptions Strict = new(JsonSerializerOptions.Web)
@@ -43,8 +48,11 @@ internal static class CpuLiveStepInspectCommand
         try
         {
             var token = cancellation.Token;
-            var options = CpuWindowInspectCommand.PinnedFileOptions(args, false,
-                ["--request", "--cpu-input", "--host-profile", "--rtl-capture"], []);
+            bool withExpected = args.Where((_, i) => i >= 2 && i % 2 == 0)
+                .Any(key => key is "--expected" or "--expected-sha256");
+            string[] files = ["--request", "--cpu-input", "--host-profile", "--rtl-capture"];
+            if (withExpected) files = [.. files, "--expected"];
+            var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, []);
             string requestPin = options["--request-sha256"];
             string inputPin = options["--cpu-input-sha256"];
             string hostPin = options["--host-profile-sha256"];
@@ -56,11 +64,27 @@ internal static class CpuLiveStepInspectCommand
 
             var (host, plan, simulation) = Prepare(options["--request"], requestPin,
                 options["--cpu-input"], inputPin, options["--host-profile"], hostPin, token);
+            string? expectedPin = options.GetValueOrDefault("--expected-sha256");
+            if (expectedPin is not null)
+            {
+                var expected = Decode<Expectations>(CpuWindowInspectCommand.ReadPinnedJson(
+                    options["--expected"], expectedPin, MaximumExpectedBytes, token), token);
+                var scenario = JsonSerializer.SerializeToElement(plan.Scenario, Strict);
+                if (expected.Schema != "circuitweave.live-cpu-step-native-expectations/v1" ||
+                    expected.AttemptId != host.AttemptId || expected.RequestSha256 != requestPin ||
+                    expected.CpuInputSha256 != inputPin || expected.SnapshotSha256 != host.SnapshotSha256 ||
+                    expected.ExpectationSha256 != host.ExpectationSha256 || expected.Profile != host.Profile ||
+                    expected.HwirSha256 != plan.HwirSha256 || expected.NativeRtlSha256 != plan.NativeRtlSha256 ||
+                    expected.PlanSha256 != plan.PlanSha256 || expected.ClockSha256 != plan.ClockSha256 ||
+                    expected.Top != plan.ModuleName || expected.Sampling != "post-rising" ||
+                    !JsonElement.DeepEquals(expected.Scenario, scenario))
+                    throw new InvalidDataException("Independent native expectations differ from the reconstructed Step scenario.");
+            }
             int edges = ClockedParityObservation.ReplaySingle(simulation, receipt.Observation, host.IverilogPath, host.VvpPath);
             token.ThrowIfCancellationRequested();
             if (edges != plan.EdgeCount || plan.SampleCount != 2 * edges - 1)
                 throw new InvalidDataException("Replayed edge count differs from the approved plan.");
-            Console.WriteLine(JsonSerializer.Serialize(new
+            var result = new
             {
                 schema = "circuitweave.live-cpu-step-rtl-inspection/v1",
                 status = "CandidateOnly", operation = "inspect-cpu-step-rtl", host.AttemptId, host.Profile,
@@ -69,7 +93,17 @@ internal static class CpuLiveStepInspectCommand
                 host.HwirSha256, host.NativeRtlSha256, host.PlanSha256, host.ClockSha256,
                 sourceSha256 = simulation.SourceSha256, invocationSha256 = receipt.Observation.ToolInvocationSha256,
                 edgeCount = edges, plan.SampleCount, observation = "Matched", publication = "NotRun", qualification = "NotRun"
-            }, JsonSerializerOptions.Web));
+            };
+            if (expectedPin is null)
+                Console.WriteLine(JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
+            else
+            {
+                var verified = JsonSerializer.SerializeToNode(result, JsonSerializerOptions.Web)!.AsObject();
+                verified["schema"] = "circuitweave.live-cpu-step-rtl-inspection/v2";
+                verified["expectedSha256"] = expectedPin;
+                verified["independentObservation"] = "Matched";
+                Console.WriteLine(verified.ToJsonString(JsonSerializerOptions.Web));
+            }
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

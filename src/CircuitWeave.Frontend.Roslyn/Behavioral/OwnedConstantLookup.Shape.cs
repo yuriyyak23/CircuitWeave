@@ -28,7 +28,7 @@ internal static partial class OwnedConstantLookup
         if (!SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, array))
             return false;
 
-        if (!HasOnlyLocalArrayReads(variable, owner, token, jagged))
+        if (!HasOnlyLocalArrayReads(variable, owner, token, jagged, allowLongLength: !jagged))
             return false;
         creation = fresh;
         return true;

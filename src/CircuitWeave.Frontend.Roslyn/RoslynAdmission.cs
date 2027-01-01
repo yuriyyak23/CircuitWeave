@@ -141,6 +141,17 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             RoslynProjectCompilationNode? ownerNode = projectGraph.SingleOrDefault(node =>
                 node.Compilation.Assembly.Identity.ToString() == assembly);
             if (ownerNode is null) return null;
+            // Local functions have no documentation declaration ID. Resolve only
+            // the exact source symbol in its owning compilation.
+            if (referenced.MethodKind == MethodKind.LocalFunction)
+            {
+                if (referenced.DeclaringSyntaxReferences is not [var site] ||
+                    !ownerNode.Compilation.ContainsSyntaxTree(site.SyntaxTree) ||
+                    site.GetSyntax(cancellationToken) is not LocalFunctionStatementSyntax local ||
+                    !SymbolEqualityComparer.Default.Equals(ownerNode.Compilation.GetSemanticModel(site.SyntaxTree)
+                        .GetDeclaredSymbol(local, cancellationToken), referenced)) return null;
+                return referenced;
+            }
             string? declarationId = DocumentationCommentId.CreateDeclarationId(referenced.OriginalDefinition);
             IMethodSymbol[] matches = declarationId is null ? [] :
                 DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, ownerNode.Compilation)

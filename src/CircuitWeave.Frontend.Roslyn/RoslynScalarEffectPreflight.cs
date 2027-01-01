@@ -507,7 +507,8 @@ public sealed class RoslynScalarEffectPreflight
                 case IInvocationOperation invocation:
                     IMethodSymbol exactTarget = null!;
                     bool immediate = requireBehavioralCfg &&
-                        ImmediateStaticDelegate.TryResolve(invocation, out exactTarget) &&
+                        (ImmediateStaticDelegate.TryResolve(invocation, out exactTarget) ||
+                         ImmediateStaticDelegate.TryResolveDirectLocal(invocation, out exactTarget)) &&
                         SymbolEqualityComparer.Default.Equals(exactTarget.ContainingAssembly, method.ContainingAssembly);
                     IMethodSymbol referencedTarget = immediate ? exactTarget! : invocation.TargetMethod;
                     IMethodSymbol? target = SymbolEqualityComparer.Default.Equals(

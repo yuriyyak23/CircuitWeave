@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using CircuitWeave.Backend;
+using CircuitWeave.Backend.Circt;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Contracts;
 
@@ -55,7 +57,7 @@ public sealed partial class CSharpHlsCompileService
         CompilationResult<HardwareVariantResult> core, string module, int stages,
         string semanticId, string birId, string scheduleInputSha256, string producerImageSha256,
         string producerSourceSnapshotSha256, CompilerStageStore? store, string? replay, CancellationToken token,
-        string? transferTracePath = null, string? transferTraceSha256 = null)
+        string? transferTracePath = null, string? transferTraceSha256 = null, bool includeCirctCore = false)
     {
         bool inspectTransfers = transferTracePath is not null || transferTraceSha256 is not null;
         if (inspectTransfers && (transferTracePath is null || transferTraceSha256 is null ||
@@ -126,6 +128,39 @@ public sealed partial class CSharpHlsCompileService
         if ((long)checkpoint.Length + wrapperBytes.Length + coreBytes.Length > limit * 3 / 4)
             throw new InvalidDataException("Elastic artifacts exceed the inline response budget.");
         token.ThrowIfCancellationRequested();
+        if (includeCirctCore)
+        {
+            var candidate = core.Profile.Candidate!;
+            var design = candidate.OpenDesign();
+            if (design.FixedPipeline is null)
+                throw new InvalidDataException("FG14-ELASTIC-CIRCT: Expected a validated fixed pipeline with explicit valid.");
+            var backend = new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>());
+            HardwareMlirModule mlir = new CirctMlirLowerer().LowerToMlir(design, backend, token);
+            byte[] hwir = candidate.CopyHwir();
+            if (Sha(hwir) != core.HwirSha256 || Sha(coreBytes) != plan.RtlSha256 || Sha(wrapperBytes) != plan.WrapperSha256)
+                throw new InvalidDataException("FG14-ELASTIC-CIRCT: Core or wrapper pins differ.");
+            if ((long)hwir.Length + checkpoint.Length + wrapperBytes.Length + coreBytes.Length +
+                Encoding.UTF8.GetByteCount(mlir.Text) > limit * 3 / 4)
+                throw new InvalidDataException("Elastic CIRCT artifacts exceed the inline response budget.");
+
+            using var buffer = new BoundedCaptureStream(limit, token);
+            JsonSerializer.Serialize(buffer, new
+            {
+                schema = "circuitweave.elastic-core-circt-mlir/v1", status = "CandidateOnly",
+                core.Invocation, core.RequestSha256, core.SnapshotSha256, semanticId, birId,
+                producerImageSha256, producerSourceSnapshotSha256, scheduleInputSha256,
+                coreArchitectureId = core.Profile.ArchitectureId, coreHwirSha256 = core.HwirSha256,
+                hwirCanonicalDigest = design.CanonicalDigest, coreHwirBase64 = hwir,
+                coreRtlSha256 = plan.RtlSha256, coreRtlBase64 = coreBytes,
+                plan.ArchitectureSha256, plan.WrapperSha256, wrapperBase64 = wrapperBytes,
+                plan.BufferTopology, plan.OutputStages, plan.MaximumInflight, unstalledEdges = plan.LatencyEnabledEdges,
+                handshakeSha256 = Sha(checkpoint), handshakeBase64 = checkpoint,
+                coreMlirText = mlir.Text, coreMlirSha256 = mlir.ContentDigest,
+                coreCirctSv = "NotRun", rtlSimulation = "NotRun", publication = "NotRun"
+            }, JsonSerializerOptions.Web);
+            token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length)));
+        }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = ElasticSchema, status = core.Outcome.ToString(), stage = "Rtl",

@@ -43,14 +43,15 @@ internal static partial class OwnedConstantLookup
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, out int length)
     {
         length = 0;
-        if (property.Instance is not { } receiver || !IsLengthReceiver(property, receiver)) return false;
+        if (property.Instance is not { } receiver ||
+            !(IsLengthReceiver(property, receiver) || IsLongLengthReceiver(property, receiver))) return false;
         IOperation source = Unwrap(receiver);
         IArrayCreationOperation? creation = source as IArrayCreationOperation;
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
         if (!TryReadTable(creation, out var type, out length, out _))
         {
-            if (!TryReadJagged(creation, out type, out var lengths, out _)) return false;
+            if (property.Property.Name == "LongLength" || !TryReadJagged(creation, out type, out var lengths, out _)) return false;
             length = lengths.Length;
         }
         if (property.Property.Name == "Rank") length = type.Rank;
@@ -82,7 +83,7 @@ internal static partial class OwnedConstantLookup
         bool longQuery = call.TargetMethod.Name == "GetLongLength";
         if (call.Instance is not { } receiver ||
             (longQuery
-                ? !TryBoundedArrayQuery(call, out _, out var query) || query != BoundedArrayQuery.LongLength
+                ? !IsLongDimensionReceiver(call, receiver)
                 : !IsDimensionReceiver(call, receiver)))
             return false;
 
@@ -92,7 +93,8 @@ internal static partial class OwnedConstantLookup
         if (source is IArrayCreationOperation fresh)
             return rowQuery
                 ? !longQuery && TryRowQuery(call, null, token, out _)
-                : (!longQuery && IsTable(fresh)) || TryFreshBoundedQuery(call, token, out _, out _);
+                : (longQuery ? TryReadTable(fresh, out _, out _, out _) : IsTable(fresh)) ||
+                    TryFreshBoundedQuery(call, token, out _, out _);
         if (source is not ILocalReferenceOperation local ||
             call.SemanticModel is not { } model ||
             model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is not IMethodSymbol owner ||
@@ -100,7 +102,8 @@ internal static partial class OwnedConstantLookup
             model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation variable ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local))
             return false;
-        if (longQuery) return !rowQuery && TryLocalBoundedZeroArray(variable, owner, token, out _, out _);
+        if (longQuery) return !rowQuery && (TryLocalBoundedZeroArray(variable, owner, token, out _, out _) ||
+            TryLocalTable(variable, owner, token, out _));
         if (!rowQuery && TryBoundedArrayQuery(call, out _, out _) &&
             TryLocalBoundedZeroArray(variable, owner, token, out _, out _))
             return true;
@@ -114,7 +117,8 @@ internal static partial class OwnedConstantLookup
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, out int result)
     {
         result = 0;
-        if (call.Instance is not { } receiver || !IsDimensionReceiver(call, receiver) ||
+        if (call.Instance is not { } receiver ||
+            !(IsDimensionReceiver(call, receiver) || IsLongDimensionReceiver(call, receiver)) ||
             call.Arguments[0].Value.ConstantValue.Value is not int axis) return false;
         IOperation source = Unwrap(receiver);
         IArrayCreationOperation? creation = source as IArrayCreationOperation;
@@ -122,7 +126,7 @@ internal static partial class OwnedConstantLookup
             tables.TryGetValue(local.Local, out creation);
         if (!TryReadShape(creation, out _, out var shape, out _, out _))
         {
-            if (!TryReadJagged(creation, out _, out var lengths, out _)) return false;
+            if (call.TargetMethod.Name == "GetLongLength" || !TryReadJagged(creation, out _, out var lengths, out _)) return false;
             shape = [lengths.Length];
         }
         if (axis < 0 || axis >= shape.Length) return false;

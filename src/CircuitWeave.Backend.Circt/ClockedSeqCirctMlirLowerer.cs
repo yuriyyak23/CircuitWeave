@@ -13,7 +13,13 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
     private const int MaximumNodes = 512;
 
     public HardwareMlirModule LowerToMlir(HwValidatedDesign candidate, HardwareBackendOptions options,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => Lower(candidate, options, null, cancellationToken);
+
+    internal HardwareMlirModule LowerGuardedRamProbeToMlir(HwValidatedDesign candidate, HardwareBackendOptions options,
+        int bank, int cells, CancellationToken token) => Lower(candidate, options, (bank, cells), token);
+
+    private HardwareMlirModule Lower(HwValidatedDesign candidate, HardwareBackendOptions options,
+        (int Bank, int Cells)? probe, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         static CirctScalarCandidateException Refusal(string reason) => new("HWC0710", reason);
@@ -32,14 +38,27 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         HwValidationResult check = new FailClosedHardwareIrValidator().Validate(serializer.Deserialize(bytes), cancellationToken);
         if (!check.Accepted || check.Validated is null || check.Validated.CanonicalDigest != candidate.CanonicalDigest)
             throw Refusal("Invalid or changed HWIR identity.");
+        bool transaction = check.Validated.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
+        bool fixedPipeline = check.Validated.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.FixedPipeline;
+        HwTransactionFsmInterface? transactionInterface = check.Validated.TransactionFsm;
+        if (transaction && transactionInterface is null)
+            throw Refusal("Missing validated transaction interface.");
+        HwFixedPipelineInterface? pipelineInterface = check.Validated.FixedPipeline;
+        if (fixedPipeline && pipelineInterface is null)
+            throw Refusal("Missing validated fixed-pipeline interface.");
+        if (probe is not null && (!transaction || probe.Value.Bank < 0 || probe.Value.Cells is < 1 or > 16))
+            throw Refusal("Unsupported guarded RAM probe.");
         // Keep canonical HWIR as the source identity. Expand only the private emission view.
         HwModule module = RomHwirExpansion.Expand(check.Validated.Design.Modules.Single(),
             MaximumNodes, "HWC0710", cancellationToken);
         var registers = module.Nodes.OfType<HwRegisterNode>().OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
         var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        if (registers.Length is < 1 or > 17 || drives.Length != registers.Length ||
+        bool unsupportedCounts = transaction ? registers.Length is < 1 or > 128 || drives.Length != 2 :
+            fixedPipeline ? registers.Length is < 1 or > 128 || drives.Length is < 1 or > 64 :
+            registers.Length is < 1 or > 17 || drives.Length != registers.Length;
+        if (unsupportedCounts ||
             module.ClockDomains is not { Count: 1 } domains || domains[0].Edge != HwClockEdge.Rising)
-            throw Refusal("Expected 1–17 synchronous registers and one direct output per register.");
+            throw Refusal("Unsupported synchronous register or output count.");
         HwPortContract? Port(string name) => module.Ports.SingleOrDefault(p => p.Name == name);
         static bool BitInput(HwPortContract? p, HwSignalKind kind) =>
             p is { Direction: HwPortDirection.Input, Type.Width: 1, Type.FourState: false } && p.Kind == kind;
@@ -60,10 +79,18 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
                 reset.Value.Length != register.Type.Width || reset.Value.Any(c => c is not ('0' or '1')))
                 throw Refusal("Unsupported register, reset or enable policy.");
         }
-        if (drives.Select(d => d.Value).Distinct(StringComparer.Ordinal).Count() != registers.Length ||
+        if (transaction && (transactionInterface!.ClockPort != clockName ||
+            registers.Any(r => r.Enable != transactionInterface.EnablePort) ||
+            !drives.Any(d => d.OutputPort == transactionInterface.CompletionPort)))
+            throw Refusal("Transaction controls or completion differ from validated metadata.");
+        if (fixedPipeline && (registers.Any(r => r.Enable != pipelineInterface!.EnablePort) ||
+            pipelineInterface!.ValidStages.IsDefaultOrEmpty ||
+            !drives.Any(d => d.OutputPort == HwClockedProfiles.ValidOutput)))
+            throw Refusal("Fixed-pipeline controls or valid output differ from validated metadata.");
+        if (drives.Select(d => d.Value).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
             drives.Any(d => !registerById.TryGetValue(d.Value, out var r) ||
                 Port(d.OutputPort) is not { Direction: HwPortDirection.Output, Kind: HwSignalKind.Data } p || p.Type != r.Type) ||
-            module.Ports.Count(p => p.Direction == HwPortDirection.Output) != registers.Length ||
+            module.Ports.Count(p => p.Direction == HwPortDirection.Output) != drives.Length ||
             module.Ports.Any(p => p.Type.FourState || p.Type.Width is < 1 or > 64 ||
                 (p.Name != clockName && p.Name != resetName &&
                  (p.Kind != HwSignalKind.Data || p.Direction == HwPortDirection.InOut))))
@@ -73,8 +100,57 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         // Use the original names as SSA identifiers, and choose a disjoint internal prefix.
         string prefix = "cw_seq_";
         while (module.Ports.Any(p => p.Name.StartsWith(prefix, StringComparison.Ordinal))) prefix += "_";
+        List<(string Name, int Width)> probePorts = [];
+        List<List<HwMuxNode>> probeChains = [];
+        if (probe is { } spec)
+        {
+            string bankPrefix = FormattableString.Invariant($"cw_mem_{spec.Bank}_");
+            var bankRegisters = registers.Where(r => r.Id.StartsWith(bankPrefix, StringComparison.Ordinal)).ToArray();
+            if (bankRegisters.Length != spec.Cells) throw Refusal("Probe requires the exact complete bank.");
+            var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            var types = module.Ports.ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
+            foreach (var node in module.Nodes)
+            {
+                HwBitVectorType? type = node switch
+                {
+                    HwRegisterNode r => r.Type, HwMuxNode m => m.ResultType,
+                    HwOperationNode o => o.ResultType, HwConstantNode c => c.Type, _ => null
+                };
+                if (type is not null) types.Add(node.Id, type);
+            }
+            for (int cell = 0; cell < spec.Cells; cell++)
+            {
+                string id = FormattableString.Invariant($"cw_mem_{spec.Bank}_{cell}");
+                if (nodes.GetValueOrDefault(id) is not HwRegisterNode r || r.Type != new HwBitVectorType(8) ||
+                    r.Enable != transactionInterface!.EnablePort || r.Reset?.Signal != resetName)
+                    throw Refusal("Invalid probe cell register.");
+                List<HwMuxNode> chain = [];
+                string wire = r.NextValue;
+                while (wire != id)
+                {
+                    if (chain.Count >= 2 || nodes.GetValueOrDefault(wire) is not HwMuxNode mux ||
+                        mux.ResultType != r.Type || types.GetValueOrDefault(mux.Condition) != new HwBitVectorType(1) ||
+                        types.GetValueOrDefault(mux.WhenTrue) != r.Type)
+                        throw Refusal("Invalid probe cell write chain.");
+                    chain.Add(mux);
+                    wire = mux.WhenFalse;
+                }
+                probeChains.Add(chain);
+            }
+            for (int chunk = 0; chunk < (spec.Cells + 5) / 6; chunk++)
+            {
+                string name = "cw_write_" + chunk.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (types.ContainsKey(name)) throw Refusal("Probe port collides with graph.");
+                probePorts.Add((name, 10 * Math.Min(6, spec.Cells - 6 * chunk)));
+            }
+            if (module.Ports.Count + probePorts.Count > 64 ||
+                module.Ports.Where(p => p.Direction == HwPortDirection.Output).Sum(p => p.Type.Width) +
+                probePorts.Sum(p => p.Width) > 256)
+                throw Refusal("Probe exceeds output or port budget.");
+        }
         string ports = string.Join(", ", portOrder.Select(name => Port(name)!).Select(p => p.Direction == HwPortDirection.Input
-            ? FormattableString.Invariant($"in %{p.Name} : i{p.Type.Width}") : FormattableString.Invariant($"out {p.Name} : i{p.Type.Width}")));
+            ? FormattableString.Invariant($"in %{p.Name} : i{p.Type.Width}") : FormattableString.Invariant($"out {p.Name} : i{p.Type.Width}"))
+            .Concat(probePorts.Select(p => FormattableString.Invariant($"out {p.Name} : i{p.Width}"))));
         var lines = new StringBuilder();
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var port in module.Ports.Where(p => p.Direction == HwPortDirection.Input))
@@ -213,8 +289,59 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         }
         var outputPorts = portOrder.Select(name => Port(name)!).Where(port => port.Direction == HwPortDirection.Output).ToArray();
         var driveByPort = drives.ToDictionary(d => d.OutputPort, StringComparer.Ordinal);
-        string outputValues = string.Join(", ", outputPorts.Select(port => values[driveByPort[port.Name].Value]));
-        string outputTypes = string.Join(", ", outputPorts.Select(port => FormattableString.Invariant($"i{port.Type.Width}")));
+        List<string> outputValueList = outputPorts.Select(port => values[driveByPort[port.Name].Value]).ToList();
+        List<string> outputTypeList = outputPorts.Select(port => FormattableString.Invariant($"i{port.Type.Width}")).ToList();
+        if (probe is not null)
+        {
+            string Emit(string expression)
+            {
+                string id = Fresh();
+                lines.Append("    ").Append(id).Append(" = ").Append(expression).Append('\n');
+                return id;
+            }
+            string one = Emit("hw.constant 1 : i1");
+            string zeroBit = Emit("hw.constant 0 : i1");
+            string zeroByte = Emit("hw.constant 0 : i8");
+            string disabled = Emit($"comb.xor bin %{transactionInterface!.EnablePort}, {one} : i1");
+            string clear = Emit($"comb.or bin %{resetName}, {disabled} : i1");
+            for (int chunk = 0; chunk < probePorts.Count; chunk++)
+            {
+                int count = Math.Min(6, probeChains.Count - 6 * chunk);
+                List<string> fields = [];
+                for (int i = 0; i < count; i++)
+                {
+                    var chain = probeChains[6 * chunk + i];
+                    string any = chain.Count == 0 ? zeroBit : values[chain[0].Condition];
+                    string both = zeroBit;
+                    if (chain.Count == 2)
+                    {
+                        string second = values[chain[1].Condition];
+                        both = Emit($"comb.and bin {any}, {second} : i1");
+                        any = Emit($"comb.or bin {any}, {second} : i1");
+                    }
+                    string data = zeroByte;
+                    for (int j = chain.Count - 1; j >= 0; j--)
+                        data = Emit($"comb.mux bin {values[chain[j].Condition]}, {values[chain[j].WhenTrue]}, {data} : i8");
+                    string flags = Emit($"comb.concat {both}, {any} : i1, i1");
+                    fields.Add(Emit($"comb.concat {flags}, {data} : i2, i8"));
+                }
+                fields.Reverse();
+                string packed = fields[0];
+                int packedWidth = 10;
+                foreach (string field in fields.Skip(1))
+                {
+                    packed = Emit(FormattableString.Invariant($"comb.concat {packed}, {field} : i{packedWidth}, i10"));
+                    packedWidth += 10;
+                }
+                string zero = Emit(FormattableString.Invariant($"hw.constant 0 : i{packedWidth}"));
+                string sample = Fresh();
+                state.Append(FormattableString.Invariant($"    {sample} = seq.compreg.ce {packed}, %{prefix}clock, {one} reset {clear}, {zero} : i{packedWidth}\n"));
+                outputValueList.Add(sample);
+                outputTypeList.Add(FormattableString.Invariant($"i{packedWidth}"));
+            }
+        }
+        string outputValues = string.Join(", ", outputValueList);
+        string outputTypes = string.Join(", ", outputTypeList);
         string text = header.ToString() + lines.ToString().Replace(Environment.NewLine, "\n", StringComparison.Ordinal) +
             state.ToString() + $"    hw.output {outputValues} : {outputTypes}\n  }}\n}}\n";
         return new(text, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))));

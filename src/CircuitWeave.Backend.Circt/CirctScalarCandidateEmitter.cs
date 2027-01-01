@@ -84,10 +84,19 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
             expectedHwirSha256 ?? throw new ArgumentNullException(nameof(expectedHwirSha256)),
             expectedMlirSha256 ?? throw new ArgumentNullException(nameof(expectedMlirSha256)), cancellationToken);
 
+    /// <summary>Export the pinned, registered observer for a complete guarded RAM bank.</summary>
+    public Task<CirctScalarCandidateArtifacts> EmitGuardedRamProbeCandidateAsync(
+        HwValidatedDesign design, string workspace, string expectedHwirSha256, string expectedProbeMlirSha256,
+        int bank, int cells, CancellationToken cancellationToken = default) =>
+        EmitCoreAsync(design, workspace, "firtool", null,
+            expectedHwirSha256 ?? throw new ArgumentNullException(nameof(expectedHwirSha256)),
+            expectedProbeMlirSha256 ?? throw new ArgumentNullException(nameof(expectedProbeMlirSha256)),
+            cancellationToken, (bank, cells));
+
     private async Task<CirctScalarCandidateArtifacts> EmitCoreAsync(
         HwValidatedDesign design, string workspace, string circtToolId,
         IReadOnlyDictionary<string, string>? environment, string? expectedHwirSha256, string? expectedMlirSha256,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, (int Bank, int Cells)? probe = null)
     {
         bool clocked = expectedHwirSha256 is not null;
         ArgumentNullException.ThrowIfNull(bridge);
@@ -109,12 +118,18 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         // Revalidated semantic HWIR is the only accepted input, never arbitrary MLIR.
         ArgumentNullException.ThrowIfNull(design);
         if (clocked && design.Design.Toolchain.HardwareLanguageProfile is not
-            ("hwp-clocked-sync-enable-v1" or CircuitWeave.Contracts.HwClockedProfiles.PerRegisterReset))
+            ("hwp-clocked-sync-enable-v1" or CircuitWeave.Contracts.HwClockedProfiles.PerRegisterReset or CircuitWeave.Contracts.HwClockedProfiles.TransactionFsm))
             throw new CirctScalarCandidateException("HWC0710", "Unsupported clocked export profile.");
         var options = new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>());
-        HardwareMlirModule mlir = clocked
-            ? new ClockedSeqCirctMlirLowerer().LowerToMlir(design, options, cancellationToken)
-            : new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
+        var clockedLowerer = new ClockedSeqCirctMlirLowerer();
+        HardwareMlirModule mlir;
+        if (probe is { } guardedRam)
+            mlir = clockedLowerer.LowerGuardedRamProbeToMlir(design, options, guardedRam.Bank,
+                guardedRam.Cells, cancellationToken);
+        else if (clocked)
+            mlir = clockedLowerer.LowerToMlir(design, options, cancellationToken);
+        else
+            mlir = new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
         HwModule module = design.Design.Modules.Single();
         string canonicalHwirSha256;
         try
