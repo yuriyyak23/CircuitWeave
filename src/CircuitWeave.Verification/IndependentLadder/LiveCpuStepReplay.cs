@@ -27,7 +27,7 @@ public static class LiveCpuStepReplay
     }
 
     public static bool SupportsBusProfile(string? profile) => profile is
-        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response";
+        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -75,6 +75,8 @@ public static class LiveCpuStepReplay
         var edges = ImmutableArray.CreateBuilder<LiveCpuStepBusEdge>();
         bool recording = profile is not null;
         bool capturedProbe = false;
+        bool busyStart = profile == "busy-start";
+        int busyStartFrames = 0;
         ImmutableDictionary<string, ulong> Evaluate(IReadOnlyDictionary<string, ulong> busInputs,
             bool enabled, bool reset, IReadOnlyDictionary<string, ulong> prior)
         {
@@ -94,11 +96,14 @@ public static class LiveCpuStepReplay
 
         state = Evaluate(inputs, enabled: false, reset: true, state);
         var resetState = state;
-        void Hold()
+        ImmutableDictionary<string, ulong> Hold()
         {
             var held = Evaluate(inputs, enabled: false, reset: false, state);
             Require(state.All(pair => held[pair.Key] == pair.Value), "Live Step changed state on a disabled edge.");
+            return held;
         }
+        static bool SameOutputs(IReadOnlyDictionary<string, ulong> left, IReadOnlyDictionary<string, ulong> right) =>
+            left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out ulong value) && value == pair.Value);
 
         void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile, bool selected = true, byte? late = null)
         {
@@ -280,6 +285,7 @@ public static class LiveCpuStepReplay
                 inputs["read_data"] = data;
                 bool afterStore = profile == "post-store-response" && i == 0 && write is not null;
                 ImmutableDictionary<string, ulong>? clean = null;
+                ImmutableDictionary<string, ulong>? cleanHeld = null;
                 if (afterStore)
                 {
                     Require(!valid && responses.Count == 0 && cycle > storeSlot && reads.Count == 3 &&
@@ -290,11 +296,23 @@ public static class LiveCpuStepReplay
                     inputs["read_data"] = reads[2].Value;
                     capturedProbe = true;
                 }
-                Hold();
+                if (busyStart)
+                {
+                    var cleanInputs = new Dictionary<string, ulong>(inputs, StringComparer.Ordinal) { ["start"] = 0 };
+                    clean = graph.Evaluate(state, cleanInputs, enabled: true, reset: false, token);
+                    cleanHeld = graph.Evaluate(state, cleanInputs, enabled: false, reset: false, token);
+                    inputs["start"] = 1;
+                }
+                var held = Hold();
+                if (cleanHeld is not null)
+                    Require(SameOutputs(cleanHeld, held),
+                        $"Busy start changed disabled Step outputs at Step {i}, edge {cycle}.");
                 state = Evaluate(inputs, enabled: true, reset: false, state);
                 if (clean is not null)
-                    Require(clean.All(pair => state[pair.Key] == pair.Value),
-                        "An unsolicited response after the accepted store changed the Step transition.");
+                    Require(SameOutputs(clean, state), busyStart
+                        ? $"Busy start changed the Step transition at Step {i}, edge {cycle}."
+                        : "An unsolicited response after the accepted store changed the Step transition.");
+                if (busyStart) inputs["start"] = 0;
                 Require(state["fault"] == 0, $"The live controller refused the response at Step {i}, edge {cycle}.");
                 Require((state["retired"] == 1) == (cycle == retirementSlot),
                     $"Live Step retirement differs from the certified calendar at Step {i}, edge {cycle}.");
@@ -324,9 +342,11 @@ public static class LiveCpuStepReplay
                 Cycles = checked((int)state["cycles"]), Reads = observedReads, Write = write,
                 InitialImageSha256 = before, ResultImageSha256 = after
             });
+            if (busyStart) busyStartFrames++;
             inputs["response_valid"] = inputs["read_data"] = 0;
         }
         token.ThrowIfCancellationRequested();
+        if (busyStart) capturedProbe = busyStartFrames == witness.Frames.Length;
         Require(profile is null or "sta-nop" || capturedProbe, "The selected fault probe is unreachable in this calendar.");
         return (frames.MoveToImmutable(), edges.ToImmutable());
     }

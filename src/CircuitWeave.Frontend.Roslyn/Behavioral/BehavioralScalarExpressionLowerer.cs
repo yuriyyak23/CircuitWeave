@@ -340,6 +340,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         IOperation source, BehavioralScalarType type) => query switch
     {
         OwnedConstantLookup.BoundedArrayQuery.Length => extent,
+        OwnedConstantLookup.BoundedArrayQuery.LongLength => emit(BehavioralOpcode.Convert,
+            [extent], type, source, null, null, BehavioralConversionKind.SignExtend),
         OwnedConstantLookup.BoundedArrayQuery.Rank => emit(BehavioralOpcode.Constant, [], type, source,
             BigInteger.One, null, null),
         OwnedConstantLookup.BoundedArrayQuery.LowerBound => emit(BehavioralOpcode.Constant, [], type, source,
@@ -1650,6 +1652,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             return LowerOwnedCall(target, invocation.Arguments, invocation.Type, sameStateReceiver: false,
                 delegateInvoke: invocation.TargetMethod);
 
+        if (invocation.TargetMethod.MethodKind == MethodKind.LocalFunction)
+            throw new BehavioralExpressionRefusalException("A local helper requires an immediate static delegate invocation.");
+
         return LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,
             invocation.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
             && expansionDepth > 0);
@@ -1710,7 +1715,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         }
 
         if (expression is null || expression is IBlockOperation &&
-            !ReferenceEquals(OwnedScalarExpressions.SubstitutionBody(expression, method), expression))
+            !ReferenceEquals(OwnedScalarExpressions.SubstitutionBody(expression, method, cancellationToken), expression))
             throw new BehavioralExpressionRefusalException("Unsupported helper block or local initializer.");
         if ((expression is not IBlockOperation &&
              !SymbolEqualityComparer.Default.Equals(expression.Type, method.ReturnType)) ||

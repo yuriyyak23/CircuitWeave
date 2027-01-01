@@ -312,47 +312,78 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             void Visit(IMethodSymbol method)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!visited.Add(method.OriginalDefinition)) return;
-                MethodDeclarationSyntax syntax = method.DeclaringSyntaxReferences
-                    .Select(r => r.GetSyntax(cancellationToken)).OfType<MethodDeclarationSyntax>().Single();
+                IMethodSymbol original = method.OriginalDefinition;
+                if (!visited.Add(original)) return;
+                if (original.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction))
+                    Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                        "Only ordinary methods and their immediate static local-function helpers are in the captured graph.");
+                SyntaxNode syntax = original.DeclaringSyntaxReferences
+                    .Select(r => r.GetSyntax(cancellationToken))
+                    .Where(node => original.MethodKind == MethodKind.Ordinary
+                        ? node is MethodDeclarationSyntax
+                        : node is LocalFunctionStatementSyntax)
+                    .Single();
                 SemanticModel model = compilation.GetSemanticModel(syntax.SyntaxTree);
-                // Use the same implicit return (including conversions) as admission for arrow bodies.
-                var methodBody = model.GetOperation(syntax, cancellationToken) as IMethodBodyOperation;
-                var block = methodBody?.BlockBody ?? methodBody?.ExpressionBody;
+                IOperation? block = ImmediateStaticDelegate.GetOwnedBody(model, syntax, cancellationToken);
                 if (block is null)
                     Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                         "Missing owned block or implicit expression-body return.");
-                if (SymbolEqualityComparer.Default.Equals(method, exact.Method) &&
-                    RoslynHardwareBodyInspector.RequiresSourceSwitch(block, method))
+                if (SymbolEqualityComparer.Default.Equals(original, exact.Method) &&
+                    RoslynHardwareBodyInspector.RequiresSourceSwitch(block, original))
                     needsBehavioralBoundary = true;
-                else if (!new RoslynScalarEffectPreflight().Analyze(method, block,
+                else if (!new RoslynScalarEffectPreflight().Analyze(original, block,
                         cancellationToken).SafeSubset)
                 {
                     // A helper cannot be admitted in isolation. Verify its complete
                     // linear body and then the entire substituted root below.
-                    if (!SymbolEqualityComparer.Default.Equals(method, exact.Method))
+                    if (!SymbolEqualityComparer.Default.Equals(original, exact.Method))
                     {
-                        var substitution = Behavioral.OwnedScalarExpressions.SubstitutionBody(block, method);
+                        var substitution = Behavioral.OwnedScalarExpressions.SubstitutionBody(block, original, cancellationToken);
                         if (substitution is null ||
-                            !new RoslynScalarEffectPreflight().AnalyzeCore(method, block,
+                            !new RoslynScalarEffectPreflight().AnalyzeCore(original, block,
                                 cancellationToken, null, requireBehavioralCfg: true).SafeSubset)
                             Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                                 "Expected a supported scalar helper with typed returns on all paths.");
                     }
                     needsBehavioralBoundary = true;
                 }
-                SyntaxNode body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody!;
-                foreach (InvocationExpressionSyntax invocation in body.DescendantNodesAndSelf()
-                    .OfType<InvocationExpressionSyntax>())
+                SyntaxNode body = syntax switch
+                {
+                    MethodDeclarationSyntax ordinary => (SyntaxNode?)ordinary.Body ?? ordinary.ExpressionBody!,
+                    LocalFunctionStatementSyntax local => (SyntaxNode?)local.Body ?? local.ExpressionBody!.Expression,
+                    _ => throw new InvalidDataException("Unsupported owned declaration syntax.")
+                };
+                foreach (InvocationExpressionSyntax invocation in RoslynOwnedBodyClosureAnalyzer.OwnedInvocations(body))
                 {
                     if (Behavioral.OwnedConstantLookup.IsOwnedDimensionCall(model, invocation, cancellationToken)) continue;
                     IMethodSymbol? called = model.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
                     if (called is null)
                         Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                             "Unresolved method call in source-owned graph.");
+                    bool resolvedImmediate = false;
+                    if (called.MethodKind == MethodKind.DelegateInvoke)
+                    {
+                        if (model.GetOperation(invocation, cancellationToken) is IInvocationOperation delegateCall &&
+                            ImmediateStaticDelegate.TryResolve(delegateCall, out IMethodSymbol target) &&
+                            SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, compilation.Assembly))
+                        {
+                            resolvedImmediate = true;
+                            called = target;
+                            needsBehavioralBoundary = true;
+                        }
+                        else
+                            Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                                "Delegate call is not an admitted same-compilation immediate static target.");
+                    }
+                    if (called.MethodKind == MethodKind.LocalFunction && !resolvedImmediate)
+                        Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                            "Direct local-function calls are outside the immediate static delegate profile.");
                     Visit(called.OriginalDefinition);
                 }
             }
+            if (exact.Method.MethodKind != MethodKind.Ordinary)
+                Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                    "The admitted binding root must remain an ordinary method.");
             Visit(exact.Method);
 
             MethodDeclarationSyntax rootSyntax = exact.Method.DeclaringSyntaxReferences
@@ -361,8 +392,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             if (needsBehavioralBoundary)
             {
                 var rootModel = compilation.GetSemanticModel(rootSyntax.SyntaxTree);
-                var rootBody = rootModel.GetOperation(rootSyntax, cancellationToken) as IMethodBodyOperation;
-                var root = rootBody?.BlockBody ?? rootBody?.ExpressionBody;
+                var root = ImmediateStaticDelegate.GetOwnedBody(rootModel, rootSyntax, cancellationToken);
                 if (root is null)
                     Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                         "Missing complete root for behavioral admission.");

@@ -99,6 +99,11 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                             foreach (IVariableDeclaratorOperation declarator in declarations.Declarations.SelectMany(d => d.Declarators))
                                 expressionLowerer.DeclareLocal(declarator, method);
                             break;
+                        case ILocalFunctionOperation localFunction when
+                            ImmediateStaticDelegate.IsOwnedLocalDeclaration(localFunction, block, cancellationToken):
+                            // Local declarations are checked by the owned helper
+                            // closure and do not emit instructions in the caller.
+                            break;
                         case IBlockOperation scope when returned is null &&
                             (index == block.Operations.Length - 1 || OwnedScalarExpressions.IsScopedReturnGuard(scope)):
                             returned = expressionLowerer.LowerReturnChoice(block, index, method);

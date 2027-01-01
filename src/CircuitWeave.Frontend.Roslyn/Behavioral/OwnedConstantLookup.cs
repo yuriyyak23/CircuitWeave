@@ -71,18 +71,25 @@ internal static partial class OwnedConstantLookup
     internal static bool IsOwnedDimensionCall(SemanticModel model, InvocationExpressionSyntax syntax,
         CancellationToken token) =>
         syntax.Expression is MemberAccessExpressionSyntax
-            { Name.Identifier.ValueText: "GetLength" or "GetLowerBound" or "GetUpperBound" } &&
+            { Name.Identifier.ValueText: "GetLength" or "GetLowerBound" or "GetUpperBound" or "GetLongLength" } &&
         model.GetOperation(syntax, token) is IInvocationOperation call && IsOwnedDimensionCall(call, token);
 
     internal static bool IsOwnedDimensionCall(IInvocationOperation call, CancellationToken token)
     {
-        if (call.Instance is not { } receiver || !IsDimensionReceiver(call, receiver)) return false;
+        bool longQuery = call.TargetMethod.Name == "GetLongLength";
+        if (call.Instance is not { } receiver ||
+            (longQuery
+                ? !TryBoundedArrayQuery(call, out _, out var query) || query != BoundedArrayQuery.LongLength
+                : !IsDimensionReceiver(call, receiver)))
+            return false;
+
         IOperation source = Unwrap(receiver);
         bool rowQuery = source is IArrayElementReferenceOperation;
         if (source is IArrayElementReferenceOperation row) source = Unwrap(row.ArrayReference);
         if (source is IArrayCreationOperation fresh)
-            return rowQuery ? TryRowQuery(call, null, token, out _) :
-                IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _);
+            return rowQuery
+                ? !longQuery && TryRowQuery(call, null, token, out _)
+                : (!longQuery && IsTable(fresh)) || TryFreshBoundedQuery(call, token, out _, out _);
         if (source is not ILocalReferenceOperation local ||
             call.SemanticModel is not { } model ||
             model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is not IMethodSymbol owner ||
@@ -90,6 +97,7 @@ internal static partial class OwnedConstantLookup
             model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation variable ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local))
             return false;
+        if (longQuery) return !rowQuery && TryLocalBoundedZeroArray(variable, owner, token, out _, out _);
         if (!rowQuery && TryBoundedArrayQuery(call, out _, out _) &&
             TryLocalBoundedZeroArray(variable, owner, token, out _, out _))
             return true;

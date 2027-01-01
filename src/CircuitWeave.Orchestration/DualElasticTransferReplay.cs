@@ -13,6 +13,10 @@ public sealed record DualElasticWorkerEdge(bool InValid, bool InReady, ElasticTr
 public sealed record DualElasticEdge(bool Reset, ImmutableArray<DualElasticWorkerEdge> Workers,
     bool OutValid, bool OutReady, int? OutWorker, ElasticTransferTuple? Output);
 
+/// <summary>Expected handshake and shared output immediately after a rising edge.</summary>
+public sealed record DualElasticPostEdge(bool OutValid, int? OutWorker, ElasticTransferTuple? Output,
+    bool Worker0InReady, bool Worker1InReady);
+
 public sealed record DualElasticReplayResult(ImmutableArray<int> Accepted, ImmutableArray<int> Retired,
     ImmutableArray<int> Dropped, int Edges, int ContendedGrants, int SharedStallEdges, int ResetEdges);
 
@@ -23,7 +27,19 @@ public static class DualElasticTransferReplay
 
     public static DualElasticReplayResult Replay(ElasticHandshakePlan plan,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
-        CancellationToken token = default)
+        CancellationToken token = default) => ReplayCore(plan, workers, edges, null, token);
+
+    public static DualElasticReplayResult Replay(ElasticHandshakePlan plan,
+        ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
+        Action<int, DualElasticPostEdge> observePostEdge, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(observePostEdge);
+        return ReplayCore(plan, workers, edges, observePostEdge, token);
+    }
+
+    private static DualElasticReplayResult ReplayCore(ElasticHandshakePlan plan,
+        ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
+        Action<int, DualElasticPostEdge>? observePostEdge, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(plan);
         token.ThrowIfCancellationRequested();
@@ -83,6 +99,20 @@ public static class DualElasticTransferReplay
         Transaction? shared = null;
         int preferred = 0;
         int contendedGrants = 0, sharedStallEdges = 0, resetEdges = 0;
+        static Transaction? Tail(Transaction?[] coreStages, Transaction?[] outputSlots) =>
+            outputSlots.Length == 0 ? coreStages[^1] : outputSlots[^1];
+        static int Grant(Transaction? currentShared, bool outputReady, int preferredWorker,
+            Transaction?[] workerTails) => currentShared.HasValue && !outputReady ? -1 :
+                workerTails[preferredWorker].HasValue ? preferredWorker :
+                workerTails[1 - preferredWorker].HasValue ? 1 - preferredWorker : -1;
+        static bool InputReady(int worker, Transaction?[] coreStages, Transaction?[] outputSlots,
+            int grant)
+        {
+            bool downstream = grant == worker;
+            for (int slot = outputSlots.Length - 1; slot >= 0; slot--)
+                downstream |= outputSlots[slot] is null;
+            return coreStages[^1] is null || downstream;
+        }
         for (int edge = 0; edge < edges.Length; edge++)
         {
             token.ThrowIfCancellationRequested();
@@ -106,6 +136,7 @@ public static class DualElasticTransferReplay
                     Array.Clear(slots[w]);
                     stalled[w] = null;
                 }
+                observePostEdge?.Invoke(edge, new DualElasticPostEdge(false, null, null, false, false));
                 continue;
             }
 
@@ -121,10 +152,8 @@ public static class DualElasticTransferReplay
             }
             else if (row.Output is not null) throw Refuse("Unexpected output payload.");
 
-            for (int w = 0; w < 2; w++)
-                tail[w] = slots[w].Length == 0 ? core[w][^1] : slots[w][^1];
-            int grant = shared.HasValue && !row.OutReady ? -1 :
-                tail[preferred].HasValue ? preferred : tail[1 - preferred].HasValue ? 1 - preferred : -1;
+            for (int w = 0; w < 2; w++) tail[w] = Tail(core[w], slots[w]);
+            int grant = Grant(shared, row.OutReady, preferred, tail);
             if (grant >= 0 && tail[0].HasValue && tail[1].HasValue) contendedGrants++;
 
             for (int w = 0; w < 2; w++)
@@ -170,6 +199,18 @@ public static class DualElasticTransferReplay
                     for (int stage = core[w].Length - 1; stage > 0; stage--) core[w][stage] = core[w][stage - 1];
                     core[w][0] = incoming[w];
                 }
+            }
+            if (observePostEdge is not null)
+            {
+                for (int w = 0; w < 2; w++) tail[w] = Tail(core[w], slots[w]);
+                int postGrant = Grant(shared, row.OutReady, preferred, tail);
+                bool worker0Ready = InputReady(0, core[0], slots[0], postGrant);
+                bool worker1Ready = InputReady(1, core[1], slots[1], postGrant);
+                DualElasticPostEdge postEdge = shared is { } post
+                    ? new DualElasticPostEdge(true, post.Worker, workers[post.Worker].ExpectedOutputs[post.Ordinal],
+                        worker0Ready, worker1Ready)
+                    : new DualElasticPostEdge(false, null, null, worker0Ready, worker1Ready);
+                observePostEdge(edge, postEdge);
             }
         }
         if (shared.HasValue || core.Any(p => p.Any(t => t.HasValue)) || slots.Any(p => p.Any(t => t.HasValue)))

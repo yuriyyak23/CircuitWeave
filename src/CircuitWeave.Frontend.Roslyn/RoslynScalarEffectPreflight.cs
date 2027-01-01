@@ -236,6 +236,11 @@ public sealed class RoslynScalarEffectPreflight
                 Error("HWR0401", $"Invalid Roslyn operation: {operation.Kind}.", operation);
             switch (operation)
             {
+                case ILocalFunctionOperation localFunction when requireBehavioralCfg &&
+                    ImmediateStaticDelegate.IsOwnedLocalDeclaration(localFunction, body, cancellationToken):
+                    // The owned call-closure pass analyzes the declaration body
+                    // independently. Its syntax is not executable at this site.
+                    return;
                 case IMethodBodyOperation:
                 case IBlockOperation:
                 case IVariableDeclarationGroupOperation:
@@ -505,7 +510,8 @@ public sealed class RoslynScalarEffectPreflight
                     IMethodSymbol? target = SymbolEqualityComparer.Default.Equals(
                         referencedTarget.ContainingAssembly, method.ContainingAssembly)
                         ? referencedTarget : projectSourceResolver?.Invoke(referencedTarget);
-                    if (target is null || !target.IsStatic || target.IsVirtual || target.IsAbstract ||
+                    if (target is null || target.MethodKind == MethodKind.LocalFunction && !immediate ||
+                        !target.IsStatic || target.IsVirtual || target.IsAbstract ||
                         target.IsGenericMethod || target.IsExtern ||
                         target.DeclaringSyntaxReferences.Length != 1 ||
                         !Scalar(target.ReturnType) ||

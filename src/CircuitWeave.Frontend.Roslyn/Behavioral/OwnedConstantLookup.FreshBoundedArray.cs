@@ -6,7 +6,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal static partial class OwnedConstantLookup
 {
-    internal enum BoundedArrayQuery { Length, Rank, LowerBound, UpperBound }
+    internal enum BoundedArrayQuery { Length, LongLength, Rank, LowerBound, UpperBound }
 
     internal static bool TryBoundedArrayQuery(IOperation operation, out IOperation receiver,
         out BoundedArrayQuery query)
@@ -17,18 +17,24 @@ internal static partial class OwnedConstantLookup
         {
             case IPropertyReferenceOperation { Instance: { } source } property
                 when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
-                    IsLengthReceiver(property, source):
+                    (IsLengthReceiver(property, source) || IsLongLengthReceiver(property, source)):
                 receiver = Unwrap(source);
-                query = property.Property.Name == "Rank" ? BoundedArrayQuery.Rank : BoundedArrayQuery.Length;
+                query = property.Property.Name switch
+                {
+                    "Rank" => BoundedArrayQuery.Rank,
+                    "LongLength" => BoundedArrayQuery.LongLength,
+                    _ => BoundedArrayQuery.Length
+                };
                 return true;
             case IInvocationOperation { Instance: { } source } invocation
                 when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
-                    IsDimensionReceiver(invocation, source):
+                    (IsDimensionReceiver(invocation, source) || IsLongDimensionReceiver(invocation, source)):
                 receiver = Unwrap(source);
                 query = invocation.TargetMethod.Name switch
                 {
                     "GetLowerBound" => BoundedArrayQuery.LowerBound,
                     "GetUpperBound" => BoundedArrayQuery.UpperBound,
+                    "GetLongLength" => BoundedArrayQuery.LongLength,
                     _ => BoundedArrayQuery.Length
                 };
                 return true;
@@ -36,6 +42,21 @@ internal static partial class OwnedConstantLookup
                 return false;
         }
     }
+
+    internal static bool IsLongLengthReceiver(IPropertyReferenceOperation property, IOperation receiver) =>
+        ReferenceEquals(property.Instance, receiver) && property.Arguments.IsEmpty &&
+        property.Property is { Name: "LongLength", IsStatic: false, Type.SpecialType: SpecialType.System_Int64,
+            ContainingType.SpecialType: SpecialType.System_Array } &&
+        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true };
+
+    internal static bool IsLongDimensionReceiver(IInvocationOperation call, IOperation receiver) =>
+        ReferenceEquals(call.Instance, receiver) && receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true } &&
+        call.TargetMethod is { IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0,
+            Name: "GetLongLength", ContainingType.SpecialType: SpecialType.System_Array,
+            ReturnType.SpecialType: SpecialType.System_Int64,
+            Parameters: [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }] } &&
+        call.Arguments is [{ ArgumentKind: ArgumentKind.Explicit,
+            Value.ConstantValue: { HasValue: true, Value: 0 } }];
 
     internal static bool TryFreshBoundedQuery(IOperation operation,
         CancellationToken token, out IOperation extent, out BoundedArrayQuery query)
@@ -67,7 +88,7 @@ internal static partial class OwnedConstantLookup
             Unwrap(initializer) is not IArrayCreationOperation fresh ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, fresh.Type) ||
             !TryFreshBoundedExtent(fresh, token, out _, out int minimum) ||
-            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false))
+            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false, allowLongLength: true))
             return false;
         creation = fresh;
         minimumLength = minimum;
@@ -111,8 +132,9 @@ internal static partial class OwnedConstantLookup
 
         int budget = 2048;
         if (!TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
-            bounds.Min < 1 || bounds.Min > bounds.Max || bounds.Max > 256)
+            bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
             return false;
+        // Shape queries are valid for empty arrays; element reads separately require a positive minimum.
         extent = dimension;
         minimumLength = (int)bounds.Min;
         return true;

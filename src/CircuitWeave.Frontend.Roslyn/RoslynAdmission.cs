@@ -232,17 +232,14 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                         Error(RoslynCfgDiagnosticCodes.Budget, "Helper effect traversal budget exceeded.");
                         break;
                     }
-                    MethodDeclarationSyntax declarationOfCall = current.DeclaringSyntaxReferences
-                        .Select(x => x.GetSyntax(cancellationToken))
-                        .OfType<MethodDeclarationSyntax>().Single();
+                    SyntaxNode declarationOfCall = current.DeclaringSyntaxReferences.Single()
+                        .GetSyntax(cancellationToken);
                     CSharpCompilation helperCompilation = projectGraph?.SingleOrDefault(node =>
                         node.Compilation.Assembly.Identity.Equals(current.ContainingAssembly.Identity))?.Compilation as CSharpCompilation
                         ?? (CSharpCompilation)model.Compilation;
                     SemanticModel helperModel = helperCompilation.GetSemanticModel(declarationOfCall.SyntaxTree);
-                    IOperation? helperBody = declarationOfCall.Body is not null
-                        ? helperModel.GetOperation(declarationOfCall.Body, cancellationToken)
-                        : (helperModel.GetOperation(declarationOfCall, cancellationToken)
-                            as IMethodBodyOperation)?.ExpressionBody;
+                    IOperation? helperBody = ImmediateStaticDelegate.GetOwnedBody(
+                        helperModel, declarationOfCall, cancellationToken);
                     if (helperBody is null)
                     {
                         Error(RoslynCfgDiagnosticCodes.UnownedBody, "Owned helper has no semantic body.");
@@ -254,7 +251,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                         // Other helper bodies retain the bounded call-aware direct route.
                         if (helperCompilation == model.Compilation)
                         {
-                            IOperation? expression = OwnedScalarExpressions.SubstitutionBody(helperBody, current);
+                            IOperation? expression = OwnedScalarExpressions.SubstitutionBody(helperBody, current, cancellationToken);
                             if (expression is not null &&
                                 RoslynBehavioralScalarBuilder.ScalarType(current.ReturnType) is not null &&
                                 !RequiresDirectLowering(expression, cancellationToken, retainSwitchTree: true))
@@ -286,6 +283,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     void VisitCalls(IOperation operation)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        // A declaration is visited through its admitted invocation.
+                        if (operation is ILocalFunctionOperation) return;
                         if (operation is IInvocationOperation invocation &&
                             !OwnedConstantLookup.IsOwnedDimensionCall(invocation, cancellationToken))
                             pending.Enqueue((useBehavioral &&
@@ -556,6 +555,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
     internal static bool RequiresSourceSwitch(IOperation body, IMethodSymbol method)
     {
+        // Roslyn's enclosing CFG does not contain a local function's body.
+        // Keep the declaration on the source path and substitute its exact target.
+        if (body is IBlockOperation block && block.Operations.Any(op => op is ILocalFunctionOperation))
+            return true;
         // Keep linear table bodies on the source projection. An if statement
         // needs edge-specific table bindings alongside the scalar SSA map.
         if (body.DescendantsAndSelf().Any(op => op is IArrayCreationOperation) &&
@@ -596,7 +599,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
     {
         if (graph.Blocks.Length > 66 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-            body is not IBlockOperation || OwnedScalarExpressions.SubstitutionBody(body, method) is null)
+            body is not IBlockOperation || OwnedScalarExpressions.SubstitutionBody(body, method, token) is null)
             return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
                 "Expected a bounded scalar source body with typed returns.");
         var built = new RoslynBehavioralScalarBuilder().Build(compilation, method, token, ownedExpressions);

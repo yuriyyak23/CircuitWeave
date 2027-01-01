@@ -10,7 +10,8 @@ internal static class OwnedScalarExpressions
     internal const int MaxLocalSteps = 16;
 
     // Keep the entire block so even an unused initializer is visited in source order.
-    internal static IOperation? SubstitutionBody(IOperation? body, IMethodSymbol method)
+    internal static IOperation? SubstitutionBody(IOperation? body, IMethodSymbol method,
+        CancellationToken token = default)
     {
         if (ReturnedValue(body) is { } single)
             return SymbolEqualityComparer.Default.Equals(single.Type, method.ReturnType) ? single : null;
@@ -22,6 +23,9 @@ internal static class OwnedScalarExpressions
         int remaining = MaxLocalSteps;
         for (int i = 0; i < block.Operations.Length - 1; i++)
         {
+            if (block.Operations[i] is ILocalFunctionOperation localFunction &&
+                ImmediateStaticDelegate.IsOwnedLocalDeclaration(localFunction, block, token))
+                continue;
             if (block.Operations[i] is IBlockOperation lexical)
             {
                 if (IsScopedReturnGuard(lexical))
@@ -50,7 +54,7 @@ internal static class OwnedScalarExpressions
                 if (--remaining < 0 || target is null || !declared.Contains(target.Local)) return null;
                 continue;
             }
-            if (!DeclareGroup(block.Operations[i], method, declared, ref remaining, false)) return null;
+            if (!DeclareGroup(block.Operations[i], method, declared, ref remaining, false, token)) return null;
         }
         if (block.Operations[^1] is IReturnOperation { ReturnedValue: { } result })
             return SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType) ? block : null;
@@ -495,7 +499,7 @@ internal static class OwnedScalarExpressions
     }
 
     private static bool DeclareGroup(IOperation statement, IMethodSymbol method,
-        HashSet<ILocalSymbol> declared, ref int budget, bool speculative)
+        HashSet<ILocalSymbol> declared, ref int budget, bool speculative, CancellationToken token = default)
     {
         if (statement is not IVariableDeclarationGroupOperation
             { Declarations: [{ Initializer: null, Declarators: var variables }] } ||
@@ -509,7 +513,8 @@ internal static class OwnedScalarExpressions
                 variable.Initializer is { Value: var table } &&
                 SymbolEqualityComparer.Default.Equals(table.Type, local.Type) &&
                 OwnedConstantLookup.Unwrap(table) is IArrayCreationOperation creation &&
-                OwnedConstantLookup.IsTable(creation))
+                (OwnedConstantLookup.IsTable(creation) ||
+                    OwnedConstantLookup.TryLocalBoundedZeroArray(variable, method, token, out _, out _)))
             {
                 // DeclareLocal validates all uses before publishing this binding.
                 if (!declared.Add(local)) return false;
@@ -978,7 +983,7 @@ internal static class OwnedScalarExpressions
         int operations = 0;
         while (pending.TryDequeue(out IOperation? body))
         {
-            foreach (IOperation operation in body.DescendantsAndSelf())
+            foreach (IOperation operation in WithoutNestedLocalFunctions(body))
             {
                 token.ThrowIfCancellationRequested();
                 if (++operations > maxOperations)
@@ -989,13 +994,15 @@ internal static class OwnedScalarExpressions
                 if (ReferenceEquals(body, root) && isHandledRootIntrinsic?.Invoke(invocation) == true) continue;
                 bool immediate = ImmediateStaticDelegate.TryResolve(invocation, out var target);
                 IMethodSymbol method = immediate ? target : invocation.TargetMethod;
+                if (method.MethodKind == MethodKind.LocalFunction && !immediate)
+                    throw new BehavioralExpressionRefusalException("Local helper calls require an immediate owned static delegate.");
                 // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still
                 // remain in this traversal, so pure scalar helpers used to compute arguments are
                 // discovered normally.
                 if (stateMethods?.Contains(method) == true) continue;
                 if (helpers.ContainsKey(method)) continue;
                 if ((!immediate && invocation.Instance is not null) || !method.IsStatic || method.IsGenericMethod ||
-                    method.MethodKind != MethodKind.Ordinary || method.IsExtern || method.IsAsync ||
+                    method.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction) || method.IsExtern || method.IsAsync ||
                     method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(a =>
@@ -1005,12 +1012,11 @@ internal static class OwnedScalarExpressions
                         RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                     !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly) ||
                     method.DeclaringSyntaxReferences is not [var site] || !isPinned(site.SyntaxTree) ||
-                    site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
                     helpers.Count == maxMethods)
                     throw new BehavioralExpressionRefusalException("Expected a bounded source-owned scalar helper.");
                 SemanticModel model = compilation.GetSemanticModel(site.SyntaxTree);
-                IMethodBodyOperation? methodBody = model.GetOperation(syntax, token) as IMethodBodyOperation;
-                IOperation? value = SubstitutionBody(methodBody?.BlockBody ?? methodBody?.ExpressionBody, method);
+                IOperation? helperBody = ImmediateStaticDelegate.GetOwnedBody(model, site.GetSyntax(token), token);
+                IOperation? value = SubstitutionBody(helperBody, method, token);
                 if (value is null)
                     throw new BehavioralExpressionRefusalException("Expected a scalar helper with typed returns on all paths.");
                 if (value is IBlockOperation block &&
@@ -1023,5 +1029,17 @@ internal static class OwnedScalarExpressions
             }
         }
         return helpers;
+    }
+
+    private static IEnumerable<IOperation> WithoutNestedLocalFunctions(IOperation root)
+    {
+        Stack<IOperation> pending = new();
+        pending.Push(root);
+        while (pending.TryPop(out IOperation? operation))
+        {
+            if (operation is ILocalFunctionOperation) continue;
+            yield return operation;
+            foreach (IOperation child in operation.ChildOperations.Reverse()) pending.Push(child);
+        }
     }
 }

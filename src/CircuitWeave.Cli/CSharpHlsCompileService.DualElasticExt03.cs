@@ -44,7 +44,7 @@ public sealed partial class CSharpHlsCompileService
 
     private static CSharpHlsCompileResponse InspectDualElasticExt03(ElasticHandshakePlan plan,
         DualElasticCandidate dual, byte[] originalExport, Guid invocation, ImmutableArray<DualElasticEdge> edges,
-        IReadOnlyDictionary<string, string> options, CancellationToken token)
+        ImmutableArray<DualElasticPostEdge> postEdges, IReadOnlyDictionary<string, string> options, CancellationToken token)
     {
         static void Require(bool ok, string reason)
         {
@@ -54,6 +54,7 @@ public sealed partial class CSharpHlsCompileService
             CpuWindowInspectCommand.ReadPinnedJson(options[key], options[key + "-sha256"], limit, token);
         token.ThrowIfCancellationRequested();
         Require(invocation != Guid.Empty && !edges.IsDefault && edges.Length is >= 5 and <= 4096 &&
+            !postEdges.IsDefault && postEdges.Length == edges.Length &&
             edges[0] is { Reset: true }, "Expected a bounded reset-first trace.");
 
         Require(Sha(originalExport) == options["--dual-elastic-export-sha256"], "Original export pin differs.");
@@ -101,10 +102,12 @@ public sealed partial class CSharpHlsCompileService
                 CultureInfo.InvariantCulture);
         }
         static string Bit(bool value) => value ? "1" : "0";
-        static void Equal(IReadOnlyDictionary<string, string> map, string name, string expected)
+        static void Equal(IReadOnlyDictionary<string, string> map, string name, string expected, int? postEdge = null)
         {
             if (map is null || !map.TryGetValue(name, out string? actual) || actual != expected)
-                throw new InvalidDataException("Dual EXT03 vector differs at port " + name + ".");
+                throw new InvalidDataException(postEdge is { } edge
+                    ? $"FG-08/09-EXT03: Post-edge vector {edge} differs at port {name}."
+                    : "Dual EXT03 vector differs at port " + name + ".");
         }
         for (int i = 0; i < edges.Length; i++)
         {
@@ -112,7 +115,9 @@ public sealed partial class CSharpHlsCompileService
             var edge = edges[i];
             Require(edge is { Workers.Length: 2 }, "Missing worker edge.");
             var low = vectors.Vectors[i == 0 ? 0 : 2 * i - 1];
+            var high = vectors.Vectors[2 * i];
             Require(low is not null, "Missing vector.");
+            Require(high is not null, "Missing post-edge vector.");
             Equal(low!.Inputs, clock, i == 0 ? "1" : "0");
             Equal(low.Inputs, reset, Bit(edge.Reset));
             Equal(low.Inputs, "out_ready", Bit(edge.OutReady));
@@ -132,6 +137,23 @@ public sealed partial class CSharpHlsCompileService
                 foreach (var port in outputPorts)
                     Equal(low.ExpectedOutputs, port.Name, Hex(new string('0', port.Type.Width), port.Type.Width));
             }
+            var post = postEdges[i];
+            Require(post is not null, "Missing post-edge expectation.");
+            Equal(high!.ExpectedOutputs, "out_valid", Bit(post.OutValid), i);
+            if (post.OutValid)
+            {
+                Require(post.OutWorker is 0 or 1 && post.Output is not null &&
+                    !post.Output.Fields.IsDefault && post.Output.Fields.Length == outputPorts.Length,
+                    "Invalid post-edge output tuple.");
+                Equal(high.ExpectedOutputs, "out_worker", post.OutWorker == 1 ? "1" : "0", i);
+                for (int p = 0; p < outputPorts.Length; p++)
+                    Equal(high.ExpectedOutputs, outputPorts[p].Name,
+                        Hex(post.Output!.Fields[p], outputPorts[p].Type.Width), i);
+            }
+            else
+                Require(post.OutWorker is null && post.Output is null, "Invalid payload on a post-edge invalid output.");
+            Equal(high.ExpectedOutputs, "w0_in_ready", Bit(post.Worker0InReady), i);
+            Equal(high.ExpectedOutputs, "w1_in_ready", Bit(post.Worker1InReady), i);
             for (int w = 0; w < 2; w++)
             {
                 var sample = edge.Workers[w];

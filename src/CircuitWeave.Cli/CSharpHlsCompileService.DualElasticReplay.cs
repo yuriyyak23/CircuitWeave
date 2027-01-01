@@ -66,9 +66,17 @@ public sealed partial class CSharpHlsCompileService
             observed.ExpectationsSha256 != expectationsPin)
             throw new InvalidDataException("Dual elastic observations differ from the independently pinned export or expectations.");
 
-        var result = DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges, token);
         if (options.ContainsKey("--dual-elastic-vectors"))
-            return InspectDualElasticExt03(plan, dual, originalBytes, invocation, observed.Edges, options, token);
+        {
+            if (observed.Edges.IsDefault || observed.Edges.Length is < 5 or > 4096)
+                throw new InvalidDataException("FG-08/09-EXT03: Expected a bounded EXT03 trace.");
+            var postEdges = ImmutableArray.CreateBuilder<DualElasticPostEdge>(observed.Edges.Length);
+            _ = DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges,
+                (_, sample) => postEdges.Add(sample), token);
+            return InspectDualElasticExt03(plan, dual, originalBytes, invocation, observed.Edges,
+                postEdges.MoveToImmutable(), options, token);
+        }
+        var result = DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges, token);
         token.ThrowIfCancellationRequested();
         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
         {

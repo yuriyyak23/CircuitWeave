@@ -35,7 +35,7 @@ internal static partial class OwnedConstantLookup
     }
 
     private static bool HasOnlyLocalArrayReads(IVariableDeclaratorOperation variable, IMethodSymbol owner,
-        CancellationToken token, bool jagged)
+        CancellationToken token, bool jagged, bool allowLongLength = false)
     {
         IBlockOperation? block = null;
         for (IOperation? current = variable; current is not null; current = current.Parent)
@@ -59,7 +59,7 @@ internal static partial class OwnedConstantLookup
                 SymbolEqualityComparer.Default.Equals(reference.Local, variable.Symbol))
             {
                 if (!SymbolEqualityComparer.Default.Equals(reference.Type, variable.Symbol.Type) ||
-                    !OwnedByMethod(reference) || !AllowedRead(reference, jagged)) return false;
+                    !OwnedByMethod(reference) || !AllowedRead(reference, jagged, allowLongLength)) return false;
             }
             foreach (IOperation child in operation.ChildOperations)
                 if (!Visit(child, depth + 1)) return false;
@@ -79,12 +79,16 @@ internal static partial class OwnedConstantLookup
             return true;
         }
 
-        bool AllowedRead(ILocalReferenceOperation reference, bool isJagged)
+        bool AllowedRead(ILocalReferenceOperation reference, bool isJagged, bool permitLongLength)
         {
             IOperation receiver = reference;
             while (receiver.Parent is IParenthesizedOperation) receiver = receiver.Parent;
-            if (receiver.Parent is IPropertyReferenceOperation property) return IsLengthReceiver(property, receiver);
-            if (receiver.Parent is IInvocationOperation call) return IsDimensionReceiver(call, receiver);
+            if (receiver.Parent is IPropertyReferenceOperation property)
+                return IsLengthReceiver(property, receiver) ||
+                    permitLongLength && IsLongLengthReceiver(property, receiver);
+            if (receiver.Parent is IInvocationOperation call)
+                return IsDimensionReceiver(call, receiver) ||
+                    permitLongLength && IsLongDimensionReceiver(call, receiver);
             if (receiver.Parent is not IArrayElementReferenceOperation row ||
                 !ReferenceEquals(row.ArrayReference, receiver)) return false;
             if (isJagged)

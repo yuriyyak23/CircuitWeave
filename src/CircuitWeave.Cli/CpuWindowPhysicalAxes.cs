@@ -47,6 +47,12 @@ internal static class CpuWindowPhysicalAxes
             token.ThrowIfCancellationRequested();
             if (Digest(Target(a)) != Digest(Target(b)))
                 throw Refuse("Compiler input comparison requires the same target.");
+
+            var beforeSchedule = a.Schedules[0] ?? throw Refuse("Missing initial schedule.");
+            var afterSchedule = b.Schedules[0] ?? throw Refuse("Missing initial schedule.");
+            if (!beforeSchedule.Problem.Dependences.SequenceEqual(afterSchedule.Problem.Dependences) ||
+                !beforeSchedule.Certificate.Assignments.SequenceEqual(afterSchedule.Certificate.Assignments))
+                throw Refuse("Compiler input comparison requires the same initial schedule mode and placements.");
         }
     }
 
