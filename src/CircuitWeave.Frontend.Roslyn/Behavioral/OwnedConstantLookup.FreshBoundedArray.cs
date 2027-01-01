@@ -80,33 +80,84 @@ internal static partial class OwnedConstantLookup
         extents = [];
         axis = -1;
         if (!TryBoundedArrayQuery(operation, out var receiver, out query) ||
-            Unwrap(receiver) is not IArrayCreationOperation
+            Unwrap(receiver) is not IArrayCreationOperation creation ||
+            !TryBoundedRectangularCreation(creation, token, out _))
+            return false;
+        axis = BoundedArrayAxis(operation);
+        extents = creation.DimensionSizes;
+        return true;
+    }
+
+    internal static int BoundedArrayAxis(IOperation operation) =>
+        operation is IInvocationOperation
+            { Arguments: [{ Value.ConstantValue: { HasValue: true, Value: int axis } }] } ? axis : -1;
+
+    internal static bool TryLocalBoundedRectangularArray(IVariableDeclaratorOperation variable, IMethodSymbol owner,
+        CancellationToken token, out IArrayCreationOperation creation)
+    {
+        creation = null!;
+        if (variable.Symbol.RefKind != RefKind.None ||
+            !SymbolEqualityComparer.Default.Equals(variable.Symbol.ContainingSymbol, owner) ||
+            variable.Initializer is not { Value: var initializer } ||
+            Unwrap(initializer) is not IArrayCreationOperation fresh ||
+            !SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, fresh.Type) ||
+            !TryBoundedRectangularCreation(fresh, token, out var minimumExtents))
+            return false;
+        int indexBudget = 2048;
+        if (!HasOnlyLocalArrayReads(variable, owner, token, jagged: false, validateElement: read =>
+                TryProveRectangularIndices(read.Indices, minimumExtents, ref indexBudget, token)))
+            return false;
+        creation = fresh;
+        return true;
+    }
+
+    private static bool TryBoundedRectangularCreation(IArrayCreationOperation creation, CancellationToken token,
+        out ImmutableArray<int> minimumExtents)
+    {
+        int budget = 2048;
+        return TryBoundedRectangularCreation(creation, token, ref budget, out minimumExtents);
+    }
+
+    private static bool TryBoundedRectangularCreation(IArrayCreationOperation creation, CancellationToken token,
+        ref int budget, out ImmutableArray<int> minimumExtents)
+    {
+        minimumExtents = [];
+        if (creation is not
             {
                 Type: IArrayTypeSymbol { Rank: >= 2 and <= 4, IsSZArray: false } array,
                 DimensionSizes: var dimensions,
                 Initializer: null
-            } creation || dimensions.Length != array.Rank ||
+            } || dimensions.Length != array.Rank ||
             RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
             TryReadShape(creation, out _, out _, out _, out _))
             return false;
 
-        int budget = 2048;
         long maximumElements = 1;
-        foreach (IOperation dimension in dimensions)
+        var minimums = ImmutableArray.CreateBuilder<int>(dimensions.Length);
+        for (int axis = 0; axis < dimensions.Length; axis++)
         {
             token.ThrowIfCancellationRequested();
+            IOperation dimension = dimensions[axis];
             if (dimension.Type?.SpecialType != SpecialType.System_Int32 ||
                 !TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
                 bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
                 return false;
             maximumElements *= (long)bounds.Max;
+            minimums.Add((int)bounds.Min);
         }
         if (maximumElements > 256) return false;
+        minimumExtents = minimums.MoveToImmutable();
+        return true;
+    }
 
-        if (operation is IInvocationOperation invocation && invocation.Arguments is
-            [{ Value.ConstantValue: { HasValue: true, Value: int requestedAxis } }])
-            axis = requestedAxis;
-        extents = dimensions;
+    private static bool TryProveRectangularIndices(ImmutableArray<IOperation> indices,
+        ImmutableArray<int> minimumExtents, ref int budget, CancellationToken token)
+    {
+        if (indices.IsDefault || indices.Length != minimumExtents.Length) return false;
+        for (int axis = 0; axis < indices.Length; axis++)
+            if (indices[axis].Type?.SpecialType != SpecialType.System_Int32 ||
+                !TryProveZeroArrayIndex(indices[axis], minimumExtents[axis], ref budget, token))
+                return false;
         return true;
     }
 
@@ -172,6 +223,22 @@ internal static partial class OwnedConstantLookup
         return true;
     }
 
+    internal static bool TryFreshBoundedRectangularRead(IArrayElementReferenceOperation read,
+        CancellationToken token, out ImmutableArray<IOperation> extents)
+    {
+        extents = [];
+        int indexBudget = 2048;
+        if (Unwrap(read.ArrayReference) is not IArrayCreationOperation
+                { Type: IArrayTypeSymbol array } creation ||
+            !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
+            read.Indices.IsDefaultOrEmpty || !IsZeroArrayValueRead(read) ||
+            !TryBoundedRectangularCreation(creation, token, ref indexBudget, out var minimumExtents) ||
+            !TryProveRectangularIndices(read.Indices, minimumExtents, ref indexBudget, token))
+            return false;
+        extents = creation.DimensionSizes;
+        return true;
+    }
+
     internal static bool TryLocalBoundedZeroArray(IVariableDeclaratorOperation variable, IMethodSymbol owner,
         CancellationToken token, out IArrayCreationOperation creation, out int minimumLength)
     {
@@ -193,11 +260,16 @@ internal static partial class OwnedConstantLookup
     internal static bool TryBoundedZeroIndex(IArrayElementReferenceOperation read, int minimumLength,
         CancellationToken token)
     {
-        if (read.Indices is not [var index] || minimumLength is < 1 or > 256 ||
-            read.Syntax.AncestorsAndSelf().Any(node => node is RefExpressionSyntax or
+        if (read.Indices is not [var index] || !IsZeroArrayValueRead(read)) return false;
+        int budget = 2048;
+        return TryProveZeroArrayIndex(index, minimumLength, ref budget, token);
+    }
+
+    private static bool IsZeroArrayValueRead(IArrayElementReferenceOperation read)
+    {
+        if (read.Syntax.AncestorsAndSelf().Any(node => node is RefExpressionSyntax or
                 ArgumentSyntax { RefKindKeyword.RawKind: not 0 }))
             return false;
-
         for (IOperation current = read; current.Parent is { } parent; current = parent)
         {
             if (parent is IAssignmentOperation assignment && ReferenceEquals(assignment.Target, current) ||
@@ -206,10 +278,14 @@ internal static partial class OwnedConstantLookup
                 return false;
         }
 
-        int budget = 2048;
-        return TryIndexRange(index, null, ref budget, token, out var bounds) &&
-            bounds.Min >= 0 && bounds.Min <= bounds.Max && bounds.Max < minimumLength;
+        return true;
     }
+
+    private static bool TryProveZeroArrayIndex(IOperation index, int minimumLength, ref int budget,
+        CancellationToken token) =>
+        minimumLength is >= 1 and <= 256 &&
+        TryIndexRange(index, null, ref budget, token, out var bounds) &&
+            bounds.Min >= 0 && bounds.Min <= bounds.Max && bounds.Max < minimumLength;
 
     private static bool TryFreshBoundedExtent(IOperation receiver, CancellationToken token,
         out IOperation extent, out int minimumLength)

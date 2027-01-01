@@ -223,6 +223,7 @@ public sealed class RoslynScalarEffectPreflight
         Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
         Dictionary<ILocalSymbol, (IArrayCreationOperation Creation, int MinimumLength)> boundedZeroArrays =
             new(SymbolEqualityComparer.Default);
+        HashSet<ILocalSymbol> boundedRectangularArrays = new(SymbolEqualityComparer.Default);
         RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body,
             out var checkedMergeBranch, out var checkedMergeUpdates);
         bool IsCheckedMergeUpdate(IOperation update) => checkedMergeUpdates.Any(statement =>
@@ -407,6 +408,12 @@ public sealed class RoslynScalarEffectPreflight
                     else
                         Visit(zeroCreation.DimensionSizes[0]);
                     return;
+                case IVariableDeclaratorOperation rectangularArray when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryLocalBoundedRectangularArray(rectangularArray, method,
+                        cancellationToken, out var rectangularCreation) &&
+                    boundedRectangularArrays.Add(rectangularArray.Symbol):
+                    foreach (IOperation extent in rectangularCreation.DimensionSizes) Visit(extent);
+                    return;
                 case IVariableDeclaratorOperation table when requireBehavioralCfg &&
                     table.Symbol.Type is IArrayTypeSymbol &&
                     Behavioral.OwnedConstantLookup.TryLocalTable(table, method, cancellationToken, out var creation) &&
@@ -420,12 +427,22 @@ public sealed class RoslynScalarEffectPreflight
                     localZeroReceiver is ILocalReferenceOperation localZeroArray &&
                     boundedZeroArrays.ContainsKey(localZeroArray.Local):
                     return;
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryBoundedArrayQuery(operation, out var localRectangularReceiver, out _) &&
+                    localRectangularReceiver is ILocalReferenceOperation localRectangularArray &&
+                    boundedRectangularArrays.Contains(localRectangularArray.Local):
+                    return;
                 case IArrayElementReferenceOperation localZeroRead when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
                     boundedZeroArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
                     Behavioral.OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength,
                         cancellationToken):
                     foreach (IOperation index in localZeroRead.Indices) Visit(index);
+                    return;
+                case IArrayElementReferenceOperation localRectangularRead when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.Unwrap(localRectangularRead.ArrayReference) is ILocalReferenceOperation localRectangularReadArray &&
+                    boundedRectangularArrays.Contains(localRectangularReadArray.Local):
+                    foreach (IOperation index in localRectangularRead.Indices) Visit(index);
                     return;
                 case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.TryFreshBoundedQuery(operation, cancellationToken,
@@ -436,6 +453,12 @@ public sealed class RoslynScalarEffectPreflight
                     Behavioral.OwnedConstantLookup.TryFreshBoundedRectangularQuery(operation, cancellationToken,
                         out var freshRectangularExtents, out _, out _):
                     foreach (IOperation extent in freshRectangularExtents) Visit(extent);
+                    return;
+                case IArrayElementReferenceOperation freshRectangularRead when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryFreshBoundedRectangularRead(freshRectangularRead,
+                        cancellationToken, out var freshReadExtents):
+                    foreach (IOperation extent in freshReadExtents) Visit(extent);
+                    foreach (IOperation index in freshRectangularRead.Indices) Visit(index);
                     return;
                 case IArrayElementReferenceOperation freshRead when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken,

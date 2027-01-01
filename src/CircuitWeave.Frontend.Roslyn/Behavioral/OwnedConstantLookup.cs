@@ -106,6 +106,8 @@ internal static partial class OwnedConstantLookup
             model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation variable ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local))
             return false;
+        if (!rowQuery && TryLocalBoundedRectangularArray(variable, owner, token, out _))
+            return true;
         if (longQuery && !rowQuery) return TryLocalBoundedZeroArray(variable, owner, token, out _, out _) ||
             TryLocalTable(variable, owner, token, out _);
         if (!rowQuery && TryBoundedArrayQuery(call, out _, out _) &&

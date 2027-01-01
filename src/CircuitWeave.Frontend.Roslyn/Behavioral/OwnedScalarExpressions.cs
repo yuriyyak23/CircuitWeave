@@ -514,7 +514,8 @@ internal static class OwnedScalarExpressions
                 SymbolEqualityComparer.Default.Equals(table.Type, local.Type) &&
                 OwnedConstantLookup.Unwrap(table) is IArrayCreationOperation creation &&
                 (OwnedConstantLookup.IsTable(creation) ||
-                    OwnedConstantLookup.TryLocalBoundedZeroArray(variable, method, token, out _, out _)))
+                    OwnedConstantLookup.TryLocalBoundedZeroArray(variable, method, token, out _, out _) ||
+                    OwnedConstantLookup.TryLocalBoundedRectangularArray(variable, method, token, out _)))
             {
                 // DeclareLocal validates all uses before publishing this binding.
                 if (!declared.Add(local)) return false;
@@ -558,6 +559,14 @@ internal static class OwnedScalarExpressions
                     out var extents, out _, out _))
             {
                 foreach (IOperation dimension in extents.Reverse()) pending.Push(dimension);
+                continue;
+            }
+            if (op is IArrayElementReferenceOperation rectangularRead &&
+                OwnedConstantLookup.TryFreshBoundedRectangularRead(rectangularRead, CancellationToken.None,
+                    out var rectangularExtents))
+            {
+                foreach (IOperation index in rectangularRead.Indices.Reverse()) pending.Push(index);
+                foreach (IOperation dimension in rectangularExtents.Reverse()) pending.Push(dimension);
                 continue;
             }
             if (op is IArrayElementReferenceOperation read &&

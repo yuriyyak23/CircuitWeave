@@ -650,6 +650,12 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                  RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _) ||
                  RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) ||
                  RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division))) continue;
+            // Unsigned operands already use the logical ShiftRight BIR
+            // signature. The direct profile keeps its existing signed >>> path.
+            if (op is IBinaryOperation { OperatorKind: BinaryOperatorKind.UnsignedRightShift,
+                    Type.SpecialType: SpecialType.System_UInt32 or SpecialType.System_UInt64 } logicalShift &&
+                BehavioralScalarExpressionLowerer.SupportsShiftExpression(logicalShift))
+                continue;
             if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation
                 or ISwitchExpressionOperation or IVariableDeclaratorOperation { Symbol.IsConst: true }
                 or IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder

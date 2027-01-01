@@ -6,9 +6,51 @@ Core Scheduling и HWIR отвечают за привязку операций 
 
 `ConditionalUnitAllocation` объединяет совместимые чистые взаимоисключающие операции с единственным потребителем. Поддерживаемые формы включают сравнения, сдвиги, унарные операции и преобразования разрядности. При объединении сохраняются исходные идентификаторы операций, порядок и типы операндов, знаковость и маски сдвигов. При недостатке ресурсов или доказательств сохраняется исходное размещение. [Привязка FU](../../../src/CircuitWeave.Orchestration/ConditionalUnitAllocation.cs)
 
+<a id="fg-0506a06--net-fu-route-capacity"></a>
+
+### FG-05/06 · A06/C552 — Net capacity for FU operand routes
+
+Capacity is checked after accounting for the complete rewrite in each declared pool. The rewrite releases one mutually exclusive arm and the result Select, then charges each inserted operand route against its typed Select pool. For example, two signed Int32 comparisons share a comparator pool of capacity two while their Boolean result Select uses a separate pool of capacity one. If one Int32 operand mux is routed through that comparator pool, the rewrite releases one comparison reservation and adds one typed Select reservation there. The Boolean Select reservation is released. The transformation is admitted only when it reduces demand in an already overloaded pool and no pool that was within capacity becomes overloaded. If any pool fails the net check, the original placement is retained. The source schema and pins are unchanged. SourceReviewed, Release CLI BuildConfirmed with 2200 warnings and 0 errors, acceptance NotRun. The next independent result is the C552 branch-value and RTL replay with one-pool pressure, the shared comparator pool and a typed refusal when net capacity fails. [Queue](../../TEST_TODO.md#fg-0506a06--net-fu-route-capacity)
+
+<a id="fg-0506t12--unsigned-logical-shift-bir"></a>
+
+### FG-05/06 · T12 — Unsigned logical shift through typed BIR
+
+Exact built-in unsigned `uint` and `ulong` `>>>` requests use the existing typed `ShiftRight` BIR form, matching unsigned `>>`. The signed qualifier retains its previously admitted direct-lowering path. `ConditionalUnitAllocation` can therefore share mutually exclusive unsigned `>>` and `>>>` operations when their typed signatures, data types and FU profiles match. The existing Int32 shift-count input and width-specific 5/6-bit mask are preserved. SourceReviewed, Release CLI BuildConfirmed with 2200 warnings and 0 errors, acceptance NotRun. The next independent result is exact BIR/HWIR and RTL comparison with CLR values, count boundaries and preservation of the previously admitted signed direct path. [Queue](../../TEST_TODO.md#fg-0506t12--unsigned-logical-shift-bir)
+
+<a id="fg-0506t12--fixed-shift-wiring"></a>
+
+### FG-05/06/T12 — Fixed shift wiring
+
+The shared shift-chain matcher also runs in `FixedPipelinePlan.Build` after conditional allocation and before CSE/forwarding. It checks signed and unsigned 32/64-bit `ShiftLeft` and `ShiftRight`, exact Int32 count and data identities, required bitcast wrappers, zero extension only for 64-bit counts, and the exact operation opcode with its 5/6-bit mask. Conditional allocation still requires private auxiliary nodes. The verifier requires auxiliary nodes to stay unscheduled. SourceReviewed, Release CLI BuildConfirmed with 2200 warnings and 0 errors, acceptance NotRun. The next independent result is all four data types across both directions, count boundaries including negative values, and exact refusal on mutated wrapper, extension, operand or mask. [Queue](../../TEST_TODO.md#fg-0506t12--fixed-shift-wiring)
+
+<a id="fg-0506a06--fixed-conversion-wiring"></a>
+
+### FG-05/06/A06 — Fixed conversion wiring
+
+`ConditionalUnitAllocation` and `FixedPipelinePlan.Build` share one exact integral-conversion matcher. Before CSE, it verifies the BIR conversion kind and exact source/result types and source ID against `sext`, `zext`, `trunc` or `bitcast`. Signedness-changing widening also requires the expected private-result `bitcast` wrapper around the widening node. The exact BIR signature disambiguates `char` from `ushort`, which share the same 16-bit HWIR representation. Allocation retains its private-auxiliary requirement and FixedPipeline requires auxiliary nodes to be unscheduled. SourceReviewed, Release CLI BuildConfirmed with 2200 warnings and 0 errors, acceptance NotRun. The next independent result covers widening, narrowing, reinterpretation, signedness bridges and char/ushort, with mutations for source ID, type, opcode and wrapper. [Queue](../../TEST_TODO.md#fg-0506a06--fixed-conversion-wiring)
+
 ## FG-06 · GAP-06 — scheduling BIR, FU и задержек памяти
 
 `ScheduleProblemBuilder` строит граф зависимостей SSA и принимает явные ограничения портов. Проверяющий сертификата сверяет намерение BIR, размещение, зависимости, ёмкость, занятость и время готовности результата. `StepStaScheduleV1.CreateSerial` использует один общий ресурс памяти 1R/1W с handshake, задержку чтения 0…30 тактов, немедленный commit записи и II от задержки чтения плюс 2 до 32. Аппаратное расписание и архитектурные T-состояния учитываются раздельно. Для циклической RAM действуют ограничения [фазы 04](04-loop-banking.md).
+
+<a id="fg-06a07--fixed-value-dependence-reconciliation"></a>
+
+### FG-06/A07 — Fixed value-dependence reconciliation
+
+`FixedPipelinePlan.Build` requires the projection and certificate problem to have the same operation IDs and exact typed Value edge set. It also walks each physical scheduled-root operand through auxiliary HWIR nodes and compares the resulting producer/consumer frontier with those Value edges before CSE aliasing and forwarding. Constants and root inputs are leaves. Casts, negation wrappers, shift masks, muxes, ROM address cones and ConditionalUnitAllocation routes remain supported when their scheduled root frontier matches the BIR graph. No timing, default or schema changes. SourceReviewed, acceptance NotRun. [Queue](../../TEST_TODO.md#fg-06a07--fixed-value-dependence-reconciliation)
+
+<a id="fg-06a07--fixed-direct-operand-identity"></a>
+
+### FG-06/A07 — Fixed direct operand identity
+
+For directly lowered nodes, `FixedPipelinePlan.Build` additionally checks the exact physical opcode and ordered operand identity for Add, Subtract, Multiply, And, Or, Xor, Not, Select and RomRead. Formal operands resolve by exact input-port ordinal and constants by value identity. The existing scheduled-root frontier check remains responsible for auxiliary chains and conditional rewrites. SourceReviewed, acceptance NotRun. The next independent result is a CLR/HWIR comparison that permutes Subtract and Select operands and substitutes a ROM address source, then checks exact refusal while confirming commutative operations and constant identity. [Queue](../../TEST_TODO.md#fg-06a07--fixed-direct-operand-identity)
+
+<a id="fg-06a07--fixed-comparison-identity"></a>
+
+### FG-06/A07 — Fixed comparison identity
+
+`FixedPipelinePlan.Build` checks all six comparison BIR kinds against their exact formal operand identities and physical `eq`, `lt_signed` or `lt_unsigned` nodes. GreaterThan and LessThanOrEqual reverse physical operands. NotEqual, LessThanOrEqual and GreaterThanOrEqual require the private Boolean `not` wrapper around the expected comparator. The same mapping applies to conditional-unit rewrites. SourceReviewed, Release CLI BuildConfirmed with 2200 warnings and 0 errors, acceptance NotRun. The next independent result permutes each comparison's operands and wrapper, then checks CLR values and typed refusal for a missing or shared `not` node. [Queue](../../TEST_TODO.md#fg-06a07--fixed-comparison-identity)
 Уточнения календаря: C601 отделяет latency результата от occupancy FU и резервирует операцию на `max(II, occupancy)`. C603 допускает latency PC ADD16 1–2 при occupancy не меньше latency. Обе HWIR-схемы удерживают зарегистрированные PC/opcode и захватывают результат только в сертифицированный момент; комбинационный путь по-прежнему должен укладываться в один период цели. C604 допускает latency адреса STA 1–2; общий ADD16 удерживает байты адреса в обоих тактах и захватывает на втором, а EXT03 проверяет удержание. C605 допускает отдельный ADD16 адреса операнда с latency 1–2: выдача после предыдущего ответа памяти, захват до запроса чтения; при недостатке места календаря компиляция отказывает.
 C616 добавляет отдельный operand ADD16 с latency 2 и RAM II = L + 2. В обеих ранних фазах выбирается PC + 1, ресурс зарезервирован для STA/NOP; NOP отбрасывает результат без захвата адреса, для STA захват и запрос разрешены, а PC + 2 захватывается по ответу low до запроса high. Сохраняются порядок RAM и календари старых профилей. Опция `CpuWindowTarget.OverlapNextPc` из C619 перекрывает вычисление PC в dedicated-схеме с принятием STA только при свободной второй линии двухканального пула ADD16; shared остаётся последовательной. При L=0, RAM II=2, latency/occupancy адреса 1/3, latency/occupancy PC 2/2 и FU II=1 dedicated принимает запись и захватывает PC на такте 6, retirement — на 7 (выдача PC на 5); shared выдаёт PC на 8 и завершает на 10. Для изменённого HWIR C616 нужны новые pins и повторный retain. Runtime и квалификация не подтверждены.
 [Очередь C619](../../TEST_TODO.md#c619--whole-cpu--overlapped-pc) · [C616](../../TEST_TODO.md#c616--whole-cpu--early-operand-address) · [C605](../../TEST_TODO.md#c605--whole-cpu--operand-address-latency) · [C604](../../TEST_TODO.md#c604--whole-cpu--sta-address-latency) · [C603](../../TEST_TODO.md#c603--whole-cpu--pc-latency) · [C601](../../TEST_TODO.md#c601--whole-cpu--fu-occupancy)

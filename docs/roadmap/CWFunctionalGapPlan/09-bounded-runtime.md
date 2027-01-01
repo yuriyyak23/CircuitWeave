@@ -40,6 +40,18 @@ SourceReviewed. Acceptance, runtime and RTL execution NotRun. Vectors and indepe
 
 [Fresh bounded arrays](../../TEST_TODO.md#fg-16--fresh-bounded-zero-array-v1) · [Owned local arrays](../../TEST_TODO.md#fg-16--owned-local-bounded-zero-array-v1) · [Shape queries](../../TEST_TODO.md#fg-16--bounded-zero-array-shape-queries) · [Empty constant](../../TEST_TODO.md#fg-16--constant-empty-array-shape) · [Framework Empty](../../TEST_TODO.md#fg-16--framework-empty-array-shape) · [Framework helper planning](../../TEST_TODO.md#fg-16--framework-empty-array-structured-helpers) · [Zero initialized](../../TEST_TODO.md#fg-16--constant-zero-initialized-array) · [SZ Int64](../../TEST_TODO.md#fg-16--initialized-sz-table-int64-shape) · [Rectangular Int64](../../TEST_TODO.md#fg-16--initialized-rectangular-int64-shape) · [FG-16 acceptance queue](../../TEST_TODO.md#cw-functional-gap-acceptance)
 
+<a id="fg-16m02--owned-local-rectangular-shape"></a>
+
+### FG-16/M02 · Owned local rectangular shape
+
+An exact owned local rectangular array creation with no element initializer may use the same bounded shape profile. Each extent is captured once as an immutable scalar value at declaration and shape queries reuse that binding. At a CFG join, the binding is retained only when the same declaration and captured extents reach every predecessor. No physical memory projection is introduced. Existing fresh and initialized constant-table paths are unchanged.
+
+<a id="fg-16m02--owned-local-rectangular-zero-read"></a>
+
+### FG-16/M02 — Owned local rectangular zero read
+
+Every read of the exact owned local must have one Int32 index per axis, each proven within the captured positive minimum extent. The declaration proof checks all reads with a shared 2048-step index-analysis budget. Lowering evaluates extents once at declaration and each read's indices in source order, then returns the typed default element value. Writes, ref/out/address-taking, alias, escape and uncertain indices remain refused. SourceReviewed, acceptance NotRun. The next independent result checks CLR/HWIR values across each axis and CFG join, then verifies refusal on an unsafe index or attempted mutation. [Queue](../../TEST_TODO.md#fg-16m02--owned-local-rectangular-zero-read)
+
 <a id="fg-16m02--fresh-bounded-rectangular-shape"></a>
 
 ### FG-16/M02 · Форма свежего прямоугольного массива
@@ -47,6 +59,12 @@ SourceReviewed. Acceptance, runtime and RTL execution NotRun. Vectors and indepe
 Запросы формы допускают точный fresh rectangular receiver ранга 2…4 со скалярным элементом и без initializer. Каждая размерность Int32 должна быть доказана в диапазоне 0…256, а верхняя граница произведения должна быть не больше 256. Допускаются нулевые оси, включая постоянную пустую форму. Положительные постоянные формы используют прежний путь.
 
 Preflight, проверка totality и lowering обходят все размерности по порядку исходника. BIR вычисляет произведение для Length и LongLength, выбирает константную ось для GetLength и GetLongLength и возвращает точные Rank, GetLowerBound и GetUpperBound. LongLength и GetLongLength дают Int64. В HWIR используются скалярные операции без размещения массива. SourceReviewed, acceptance и cold-open NotRun. [Очередь](../../TEST_TODO.md#fg-16m02--fresh-bounded-rectangular-shape)
+
+<a id="fg-16m02--fresh-rectangular-zero-read"></a>
+
+### FG-16/M02 — Fresh rectangular zero read
+
+An exact fresh rectangular array creation without an element initializer may also admit a read when every dimension remains within the existing 0..256 bounds and the product upper bound is at most 256. All dimension expressions are checked first in CLR order, followed by every Int32 index expression in CLR order. Each dimension must have a positive proven minimum and each index upper bound must be below that dimension's minimum. The read yields the typed default element value without allocating or projecting memory. Writes, ref/out/address-taking and stored-array reads remain outside this form. Existing constant-table reads and owned-local shape-only behavior are unchanged. SourceReviewed, Release CLI BuildConfirmed with 2130 warnings and 0 errors, acceptance NotRun. The next independent result is CLR/HWIR vectors for every axis and boundary, plus typed refusals for zero minimum, unsafe index, write, ref or alias. [Queue](../../TEST_TODO.md#fg-16m02--fresh-rectangular-zero-read)
 
 ### FG-16 · Fresh row helper totality
 

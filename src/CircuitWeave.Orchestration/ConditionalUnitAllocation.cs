@@ -182,11 +182,17 @@ internal static class ConditionalUnitAllocation
                 continue;
             var charges = routes.Values.GroupBy(route => route.Resource!, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
-            if (!unitOverCapacity && muxResource is not null && charges.ContainsKey(muxResource)) continue;
+            int PoolDelta(string poolId) => charges.GetValueOrDefault(poolId) -
+                (poolId == muxResource ? 1 : 0) - (poolId == resource ? 1 : 0);
+            if (!(unitOverCapacity && PoolDelta(resource) < 0) &&
+                !(muxOverCapacity && PoolDelta(muxResource!) < 0))
+                continue;
             if (charges.Any(pair =>
             {
-                int extra = pair.Value - (pair.Key == muxResource ? 1 : 0);
-                return extra > 0 && (pair.Key == resource || demand.GetValueOrDefault(pair.Key) + extra > capacity[pair.Key]);
+                // Charge against the post-rewrite pool: this candidate releases
+                // one arm reservation as well as the original result mux.
+                int extra = PoolDelta(pair.Key);
+                return extra > 0 && demand.GetValueOrDefault(pair.Key) + extra > capacity[pair.Key];
             })) continue;
             string[] args = a.Operands.ToArray();
             // Routing slots name physical inputs. Keep the BIR operands in
@@ -329,107 +335,23 @@ internal static class ConditionalUnitAllocation
 
         Arm? ResolveConversion(BehavioralScheduleOperationV1 arm, HwOperationNode result, string selectSignature)
         {
-            if (arm.OperandValueIds is not [var value] || TypeOf(Signal(value)) is not { } input ||
-                input.FourState || result.ResultType.FourState ||
-                result.Overflow != HwOverflowMode.Wrap || result.Faults != HwFaultSemantics.None)
-                return null;
-            var output = result.ResultType;
-            string? from = IntegralType(input);
-            string? to = IntegralType(output);
-            if (from is null || to is null) return null;
-            // HWIR represents char and ushort by the same bits. Keep their
-            // distinct CLR signatures when selecting a target resource.
-            if (from == "ushort" && arm.Signature.EndsWith("(char)", StringComparison.Ordinal)) from = "char";
-            if (to == "ushort" && selectSignature == "Select:char(bool,char,char)") to = "char";
-            bool widening = output.Width > input.Width;
-            var (kind, opcode) = widening
-                ? input.Signedness == HwSignedness.Signed ? ("SignExtend", "sext") : ("ZeroExtend", "zext")
-                : output.Width < input.Width ? ("Truncate", "trunc") : ("Reinterpret", "bitcast");
-            if (arm.Signature != $"Convert.{kind}:{to}({from})" || selectSignature != $"Select:{to}(bool,{to},{to})")
-                return null;
-            HwOperationNode operation = result;
-            bool bridge = widening && input.Signedness != output.Signedness;
-            if (bridge)
-            {
-                if (result is not { Opcode: "bitcast", Operands: [var inner] } ||
-                    nodes.GetValueOrDefault(inner) is not HwOperationNode extension ||
-                    extension.ResultType != new HwBitVectorType(output.Width, input.Signedness) ||
-                    uses[inner].Count() != 1 || logical.ContainsKey(inner) || logicalUses[inner].Any())
-                    return null;
-                operation = extension;
-            }
-            if (operation.Opcode != opcode || operation.Operands is not [var sourceId] || sourceId != Signal(value))
-                return null;
-            return new(operation, kind, ResultWrapper: bridge ? result : null,
-                InputSelect: $"Select:{from}(bool,{from},{from})");
+            if (arm.OperandValueIds is not [var value]) return null;
+            var matched = MatchConversion(arm, result, Signal(value), TypeOf,
+                id => !logical.ContainsKey(id) && !logicalUses[id].Any() && uses[id].Count() == 1
+                    ? nodes.GetValueOrDefault(id) as HwOperationNode : null, out string? targetType);
+            return matched is not null && selectSignature == $"Select:{targetType}(bool,{targetType},{targetType})"
+                ? matched : null;
         }
-
-        static string? IntegralType(HwBitVectorType type) => (type.Width, type.Signedness) switch
-        {
-            (8, HwSignedness.Signed) => "sbyte",
-            (8, HwSignedness.Unsigned) => "byte",
-            (16, HwSignedness.Signed) => "short",
-            (16, HwSignedness.Unsigned) => "ushort",
-            (32, HwSignedness.Signed) => "int",
-            (32, HwSignedness.Unsigned) => "uint",
-            (64, HwSignedness.Signed) => "long",
-            (64, HwSignedness.Unsigned) => "ulong",
-            _ => null
-        };
 
         ShiftChain? ResolveShift(BehavioralScheduleOperationV1 arm, HwOperationNode result, string kind,
             string selectSignature)
         {
-            if (arm.OperandValueIds is not [var data, var count] ||
-                result.ResultType is not { Width: 32 or 64, FourState: false } output ||
-                output.Signedness is not (HwSignedness.Signed or HwSignedness.Unsigned) ||
-                TypeOf(Signal(data)) != output || TypeOf(Signal(count)) != new HwBitVectorType(32, HwSignedness.Signed))
+            if (arm.OperandValueIds is not [var data, var count] || IntegralType(result.ResultType) is not { } type ||
+                selectSignature != $"Select:{type}(bool,{type},{type})")
                 return null;
-
-            bool signed = output.Signedness == HwSignedness.Signed;
-            string type = output.Width == 32 ? signed ? "int" : "uint" : signed ? "long" : "ulong";
-            if (arm.Signature != $"{kind}:{type}({type},int)" || selectSignature != $"Select:{type}(bool,{type},{type})" ||
-                result.Overflow != HwOverflowMode.Wrap || result.Faults != HwFaultSemantics.None)
-                return null;
-            var bits = new HwBitVectorType(output.Width);
-            string direction = kind == "ShiftLeft" ? "shl" : signed ? "ashr" : "lshr";
-            string opcode = direction + (output.Width == 32 ? "32_mask5" : "64_mask6");
-
-            HwOperationNode? PrivateNode(string id, string expected, HwBitVectorType type)
-            {
-                if (logical.ContainsKey(id) || logicalUses[id].Any() || uses[id].Count() != 1 ||
-                    nodes.GetValueOrDefault(id) is not HwOperationNode node || node.Opcode != expected ||
-                    node.ResultType != type || node.Faults != HwFaultSemantics.None || node.Overflow != HwOverflowMode.Wrap)
-                    return null;
-                return node;
-            }
-
-            HwOperationNode? shift = result;
-            if (signed)
-            {
-                if (result.Opcode != "bitcast" || result.Operands is not [var shiftId]) return null;
-                shift = PrivateNode(shiftId, opcode, bits);
-            }
-            if (shift is null || shift.Opcode != opcode || shift.ResultType != bits ||
-                shift.Operands is not [var lhs, var rhs]) return null;
-            HwOperationNode? dataCast = null;
-            if (signed)
-            {
-                dataCast = PrivateNode(lhs, "bitcast", bits);
-                if (dataCast?.Operands is not [var source]) return null;
-                lhs = source;
-            }
-            if (lhs != Signal(data)) return null;
-            HwOperationNode? extension = null;
-            if (output.Width == 64)
-            {
-                extension = PrivateNode(rhs, "zext", bits);
-                if (extension?.Operands is not [var source]) return null;
-                rhs = source;
-            }
-            var countCast = PrivateNode(rhs, "bitcast", new HwBitVectorType(32));
-            if (countCast?.Operands is not [var originalCount] || originalCount != Signal(count)) return null;
-            return new(dataCast, countCast, extension, shift, signed ? result : null);
+            return MatchShift(arm, result, kind, Signal(data), Signal(count), TypeOf,
+                id => !logical.ContainsKey(id) && !logicalUses[id].Any() && uses[id].Count() == 1
+                    ? nodes.GetValueOrDefault(id) as HwOperationNode : null);
         }
 
         HwBitVectorType? TypeOf(string value) => nodes.GetValueOrDefault(value) switch
@@ -445,5 +367,113 @@ internal static class ConditionalUnitAllocation
             HwRomReadNode rom => [rom.Address], HwOutputDriveNode output => [output.Value],
             HwConstantNode => [], _ => throw new InvalidDataException("Unsupported node in functional unit binding.")
         };
+    }
+
+    private static string? IntegralType(HwBitVectorType type) => (type.Width, type.Signedness) switch
+    {
+        (8, HwSignedness.Signed) => "sbyte",
+        (8, HwSignedness.Unsigned) => "byte",
+        (16, HwSignedness.Signed) => "short",
+        (16, HwSignedness.Unsigned) => "ushort",
+        (32, HwSignedness.Signed) => "int",
+        (32, HwSignedness.Unsigned) => "uint",
+        (64, HwSignedness.Signed) => "long",
+        (64, HwSignedness.Unsigned) => "ulong",
+        _ => null
+    };
+
+    internal static bool MatchesFixedConversion(BehavioralScheduleOperationV1 operation, HwNode node,
+        Func<string, string> signal, Func<string, HwBitVectorType?> typeOf, Func<string, HwOperationNode?> auxiliary) =>
+        node is HwOperationNode result && operation.OperandValueIds is [var value] &&
+        MatchConversion(operation, result, signal(value), typeOf, auxiliary, out _) is not null;
+
+    private static Arm? MatchConversion(BehavioralScheduleOperationV1 arm, HwOperationNode result, string source,
+        Func<string, HwBitVectorType?> typeOf, Func<string, HwOperationNode?> auxiliary, out string? targetType)
+    {
+        targetType = null;
+        if (typeOf(source) is not { FourState: false } input || result.ResultType.FourState ||
+            result.Overflow != HwOverflowMode.Wrap || result.Faults != HwFaultSemantics.None)
+            return null;
+        var output = result.ResultType;
+        string? from = IntegralType(input), to = IntegralType(output);
+        if (from is null || to is null) return null;
+        // HWIR represents char and ushort by the same bits. The BIR signature
+        // still identifies which scalar type the target resource accepts.
+        if (from == "ushort" && arm.Signature.EndsWith("(char)", StringComparison.Ordinal)) from = "char";
+        bool widening = output.Width > input.Width;
+        var (kind, opcode) = widening
+            ? input.Signedness == HwSignedness.Signed ? ("SignExtend", "sext") : ("ZeroExtend", "zext")
+            : output.Width < input.Width ? ("Truncate", "trunc") : ("Reinterpret", "bitcast");
+        if (to == "ushort" && arm.Signature == $"Convert.{kind}:char({from})") to = "char";
+        if (arm.Signature != $"Convert.{kind}:{to}({from})") return null;
+
+        HwOperationNode operation = result;
+        bool bridge = widening && input.Signedness != output.Signedness;
+        if (bridge)
+        {
+            if (result is not { Opcode: "bitcast", Operands: [var inner] } ||
+                auxiliary(inner) is not { Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap } extension ||
+                extension.ResultType != new HwBitVectorType(output.Width, input.Signedness))
+                return null;
+            operation = extension;
+        }
+        if (operation.Opcode != opcode || operation.Operands is not [var sourceId] || sourceId != source)
+            return null;
+        targetType = to;
+        return new(operation, kind, ResultWrapper: bridge ? result : null, InputSelect: $"Select:{from}(bool,{from},{from})");
+    }
+
+    internal static bool MatchesFixedShift(BehavioralScheduleOperationV1 operation, HwNode node, string kind,
+        Func<string, string> signal, Func<string, HwBitVectorType?> typeOf, Func<string, HwOperationNode?> auxiliary) =>
+        node is HwOperationNode result && operation.OperandValueIds is [var data, var count] &&
+        MatchShift(operation, result, kind, signal(data), signal(count), typeOf, auxiliary) is not null;
+
+    private static ShiftChain? MatchShift(BehavioralScheduleOperationV1 arm, HwOperationNode result, string kind,
+        string data, string count, Func<string, HwBitVectorType?> typeOf, Func<string, HwOperationNode?> auxiliary)
+    {
+        if (result.ResultType is not { Width: 32 or 64, FourState: false } output ||
+            output.Signedness is not (HwSignedness.Signed or HwSignedness.Unsigned) ||
+            typeOf(data) != output || typeOf(count) != new HwBitVectorType(32, HwSignedness.Signed))
+            return null;
+
+        bool signed = output.Signedness == HwSignedness.Signed;
+        string type = output.Width == 32 ? signed ? "int" : "uint" : signed ? "long" : "ulong";
+        if (arm.Signature != $"{kind}:{type}({type},int)" ||
+            result.Overflow != HwOverflowMode.Wrap || result.Faults != HwFaultSemantics.None)
+            return null;
+        var bits = new HwBitVectorType(output.Width);
+        string direction = kind == "ShiftLeft" ? "shl" : signed ? "ashr" : "lshr";
+        string opcode = direction + (output.Width == 32 ? "32_mask5" : "64_mask6");
+
+        HwOperationNode? Auxiliary(string id, string expected, HwBitVectorType type) =>
+            auxiliary(id) is { Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap } node &&
+            node.Opcode == expected && node.ResultType == type ? node : null;
+
+        HwOperationNode? shift = result;
+        if (signed)
+        {
+            if (result.Opcode != "bitcast" || result.Operands is not [var shiftId]) return null;
+            shift = Auxiliary(shiftId, opcode, bits);
+        }
+        if (shift is null || shift.Opcode != opcode || shift.ResultType != bits ||
+            shift.Operands is not [var lhs, var rhs]) return null;
+        HwOperationNode? dataCast = null;
+        if (signed)
+        {
+            dataCast = Auxiliary(lhs, "bitcast", bits);
+            if (dataCast?.Operands is not [var source]) return null;
+            lhs = source;
+        }
+        if (lhs != data) return null;
+        HwOperationNode? extension = null;
+        if (output.Width == 64)
+        {
+            extension = Auxiliary(rhs, "zext", bits);
+            if (extension?.Operands is not [var source]) return null;
+            rhs = source;
+        }
+        var countCast = Auxiliary(rhs, "bitcast", new HwBitVectorType(32));
+        if (countCast?.Operands is not [var originalCount] || originalCount != count) return null;
+        return new(dataCast, countCast, extension, shift, signed ? result : null);
     }
 }

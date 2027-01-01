@@ -835,6 +835,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>> valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, IArrayCreationOperation>> tablesAtExit = [];
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, (string Extent, int MinimumLength)>> boundedArraysAtExit = [];
+            Dictionary<BasicBlock, Dictionary<ILocalSymbol, ImmutableArray<string>>> rectangularArraysAtExit = [];
             Dictionary<ILocalSymbol, IVariableDeclaratorOperation> tableDeclarations = new(SymbolEqualityComparer.Default);
             if (!allowMultiResult)
                 foreach (var variable in cfg.OriginalOperation.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
@@ -943,10 +944,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         if (predecessors.All(p => boundedArraysAtExit[p].TryGetValue(pair.Key, out var other) &&
                             other == pair.Value))
                             boundedArrays.Add(pair.Key, pair.Value);
+                Dictionary<ILocalSymbol, ImmutableArray<string>> rectangularArrays = new(SymbolEqualityComparer.Default);
+                if (predecessors.Length != 0)
+                    foreach (var pair in rectangularArraysAtExit[predecessors[0]])
+                        if (predecessors.All(p => rectangularArraysAtExit[p].TryGetValue(pair.Key, out var other) &&
+                            other == pair.Value))
+                            rectangularArrays.Add(pair.Key, pair.Value);
                 var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
-                    constantTables: tables, boundedZeroArrays: boundedArrays, sourceModel: semanticModel);
+                    constantTables: tables, boundedZeroArrays: boundedArrays, sourceModel: semanticModel,
+                    boundedRectangularArrays: rectangularArrays);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
                 bool HasIncomingRangeProof(IOperation update, ImmutableArray<IOperation> operations, int updatePosition)
                 {
@@ -1160,6 +1168,15 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 return Refuse("Bounded array declaration differs from the admitted source allocation.");
                             boundedArrays.Add(tableTarget.Local, (Lower(extent), minimumLength));
                         }
+                        else if (OwnedConstantLookup.TryLocalBoundedRectangularArray(declarationSite, method,
+                            cancellationToken, out var rectangularArray))
+                        {
+                            if (!SameAllocation(rectangularArray) ||
+                                allocated.DimensionSizes.Length != rectangularArray.DimensionSizes.Length ||
+                                rectangularArrays.ContainsKey(tableTarget.Local))
+                                return Refuse("Rectangular array declaration differs from the admitted source allocation.");
+                            rectangularArrays.Add(tableTarget.Local, lowerer.LowerRectangularExtents(allocated.DimensionSizes));
+                        }
                         else if (!OwnedConstantLookup.TryLocalTable(declarationSite, method, cancellationToken, out var sourceTable) ||
                             !SameAllocation(sourceTable) || !tables.TryAdd(tableTarget.Local, sourceTable))
                             return Refuse("Expected one exact immutable source table at its CFG declaration.");
@@ -1225,6 +1242,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 valuesAtExit.Add(block, current);
                 tablesAtExit.Add(block, tables);
                 boundedArraysAtExit.Add(block, boundedArrays);
+                rectangularArraysAtExit.Add(block, rectangularArrays);
                 capturesAtExit.Add(block, currentCaptures);
             }
 

@@ -35,7 +35,7 @@ internal static partial class OwnedConstantLookup
     }
 
     private static bool HasOnlyLocalArrayReads(IVariableDeclaratorOperation variable, IMethodSymbol owner,
-        CancellationToken token, bool jagged)
+        CancellationToken token, bool jagged, Func<IArrayElementReferenceOperation, bool>? validateElement = null)
     {
         IBlockOperation? block = null;
         for (IOperation? current = variable; current is not null; current = current.Parent)
@@ -89,6 +89,8 @@ internal static partial class OwnedConstantLookup
                 return IsDimensionReceiver(call, receiver) || IsLongDimensionReceiver(call, receiver);
             if (receiver.Parent is not IArrayElementReferenceOperation row ||
                 !ReferenceEquals(row.ArrayReference, receiver)) return false;
+            if (validateElement is not null)
+                return IsReadElement(row) && validateElement(row);
             if (isJagged)
             {
                 IOperation rowValue = row;

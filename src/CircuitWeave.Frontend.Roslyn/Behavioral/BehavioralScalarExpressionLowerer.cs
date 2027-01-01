@@ -25,7 +25,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Func<IOperation, string?>? effectExpression = null,
     bool sourceScalarBody = false,
     IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? boundedZeroArrays = null,
-    SemanticModel? sourceModel = null)
+    SemanticModel? sourceModel = null,
+    IReadOnlyDictionary<ILocalSymbol, ImmutableArray<string>>? boundedRectangularArrays = null)
 {
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
@@ -35,6 +36,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private Dictionary<ILocalSymbol, (string Extent, int MinimumLength)>? localBoundedZeroArrays;
     private IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? BoundedZeroArrays =>
         localBoundedZeroArrays ?? boundedZeroArrays;
+    private Dictionary<ILocalSymbol, ImmutableArray<string>>? localBoundedRectangularArrays;
+    private IReadOnlyDictionary<ILocalSymbol, ImmutableArray<string>>? BoundedRectangularArrays =>
+        localBoundedRectangularArrays ?? boundedRectangularArrays;
 
     private static readonly BehavioralScalarType BooleanType = new("bool", 1, false, true);
 
@@ -88,6 +92,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     BoundedZeroArrays is { } localZeroShapeArrays &&
                     localZeroShapeArrays.TryGetValue(localZeroShapeArray.Local, out var localZeroShapeBinding):
                 return LowerBoundedArrayQuery(localZeroShapeQuery, localZeroShapeBinding.Extent, operation, type);
+            case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
+                OwnedConstantLookup.TryBoundedArrayQuery(operation, out var rectangularReceiver, out var localRectangularQuery) &&
+                rectangularReceiver is ILocalReferenceOperation rectangularLocal &&
+                BoundedRectangularArrays is { } rectangularArrays &&
+                rectangularArrays.TryGetValue(rectangularLocal.Local, out var rectangularValues):
+                return LowerRectangularQuery(rectangularValues, localRectangularQuery,
+                    OwnedConstantLookup.BoundedArrayAxis(operation), operation, type);
             case IPropertyReferenceOperation or IInvocationOperation
                 when loadMemory is null &&
                     OwnedConstantLookup.TryFreshBoundedQuery(operation, cancellationToken,
@@ -98,18 +109,33 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 when loadMemory is null &&
                     OwnedConstantLookup.TryFreshBoundedRectangularQuery(operation, cancellationToken,
                         out var rectangularExtents, out var rectangularQuery, out int rectangularAxis):
-                return LowerFreshRectangularQuery(rectangularExtents, rectangularQuery, rectangularAxis, operation, type);
+                return LowerRectangularQuery(LowerRectangularExtents(rectangularExtents), rectangularQuery,
+                    rectangularAxis, operation, type);
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
                 OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
                 BoundedZeroArrays is { } zeroReadArrays && zeroReadArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
                 OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken):
                 _ = Lower(localZeroRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, localZeroRead, BigInteger.Zero, null, null);
+            case IArrayElementReferenceOperation localRectangularRead when loadMemory is null &&
+                OwnedConstantLookup.Unwrap(localRectangularRead.ArrayReference) is ILocalReferenceOperation rectangularReadLocal &&
+                BoundedRectangularArrays is { } rectangularReadArrays &&
+                rectangularReadArrays.TryGetValue(rectangularReadLocal.Local, out var rectangularReadShape) &&
+                rectangularReadShape.Length == localRectangularRead.Indices.Length:
+                // Declaration admission proves every read on this exact local.
+                foreach (IOperation index in localRectangularRead.Indices) _ = Lower(index);
+                return emit(BehavioralOpcode.Constant, [], type, localRectangularRead, BigInteger.Zero, null, null);
             case IArrayElementReferenceOperation freshRead when loadMemory is null &&
                 OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken, out IOperation freshExtent):
                 _ = Lower(freshExtent);
                 _ = Lower(freshRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, freshRead, BigInteger.Zero, null, null);
+            case IArrayElementReferenceOperation rectangularRead when loadMemory is null &&
+                OwnedConstantLookup.TryFreshBoundedRectangularRead(rectangularRead, cancellationToken,
+                    out var readExtents):
+                foreach (IOperation extent in readExtents) _ = Lower(extent);
+                foreach (IOperation index in rectangularRead.Indices) _ = Lower(index);
+                return emit(BehavioralOpcode.Constant, [], type, rectangularRead, BigInteger.Zero, null, null);
             case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, Tables, out int size):
                 return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
             case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
@@ -367,15 +393,19 @@ internal sealed class BehavioralScalarExpressionLowerer(
         _ => throw new BehavioralExpressionRefusalException("Unsupported bounded array shape query.")
     };
 
-    private string LowerFreshRectangularQuery(ImmutableArray<IOperation> extents,
-        OwnedConstantLookup.BoundedArrayQuery query, int axis, IOperation source, BehavioralScalarType type)
+    internal ImmutableArray<string> LowerRectangularExtents(ImmutableArray<IOperation> extents)
     {
-        var values = new string[extents.Length];
-        for (int i = 0; i < extents.Length; i++)
-            values[i] = Lower(extents[i]);
+        var values = ImmutableArray.CreateBuilder<string>(extents.Length);
+        foreach (var extent in extents)
+            values.Add(Lower(extent));
+        return values.MoveToImmutable();
+    }
 
+    private string LowerRectangularQuery(ImmutableArray<string> values, OwnedConstantLookup.BoundedArrayQuery query,
+        int axis, IOperation source, BehavioralScalarType type)
+    {
         if (query == OwnedConstantLookup.BoundedArrayQuery.Rank)
-            return emit(BehavioralOpcode.Constant, [], type, source, extents.Length, null, null);
+            return emit(BehavioralOpcode.Constant, [], type, source, values.Length, null, null);
         if (axis >= 0)
             return LowerBoundedArrayQuery(query, values[axis], source, type);
 
@@ -793,6 +823,17 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 localBoundedZeroArrays ??= boundedZeroArrays is null ? new(SymbolEqualityComparer.Default) :
                     new(boundedZeroArrays, SymbolEqualityComparer.Default);
                 localBoundedZeroArrays.Add(symbol, (extent, minimumLength));
+                return;
+            }
+            if (loadMemory is null && OwnedConstantLookup.TryLocalBoundedRectangularArray(variable, owner,
+                cancellationToken, out var rectangular))
+            {
+                if (!declaredLocals.Add(symbol))
+                    throw new BehavioralExpressionRefusalException("Expected one bounded rectangular array declaration.");
+                var extents = LowerRectangularExtents(rectangular.DimensionSizes);
+                localBoundedRectangularArrays ??= boundedRectangularArrays is null ? new(SymbolEqualityComparer.Default) :
+                    new(boundedRectangularArrays, SymbolEqualityComparer.Default);
+                localBoundedRectangularArrays.Add(symbol, extents);
                 return;
             }
             if (!OwnedConstantLookup.TryLocalTable(variable, owner, cancellationToken, out var creation) ||
@@ -1394,7 +1435,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
             activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
-            emitRom: emitRom, sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays, sourceModel: sourceModel);
+            emitRom: emitRom, sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays,
+            sourceModel: sourceModel, boundedRectangularArrays: BoundedRectangularArrays);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)

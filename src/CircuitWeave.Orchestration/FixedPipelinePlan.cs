@@ -205,6 +205,23 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     {
         ValidateSchedule(problem, certificate, token);
         Dictionary<string, int> starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
+        var operationByValue = projection.Operations.ToDictionary(op => op.ResultValueId, op => op.OperationId,
+            StringComparer.Ordinal);
+        if (operationByValue.Count != starts.Count || !operationByValue.Values.ToHashSet(StringComparer.Ordinal)
+                .SetEquals(starts.Keys))
+            throw new InvalidDataException("Fixed schedule operation identities differ from the BIR projection.");
+        var expectedEdges = new HashSet<(string Producer, string Consumer)>();
+        foreach (var operation in projection.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (string operand in operation.OperandValueIds)
+                if (operationByValue.TryGetValue(operand, out string? producer))
+                    expectedEdges.Add((producer, operation.OperationId));
+        }
+        var valueEdges = problem.Dependences.Where(edge => edge.Kind == ScheduleDependenceKind.Value)
+            .Select(edge => (edge.ProducerId, edge.ConsumerId)).ToArray();
+        if (valueEdges.Length != expectedEdges.Count || !expectedEdges.SetEquals(valueEdges))
+            throw new InvalidDataException("Fixed schedule value dependences differ from the BIR projection.");
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.
         Dictionary<string, ScheduleResourceCapacity> capacities = problem.Resources.ToDictionary(r => r.Id, StringComparer.Ordinal);
@@ -254,6 +271,15 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
         HwPortContract[] inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
         HwPortContract[] outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
+        string InputSignal(string value)
+        {
+            if (!projection.InputArgumentOrdinals.TryGetValue(value, out int ordinal))
+                return value;
+            if ((uint)ordinal >= (uint)inputPorts.Length)
+                throw new InvalidDataException("Scheduled argument ordinal is outside its formal input list.");
+            return inputPorts[ordinal].Name;
+        }
+
         if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
             outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
             outputResets is not null && outputResets.Count != drives.Length ||
@@ -262,13 +288,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         for (int i = 0; i < drives.Length; i++)
         {
             HwOutputDriveNode drive = drives[i];
-            string resultValue = projection.ReturnValueIds[i];
-            if (projection.InputArgumentOrdinals.TryGetValue(resultValue, out int argumentOrdinal))
-            {
-                if (argumentOrdinal < 0 || argumentOrdinal >= inputPorts.Length)
-                    throw new InvalidDataException("Root return argument ordinal is outside its formal input list.");
-                resultValue = inputPorts[argumentOrdinal].Name;
-            }
+            string resultValue = InputSignal(projection.ReturnValueIds[i]);
             if (drive.Value != resultValue)
                 throw new InvalidDataException("A scheduled output drives a different operation result than its root returns.");
             string? bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
@@ -278,31 +298,141 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 throw new InvalidDataException("Each scheduled drive requires a unique typed output and matching reset bits.");
         }
 
+        HwBitVectorType? SignalType(string value) => types.GetValueOrDefault(value);
+        HwOperationNode? AuxiliaryOperation(string value) =>
+            !operationByValue.ContainsKey(value) ? ops.GetValueOrDefault(value) as HwOperationNode : null;
+
+        // Value-edge sets alone cannot detect an operand swap, an opcode
+        // substitution or a different formal/constant in the same slot.
+        foreach (var operation in projection.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            HwNode node = ops[operation.ResultValueId];
+            string kind = operation.Signature.Split(':', 2)[0];
+            if (kind.StartsWith("Convert.", StringComparison.Ordinal))
+            {
+                if (!ConditionalUnitAllocation.MatchesFixedConversion(operation, node, InputSignal,
+                        SignalType, AuxiliaryOperation))
+                    throw new InvalidDataException("Fixed HWIR conversion differs from the BIR projection: " +
+                        operation.OperationId);
+                continue;
+            }
+            if (kind is "ShiftLeft" or "ShiftRight")
+            {
+                if (!ConditionalUnitAllocation.MatchesFixedShift(operation, node, kind, InputSignal,
+                        SignalType, AuxiliaryOperation))
+                    throw new InvalidDataException("Fixed HWIR shift differs from the BIR projection: " +
+                        operation.OperationId);
+                continue;
+            }
+            if (kind is "Equal" or "NotEqual" or "LessThan" or "LessThanOrEqual" or
+                "GreaterThan" or "GreaterThanOrEqual")
+            {
+                if (!MatchesComparison(operation, kind, node))
+                    throw new InvalidDataException("Fixed HWIR comparison differs from the BIR projection: " +
+                        operation.OperationId);
+                continue;
+            }
+            bool? matchesKind = kind switch
+            {
+                "Add" => node is HwOperationNode { Opcode: "add" },
+                "Subtract" => node is HwOperationNode { Opcode: "sub" },
+                "Multiply" => node is HwOperationNode { Opcode: "mul" },
+                "BitwiseAnd" => node is HwOperationNode { Opcode: "and" },
+                "BitwiseOr" => node is HwOperationNode { Opcode: "or" },
+                "BitwiseXor" => node is HwOperationNode { Opcode: "xor" },
+                "OnesComplement" or "LogicalNot" => node is HwOperationNode { Opcode: "not" },
+                "Select" => node is HwOperationNode { Opcode: "mux" } or HwMuxNode,
+                _ when kind.StartsWith("RomRead.", StringComparison.Ordinal) =>
+                    node is HwRomReadNode rom && kind == FormattableString.Invariant($"RomRead.{rom.Words.Length}"),
+                _ => null
+            };
+            if (matchesKind is bool matched && (!matched ||
+                !Operands(node).SequenceEqual(operation.OperandValueIds.Select(InputSignal), StringComparer.Ordinal)))
+                throw new InvalidDataException("Fixed HWIR operation or ordered operands differ from the BIR projection: " +
+                    operation.OperationId);
+        }
+
+        bool MatchesComparison(BehavioralScheduleOperationV1 operation, string kind, HwNode node)
+        {
+            if (operation.OperandValueIds is not [var first, var second])
+                return false;
+            string left = InputSignal(first), right = InputSignal(second);
+            if (!types.TryGetValue(left, out var type) || type != types.GetValueOrDefault(right) ||
+                type.FourState || type.Signedness == HwSignedness.Mixed)
+                return false;
+            bool equality = kind is "Equal" or "NotEqual";
+            string? clrType = (type.Width, type.Signedness) switch
+            {
+                (1, HwSignedness.Unsigned) when equality => "bool",
+                (8, HwSignedness.Signed) => "sbyte",
+                (8, HwSignedness.Unsigned) => "byte",
+                (16, HwSignedness.Signed) => "short",
+                (16, HwSignedness.Unsigned) when operation.Signature.EndsWith("(char,char)", StringComparison.Ordinal) => "char",
+                (16, HwSignedness.Unsigned) => "ushort",
+                (32, HwSignedness.Signed) => "int",
+                (32, HwSignedness.Unsigned) => "uint",
+                (64, HwSignedness.Signed) => "long",
+                (64, HwSignedness.Unsigned) => "ulong",
+                _ => null
+            };
+            if (clrType is null || operation.Signature != $"{kind}:bool({clrType},{clrType})")
+                return false;
+
+            var bit = new HwBitVectorType(1);
+            if (kind is "NotEqual" or "LessThanOrEqual" or "GreaterThanOrEqual")
+            {
+                if (node is not HwOperationNode { Opcode: "not", Operands: [var inner],
+                        Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None } inverse ||
+                    inverse.ResultType != bit || operationByValue.ContainsKey(inner) ||
+                    !ops.TryGetValue(inner, out node!))
+                    return false;
+            }
+            if (kind is "GreaterThan" or "LessThanOrEqual")
+                (left, right) = (right, left);
+            string opcode = equality ? "eq" :
+                type.Signedness == HwSignedness.Signed ? "lt_signed" : "lt_unsigned";
+            return node is HwOperationNode { Operands: [var actualLeft, var actualRight],
+                    Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None } comparator &&
+                comparator.Opcode == opcode && comparator.ResultType == bit &&
+                actualLeft == left && actualRight == right;
+        }
+
         // Lowering may expand one BIR op into several casts, comparisons or shifts.
         // Internal nodes inherit their owner's cycle, never a new independent schedule slot.
         HashSet<string> roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
         Stack<string> pending = new Stack<string>();
+        HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
+        var physicalEdges = new HashSet<(string Producer, string Consumer)>();
         foreach (string root in roots)
         {
             int cycle = cycles[root];
+            visited.Clear();
             pending.Push(root);
             while (pending.TryPop(out string? id))
             {
                 token.ThrowIfCancellationRequested();
+                if (!visited.Add(id)) continue;
                 foreach (string value in Operands(ops[id]))
                 {
-                    if (!ops.ContainsKey(value) || roots.Contains(value)) continue;
+                    if (operationByValue.TryGetValue(value, out string? producer))
+                    {
+                        physicalEdges.Add((producer, operationByValue[root]));
+                        continue;
+                    }
+                    if (!ops.ContainsKey(value)) continue;
                     if (cycles.TryGetValue(value, out int assigned))
                     {
                         if (assigned != cycle) throw new InvalidDataException("Ambiguous auxiliary operation owner.");
-                        continue;
                     }
-                    cycles.Add(value, cycle);
+                    else cycles.Add(value, cycle);
                     pending.Push(value);
                 }
             }
         }
         if (cycles.Count != ops.Count) throw new InvalidDataException("Unscheduled scalar logic remains.");
+        if (!expectedEdges.SetEquals(physicalEdges))
+            throw new InvalidDataException("Fixed HWIR value dependences differ from the certified BIR projection.");
 
         ImmutableArray<PipelineRegister>.Builder registers = ImmutableArray.CreateBuilder<PipelineRegister>();
         Dictionary<(string, int, string), string> paths = new Dictionary<(string, int, string), string>();
@@ -356,8 +486,6 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             if (prior is null) representatives.Add(op);
             else aliases.Add(op.Id, prior.Id);
         }
-        Dictionary<string, string> operationByValue = projection.Operations.ToDictionary(op => op.ResultValueId,
-            op => op.OperationId, StringComparer.Ordinal);
         ImmutableDictionary<string, FunctionalUnitReservation>.Builder physicalReservations = reservations.ToBuilder();
         foreach ((string? alias, string? representative) in aliases)
             physicalReservations[operationByValue[alias]] = reservations[operationByValue[representative]];
