@@ -582,6 +582,8 @@ public static class Program
             return CSharpHlsLocalRequestFactory.VerifyPolicy(policyPath, policyDigest);
         if (args is ["csharp-hls", "lower-local-hwir", var localMlirInput, var localMlirInputSha, var localMlirCanonicalSha, var localMlirOutput])
             return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localMlirInput, localMlirInputSha, localMlirCanonicalSha, localMlirOutput);
+        if (args is ["csharp-hls", "inspect-clocked-parity" or "prepare-clocked-parity" or "reopen-clocked-parity", ..])
+            return ClockedParityCommand.Run(args);
         if (args is ["csharp-hls", "verify-local-hwir", var localHwir, var localHwirSha, var canonicalHwirSha])
             return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localHwir, localHwirSha, canonicalHwirSha);
         if (args is ["csharp-hls", "prepare-local-scalar", var localPrepareIndex, var localPreparePin,
@@ -769,6 +771,9 @@ public static class Program
                       Emits immutable candidate-<sha256>.json and report-<sha256>.json; JSON stdout.
                   hwir inspect <absolute-candidate-json>    Inspect and revalidate bounded scalar candidate JSON.
                   hwir validate <absolute-candidate-json>   Recheck typed scalar semantics and canonical digest.
+                  csharp-hls prepare-clocked-parity --export <json> --export-sha256 <sha> --expected <json> --expected-sha256 <sha>
+                  csharp-hls reopen-clocked-parity --export <json> --export-sha256 <sha> --expected <json> --expected-sha256 <sha> --receipt <json> --receipt-sha256 <sha> --host-profile <json> --host-profile-sha256 <sha>
+                  csharp-hls inspect-clocked-parity --export <json> --export-sha256 <sha> --expected <json> --expected-sha256 <sha> --native <json> --native-sha256 <sha> --circt <json> --circt-sha256 <sha> --simulator-sha256 <sha>
                   csharp-hls verify-local-hwir <absolute-hwir-json> <artifact-sha256> <canonical-sha256>
                       Revalidate a pinned canonical Local scalar candidate.
                   studio publish-addword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace> [--source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file>]

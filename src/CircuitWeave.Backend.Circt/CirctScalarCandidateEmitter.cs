@@ -43,11 +43,26 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
     public const string QualifiedCirctOptExecutableSha256 =
         "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e";
 
-    public async Task<CirctScalarCandidateArtifacts> EmitCandidateAsync(
+    public Task<CirctScalarCandidateArtifacts> EmitCandidateAsync(
         HwValidatedDesign design, string workspace, string circtToolId,
         IReadOnlyDictionary<string, string>? environment = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        EmitCoreAsync(design, workspace, circtToolId, environment, null, null, cancellationToken);
+
+    /// <summary>Export a bounded clocked candidate using the pinned firtool release.</summary>
+    public Task<CirctScalarCandidateArtifacts> EmitClockedCandidateAsync(
+        HwValidatedDesign design, string workspace, string expectedHwirSha256, string expectedMlirSha256,
+        CancellationToken cancellationToken = default) =>
+        EmitCoreAsync(design, workspace, "firtool", null,
+            expectedHwirSha256 ?? throw new ArgumentNullException(nameof(expectedHwirSha256)),
+            expectedMlirSha256 ?? throw new ArgumentNullException(nameof(expectedMlirSha256)), cancellationToken);
+
+    private async Task<CirctScalarCandidateArtifacts> EmitCoreAsync(
+        HwValidatedDesign design, string workspace, string circtToolId,
+        IReadOnlyDictionary<string, string>? environment, string? expectedHwirSha256, string? expectedMlirSha256,
+        CancellationToken cancellationToken)
     {
+        bool clocked = expectedHwirSha256 is not null;
         ArgumentNullException.ThrowIfNull(bridge);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspace);
         ArgumentException.ThrowIfNullOrWhiteSpace(circtToolId);
@@ -65,14 +80,25 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                 "An existing absolute Linux workspace is required.");
 
         // Revalidated semantic HWIR is the only accepted input, never arbitrary MLIR.
-        HardwareMlirModule mlir = new ScalarCirctMlirLowerer().LowerToMlir(design,
-            new HardwareBackendOptions("circt-cli", "", null,
-                new Dictionary<string, string>()), cancellationToken);
+        ArgumentNullException.ThrowIfNull(design);
+        if (clocked && design.Design.Toolchain.HardwareLanguageProfile is not
+            ("hwp-clocked-sync-enable-v1" or CircuitWeave.Contracts.HwClockedProfiles.PerRegisterReset))
+            throw new CirctScalarCandidateException("HWC0710", "Unsupported clocked export profile.");
+        var options = new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>());
+        HardwareMlirModule mlir = clocked
+            ? new ClockedSeqCirctMlirLowerer().LowerToMlir(design, options, cancellationToken)
+            : new ScalarCirctMlirLowerer().LowerToMlir(design, options, cancellationToken);
         HwModule module = design.Design.Modules.Single();
         string canonicalHwirSha256;
         try
         {
-            canonicalHwirSha256 = new CanonicalHwirSerializer().ComputeSha256(design.Design);
+            var serializer = new CanonicalHwirSerializer();
+            canonicalHwirSha256 = serializer.ComputeSha256(design.Design);
+            if (clocked && (bridge is not PinnedProcessToolBridge ||
+                Convert.ToHexStringLower(SHA256.HashData(serializer.Serialize(design))) != expectedHwirSha256 ||
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(mlir.Text))) != expectedMlirSha256 ||
+                mlir.ContentDigest != expectedMlirSha256))
+                throw new CirctScalarCandidateException("HWC0708", "Clocked HWIR, MLIR or bridge pin mismatch.");
         }
         catch (HwCanonicalException ex)
         {
@@ -112,6 +138,8 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         // are mandatory. The CLI alone cannot verify the distribution archive.
         ToolInvocationResult version = await InvokeAsync(["--version"], 16_384).ConfigureAwait(false);
         if (!version.Succeeded || version.ToolId != circtToolId ||
+            clocked && (version.Audit is null || version.Audit.ExecutableSha256 != expectedExecutableSha256 ||
+                version.Audit.StdoutSha256 != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(version.StandardOutput)))) ||
             !version.StandardOutput.Split('\n').Any(line =>
                 line.TrimEnd('\r') == "CIRCT " + QualifiedRelease) ||
             !string.Equals(version.ExecutableSha256, expectedExecutableSha256,
@@ -164,8 +192,10 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                 RegexOptions.CultureInvariant);
             MatchCollection endings = Regex.Matches(sv, @"(?m)^[ \t]*endmodule\b",
                 RegexOptions.CultureInvariant);
-            if (!result.Succeeded || headers.Count != 1 ||
-                headers[0].Groups[1].Value != module.Name || endings.Count != 1)
+            if (!result.Succeeded || headers.Count != 1 || endings.Count != 1 ||
+                headers[0].Groups[1].Value != module.Name ||
+                clocked && (endings[0].Index <= headers[0].Index || sv.Contains('\0') || sv.Contains('\uFFFD') ||
+                    Regex.Matches(sv, @"(?m)^[ \t]*module\b", RegexOptions.CultureInvariant).Count != 1))
                 throw new CirctScalarCandidateException("HWC0707",
                     $"CIRCT did not emit exactly one complete {module.Name} candidate (exit {result.ExitCode}, " +
                     $"truncated {result.OutputTruncated}, modules {headers.Count}, ends {endings.Count}). " +
@@ -173,12 +203,15 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
 
             string digest = Convert.ToHexString(SHA256.HashData(
                 Encoding.UTF8.GetBytes(sv))).ToLowerInvariant();
+            if (clocked && (result.Audit is null || result.Audit.StdoutSha256 != digest ||
+                result.Audit.ExecutableSha256 != expectedExecutableSha256))
+                throw new CirctScalarCandidateException("HWC0708", "Incomplete clocked export audit.");
             return new CirctScalarCandidateArtifacts(mlir.Text, mlir.ContentDigest,
                 sv, digest, result.ExecutableSha256, result.StandardError)
             {
                 CanonicalHwirSha256 = canonicalHwirSha256,
-                ScalarAdmissionSha256 = design.CanonicalDigest,
-                DeclaredSourceIdentitySha256 = module.Origin!.IdentityDigest,
+                ScalarAdmissionSha256 = clocked ? "" : design.CanonicalDigest,
+                DeclaredSourceIdentitySha256 = clocked ? module.Origin?.IdentityDigest ?? "" : module.Origin!.IdentityDigest,
                 ModuleName = module.Name,
                 CirctVersionExitCode = version.ExitCode,
                 CirctExportExitCode = result.ExitCode,

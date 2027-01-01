@@ -1,0 +1,157 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CircuitWeave.Backend;
+using CircuitWeave.Backend.Circt;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
+
+namespace CircuitWeave.Cli;
+
+/// <summary>Reopens the exact pinned clocked export for candidate-only comparison.</summary>
+internal static class ClockedParityExport
+{
+    private const int MaximumArtifactBytes = 8 * 1024 * 1024;
+    private const int MaximumCirctBytes = 1_048_576;
+
+    internal static HwValidatedDesign Open(JsonElement export)
+    {
+        try
+        {
+            Require(Text(export, "schema") == "circuitweave.clocked-circt-sv-result/v1" &&
+                Text(export, "status") == "CandidateOnly" &&
+                Text(export, "publication") == "NotRun" && Text(export, "verification") == "NotRun" &&
+                Text(export, "release") == CirctScalarCandidateEmitter.QualifiedRelease &&
+                Text(export, "circtExecutableSha256") == CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+                "Unsupported export profile or tool identity.");
+
+            byte[] hwir = Bytes(export, "hwirBytes", MaximumArtifactBytes);
+            byte[] native = Bytes(export, "nativeRtlBytes", MaximumArtifactBytes);
+            byte[] circt = Bytes(export, "circtRtlBytes", MaximumCirctBytes);
+            Require(Sha(hwir) == Digest(export, "hwirSha256") &&
+                Sha(native) == Digest(export, "rtlSha256") &&
+                Sha(circt) == Digest(export, "systemVerilogSha256"), "Export artifact pin differs.");
+            string mlir = Text(export, "mlirText", MaximumArtifactBytes);
+            string mlirSha = Digest(export, "mlirSha256");
+            Require(Sha(Encoding.UTF8.GetBytes(mlir)) == mlirSha, "MLIR pin differs.");
+
+            Require(Digest(export.GetProperty("versionToolAudit"), "inputSha256") !=
+                Digest(export.GetProperty("exportToolAudit"), "inputSha256"), "Reused tool invocation.");
+            CheckAudit(export.GetProperty("versionToolAudit"), null);
+            CheckAudit(export.GetProperty("exportToolAudit"), Sha(circt));
+
+            var codec = new CanonicalHwirSerializer();
+            HwDesign design = codec.Deserialize(hwir);
+            HwValidationResult check = new FailClosedHardwareIrValidator().Validate(design);
+            Require(check.Accepted && check.Validated is not null, "HWIR validation refused.");
+            HwValidatedDesign validated = check.Validated!;
+            Require(validated.CanonicalDigest == Digest(export, "canonicalDigest") &&
+                codec.Serialize(validated).AsSpan().SequenceEqual(hwir), "Canonical HWIR differs.");
+            Require(design.Modules is [var module] && module.Name == Text(export, "moduleName") &&
+                design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset,
+                "Unsupported clocked design.");
+
+            // The canonical codec sorts ports. Both exporters preserve the original
+            // interface order, recoverable from the native header and checked below
+            // by a full byte-for-byte regeneration of both native SV and MLIR.
+            HwModule original = design.Modules.Single();
+            string nativeText = new UTF8Encoding(false, true).GetString(native);
+            string[] lines = nativeText.Split('\n', 4);
+            Require(lines.Length >= 4, "Missing native header.");
+            Match header = Regex.Match(lines[2], @"^module ([a-zA-Z_][a-zA-Z0-9_]*)\((.*)\);$",
+                RegexOptions.CultureInvariant);
+            Require(header.Success && header.Groups[1].Value == original.Name, "Native module header differs.");
+            Dictionary<string, HwPortContract> byName = original.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+            string[] declarations = header.Groups[2].Value.Split(", ", StringSplitOptions.None);
+            Require(declarations.Length == byName.Count, "Native interface size differs.");
+            List<HwPortContract> ports = [];
+            foreach (string declaration in declarations)
+            {
+                Match match = Regex.Match(declaration, @"^(input|output) logic (?:\[([0-9]+):0\] )?([a-zA-Z_][a-zA-Z0-9_]*)$",
+                    RegexOptions.CultureInvariant);
+                Require(match.Success, "Malformed native declaration.");
+                Require(byName.Remove(match.Groups[3].Value, out var port),
+                    "Unknown or repeated native port.");
+                HwPortContract current = port!;
+                Require(match.Groups[1].Value == (current.Direction == HwPortDirection.Output ? "output" : "input") &&
+                    (match.Groups[2].Success ? match.Groups[2].Value : "0") ==
+                        (current.Type.Width - 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "Native port direction or width differs.");
+                ports.Add(current);
+            }
+            Require(byName.Count == 0, "Incomplete native interface.");
+            HwModule reordered = original with { Ports = ports, Contract = original.Contract! with { Ports = ports } };
+            validated = validated with { Design = design with { Modules = [reordered] } };
+
+            var lowerer = new CirctMlirLowerer();
+            HardwareMlirModule rebuilt = lowerer.LowerToMlir(validated,
+                new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>()));
+            Require(rebuilt.Text == mlir && rebuilt.ContentDigest == mlirSha, "Recomputed MLIR differs.");
+            // The pinned export writer runs on Linux, including when inspected on Windows.
+            string rebuiltNative = new ClockedRegisterSystemVerilogEmitter().Emit(validated);
+            Require(Encoding.UTF8.GetBytes(rebuiltNative.ReplaceLineEndings("\n")).AsSpan().SequenceEqual(native), "Recomputed native SV differs.");
+            string circtText = new UTF8Encoding(false, true).GetString(circt);
+            Require(!circtText.Contains('\0') &&
+                Regex.Matches(circtText, @"(?m)^[ \t]*module[ \t]+([a-zA-Z_][a-zA-Z0-9_$]*)[ \t]*\(").Count == 1 &&
+                Regex.IsMatch(circtText, @"(?m)^[ \t]*module[ \t]+" + Regex.Escape(original.Name) + @"[ \t]*\(") &&
+                Regex.Matches(circtText, @"(?m)^[ \t]*endmodule\b").Count == 1,
+                "CIRCT SV module differs.");
+            return validated;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or
+            FormatException or ArgumentException or CirctScalarCandidateException)
+        {
+            throw new InvalidDataException("Invalid clocked export.", ex);
+        }
+    }
+
+    private static void CheckAudit(JsonElement audit, string? stdoutSha)
+    {
+        Require(Text(audit, "toolId") == "firtool" &&
+            Digest(audit, "executableSha256") == CirctScalarCandidateEmitter.QualifiedExecutableSha256 &&
+            audit.GetProperty("exitCode").GetInt32() == 0 &&
+            !audit.GetProperty("outputTruncated").GetBoolean() &&
+            Text(audit, "diagnosticCode") == ToolBridgeDiagnosticCodes.Success &&
+            (stdoutSha is null || Digest(audit, "stdoutSha256") == stdoutSha),
+            "Tool audit differs.");
+        _ = Digest(audit, "inputSha256");
+        _ = Digest(audit, "stdoutSha256");
+        _ = Digest(audit, "stderrSha256");
+        ToolAuditRecord record = audit.Deserialize<ToolAuditRecord>(JsonSerializerOptions.Web)
+            ?? throw new InvalidDataException("Missing tool audit.");
+        Require(record.DeterministicDigest == Digest(audit, "deterministicDigest"), "Tool audit digest differs.");
+    }
+
+    private static byte[] Bytes(JsonElement element, string property, int limit)
+    {
+        string value = Text(element, property, checked((limit + 2) / 3 * 4));
+        byte[] bytes = Convert.FromBase64String(value);
+        Require(bytes.Length is > 0 && bytes.Length <= limit && Convert.ToBase64String(bytes) == value,
+            "Invalid base64 artifact.");
+        return bytes;
+    }
+
+    private static string Text(JsonElement element, string property, int limit = 4096)
+    {
+        string? value = element.GetProperty(property).GetString();
+        Require(value is { Length: > 0 } && value.Length <= limit, "Missing or oversized " + property + ".");
+        return value!;
+    }
+
+    private static string Digest(JsonElement element, string property)
+    {
+        string value = Text(element, property, 64);
+        Require(value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'),
+            "Invalid SHA-256 pin.");
+        return value;
+    }
+
+    private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static void Require(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidDataException(reason);
+    }
+}

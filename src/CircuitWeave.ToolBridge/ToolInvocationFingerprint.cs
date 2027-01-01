@@ -58,3 +58,48 @@ internal static class ToolInvocationFingerprint
         hash.AppendData(bytes);
     }
 }
+
+/// <summary>Replays the successful EXT03 ToolBridge audit fingerprint from pinned inputs.</summary>
+public static class ToolAuditReplay
+{
+    /// <summary>
+    /// Computes the same digest as ToolAuditRecord.DeterministicDigest for an
+    /// untruncated successful invocation with an empty child environment.
+    /// Paths are checked lexically as Linux paths, including on Windows.
+    /// </summary>
+    public static string SuccessDigest(ToolInvocation invocation, string executablePath,
+        string binarySha256, string stdoutSha256, string stderrSha256)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        if (invocation.ToolId is not ("iverilog" or "vvp") ||
+            !CanonicalLinuxPath(executablePath, allowRoot: false) ||
+            !CanonicalLinuxPath(invocation.WorkingDirectory, allowRoot: true) ||
+            !IsDigest(binarySha256) || !IsDigest(stdoutSha256) || !IsDigest(stderrSha256) ||
+            invocation.Environment is { Count: > 0 } ||
+            invocation.Timeout <= TimeSpan.Zero || invocation.Timeout > TimeSpan.FromMinutes(5) ||
+            (invocation.MaxCapturedCharacters != 262_144 &&
+                (invocation.ToolId != "vvp" || invocation.MaxCapturedCharacters != 2_097_152)) ||
+            invocation.Arguments is null || invocation.Arguments.Count > 256)
+            throw new ArgumentException("Expected a bounded EXT03 invocation and canonical Linux pins.", nameof(invocation));
+
+        string[] arguments = invocation.Arguments.ToArray();
+        if (arguments.Any(arg => arg is null || arg.Contains('\0') || arg.Length > 8192) ||
+            arguments.Sum(arg => (long)arg.Length) > 65_536)
+            throw new ArgumentException("Invalid ToolBridge arguments.", nameof(invocation));
+
+        string input = ToolInvocationFingerprint.InvocationDigest(invocation.ToolId, executablePath,
+            binarySha256, arguments, invocation.WorkingDirectory, new Dictionary<string, string>(),
+            invocation.Timeout, invocation.MaxCapturedCharacters);
+        var audit = new ToolAuditRecord(invocation.ToolId, binarySha256, input, stdoutSha256,
+            stderrSha256, 0, ToolBridgeDiagnosticCodes.Success, false, 0);
+        return ToolInvocationFingerprint.AuditDigest(audit);
+    }
+
+    private static bool IsDigest(string? value) =>
+        value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+
+    private static bool CanonicalLinuxPath(string? path, bool allowRoot) =>
+        path is { Length: > 0 and <= 4096 } && path[0] == '/' &&
+        !path.Contains('\\') && !path.Any(char.IsControl) &&
+        (path == "/" ? allowRoot : path[1..].Split('/').All(part => part.Length > 0 && part is not ("." or "..")));
+}

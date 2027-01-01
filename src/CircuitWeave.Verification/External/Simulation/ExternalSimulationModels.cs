@@ -23,7 +23,14 @@ public sealed record ExternalSimulationScenario(
     IReadOnlyList<ExternalSimulationPort> Ports,
     IReadOnlyList<ExternalSimulationVector> Vectors,
     bool Clocked,
-    string ClockContractText);
+    string ClockContractText)
+{
+    /// <summary>Explicit opt-in for paired clocked SV with multiple registered outputs.</summary>
+    public ExternalClockedPairContract? ClockedPair { get; init; }
+}
+
+/// <summary>EXT03 rising clock and synchronous active-high reset port identities.</summary>
+public sealed record ExternalClockedPairContract(string ClockPort, string ResetPort);
 
 /// <summary>Logical IDs must be iverilog and vvp. Version transcript is independently pinned.</summary>
 public sealed record ExternalSimulationToolPin(
@@ -60,6 +67,10 @@ public sealed record ExternalSimulationSample(int Index, string ActualHex, strin
 
 public static class ExternalSimulationDigests
 {
+    /// <summary>Timing identity for a pair of synchronous RTL candidates.</summary>
+    public static string ClockedPairContractText(ExternalClockedPairContract contract) =>
+        $"posedge-{contract.ClockPort};active-high-synchronous-reset={contract.ResetPort};sample=1ns;cw-clocked-pair/v1";
+
     public const string CpuWindowClockContract =
         "posedge-clk;active-high-synchronous-reset=reset;sample=1ns;cw-cpu-window/v1";
 
@@ -136,17 +147,24 @@ public static class ExternalSimulationDigests
     public static string Plan(ExternalSimulationScenario scenario)
     {
         ArgumentNullException.ThrowIfNull(scenario);
+        var ports = scenario.Ports.Select(p => new { p.Name, p.Width, direction = p.Direction.ToString() })
+            .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        var vectors = scenario.Vectors.Select(v => new
+        {
+            inputs = v.Inputs.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray(),
+            outputs = v.ExpectedOutputs.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray()
+        }).ToArray();
+        if (scenario.ClockedPair is { } pair)
+            return JsonSerializer.Serialize(new
+            {
+                schema = "cw-ext03/clocked-pair-plan-v1",
+                pair.ClockPort, pair.ResetPort, clocked = scenario.Clocked, ports, vectors
+            });
         var material = new
         {
             schema = "cw-ext03/plan-v1",
             clocked = scenario.Clocked,
-            ports = scenario.Ports.Select(p => new { p.Name, p.Width, direction = p.Direction.ToString() })
-                .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray(),
-            vectors = scenario.Vectors.Select(v => new
-            {
-                inputs = v.Inputs.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray(),
-                outputs = v.ExpectedOutputs.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray()
-            }).ToArray()
+            ports, vectors
         };
         return JsonSerializer.Serialize(material);
     }

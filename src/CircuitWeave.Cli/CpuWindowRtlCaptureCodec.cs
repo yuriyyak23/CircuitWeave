@@ -22,7 +22,7 @@ internal static class CpuWindowRtlCaptureCodec
         token.ThrowIfCancellationRequested();
         try
         {
-            using var output = new BoundedMemoryStream(MaximumBytes, token);
+            using var output = new BoundedCaptureStream(MaximumBytes, token);
             JsonSerializer.Serialize(output, capture, Options);
             token.ThrowIfCancellationRequested();
             return output.ToArray();
@@ -53,34 +53,6 @@ internal static class CpuWindowRtlCaptureCodec
             ArgumentException or OverflowException)
         {
             throw new InvalidDataException("The CPU RTL capture is not valid strict PascalCase JSON.", exception);
-        }
-    }
-
-    private sealed class BoundedMemoryStream(int maximumBytes, CancellationToken token) : MemoryStream
-    {
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            EnsureCapacityFor(count);
-            base.Write(buffer, offset, count);
-        }
-
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            EnsureCapacityFor(buffer.Length);
-            base.Write(buffer);
-        }
-
-        public override void WriteByte(byte value)
-        {
-            EnsureCapacityFor(1);
-            base.WriteByte(value);
-        }
-
-        private void EnsureCapacityFor(int count)
-        {
-            token.ThrowIfCancellationRequested();
-            if (count < 0 || count > maximumBytes - Length)
-                throw new InvalidDataException("The encoded CPU RTL capture exceeds its byte bound.");
         }
     }
 }

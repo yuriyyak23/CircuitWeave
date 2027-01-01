@@ -243,7 +243,7 @@ internal static partial class CpuWindowInspectCommand
     private static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint, params string[] captureNames)
         => PinnedFileOptions(args, checkpoint, captureNames, Array.Empty<string>());
 
-    private static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint,
+    internal static Dictionary<string, string> PinnedFileOptions(string[] args, bool checkpoint,
         string[] captureNames, params string[] requiredOptions)
     {
         string[] required = [.. requiredOptions, .. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
