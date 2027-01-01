@@ -114,7 +114,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
                 OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
                 BoundedZeroArrays is { } zeroReadArrays && zeroReadArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
-                OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken):
+                OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken, sourceModel):
                 _ = Lower(localZeroRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, localZeroRead, BigInteger.Zero, null, null);
             case IArrayElementReferenceOperation localRectangularRead when loadMemory is null &&

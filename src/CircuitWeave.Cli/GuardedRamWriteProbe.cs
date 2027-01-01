@@ -9,6 +9,7 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
 {
     internal byte[]? ResetBank { get; init; }
     internal bool IntentProbe { get; init; }
+    internal required IReadOnlyList<List<HwMuxNode>> WriteChains { get; init; }
     internal const string IntentPortName = "cw_write_intent";
     internal static string PortName(int chunk) => "cw_write_" + chunk.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -156,6 +157,7 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
         var module = new HwModule(wrapper, wrapper, ports, [], []);
         return new(bank, cells, module, rtl)
         {
+            WriteChains = chains,
             IntentProbe = intentProbe,
             ResetBank = stateProbe ? Enumerable.Range(0, cells).Select(cell =>
                 Convert.ToByte(((HwRegisterNode)nodes[FormattableString.Invariant($"cw_mem_{bank}_{cell}")]).Reset!.Value, 2)).ToArray() : null

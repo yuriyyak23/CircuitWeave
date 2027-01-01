@@ -37,6 +37,14 @@ internal static partial class OwnedConstantLookup
     private static bool HasOnlyLocalArrayReads(IVariableDeclaratorOperation variable, IMethodSymbol owner,
         CancellationToken token, bool jagged, Func<IArrayElementReferenceOperation, bool>? validateElement = null)
     {
+        int remaining = 65_536;
+        return HasOnlyLocalArrayReads(variable, owner, token, jagged, ref remaining, validateElement);
+    }
+
+    private static bool HasOnlyLocalArrayReads(IVariableDeclaratorOperation variable, IMethodSymbol owner,
+        CancellationToken token, bool jagged, ref int budget,
+        Func<IArrayElementReferenceOperation, bool>? validateElement = null)
+    {
         IBlockOperation? block = null;
         for (IOperation? current = variable; current is not null; current = current.Parent)
         {
@@ -48,8 +56,10 @@ internal static partial class OwnedConstantLookup
         }
         if (block is null) return false;
 
-        int remaining = 65_536;
-        return Visit(block, 0);
+        int remaining = budget;
+        bool accepted = Visit(block, 0);
+        budget = remaining;
+        return accepted;
 
         bool Visit(IOperation operation, int depth)
         {

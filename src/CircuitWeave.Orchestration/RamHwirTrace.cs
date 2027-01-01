@@ -62,29 +62,13 @@ public sealed class RamHwirTrace
         if (reset) next = Reset();
         else if (enable)
         {
-            Dictionary<string, HwScalarValue> values = new Dictionary<string, HwScalarValue>(state, StringComparer.Ordinal);
+            Dictionary<string, HwScalarValue> values = new(StringComparer.Ordinal);
             for (int i = 0; i < inputs.Length; i++)
                 values.Add(inputs[i].Name, new(inputs[i].Type, arguments[i]));
-
-            HwScalarValue Read(string id, int depth)
-            {
-                if (values.TryGetValue(id, out HwScalarValue? value)) return value;
-                token.ThrowIfCancellationRequested();
-                if (depth > 512) throw new InvalidDataException("RAM expression depth limit exceeded.");
-                value = nodes[id] switch
-                {
-                    HwConstantNode c => new(c.Type, Convert.ToUInt64(c.BitPattern, 2)),
-                    HwMuxNode mux => Read(Read(mux.Condition, depth + 1).Bits.IsZero ?
-                        mux.WhenFalse : mux.WhenTrue, depth + 1),
-                    HwOperationNode op => HwScalarReferenceEvaluator.Evaluate(op,
-                        op.Operands.Select(w => Read(w, depth + 1)).ToArray()),
-                    _ => throw new InvalidDataException("Unsupported transaction wire " + id)
-                };
-                values.Add(id, value);
-                return value;
-            }
+            RamHwirEdge edge = new(nodes, state, values, token);
+            HwScalarValue Read(string id) => edge.Read(id);
             // All next-state equations see the same pre-edge register file.
-            next = registers.ToDictionary(r => r.Id, r => Read(r.NextValue, 0), StringComparer.Ordinal);
+            next = edge.Next(registers);
             if (plan.Opcode is "v1-r1w1" or "v1-r1w2" && plan.MemorySchedule is { } writeSchedule &&
                 plan.Units.All(unit => unit.Timing is null))
             {
@@ -94,7 +78,7 @@ public sealed class RamHwirTrace
                 if (nodes.GetValueOrDefault(result) is not HwRegisterNode resultRegister ||
                     nodes.GetValueOrDefault(resultRegister.NextValue) is not HwMuxNode resultMux ||
                     resultMux.WhenFalse != result ||
-                    (!Read(resultMux.Condition, 0).Bits.IsZero) != reference.Logical.OutValid)
+                    (!Read(resultMux.Condition).Bits.IsZero) != reference.Logical.OutValid)
                     throw new InvalidDataException($"RAM result capture differs at phase {Reference.Phase}.");
                 foreach (int ordinal in reference.Logical.FieldOrdinals.Values)
                 {
@@ -105,7 +89,7 @@ public sealed class RamHwirTrace
                     if (field.NextValue == id) continue;
                     if (nodes.GetValueOrDefault(field.NextValue) is not HwMuxNode fieldMux ||
                         fieldMux.WhenFalse != id ||
-                        (!Read(fieldMux.Condition, 0).Bits.IsZero) != reference.Logical.OutValid)
+                        (!Read(fieldMux.Condition).Bits.IsZero) != reference.Logical.OutValid)
                         throw new InvalidDataException($"RAM state capture differs on {id} at phase {Reference.Phase}.");
                 }
                 // Follow the physical hold chain even when a write leaves the
@@ -151,8 +135,8 @@ public sealed class RamHwirTrace
                             if (++depth > 512 || nodes.GetValueOrDefault(wire) is not HwMuxNode mux ||
                                 mux.ResultType != reg.Type)
                                 throw new InvalidDataException($"RAM cell {id} lacks its physical hold chain.");
-                            if (!Read(mux.Condition, 0).Bits.IsZero)
-                                actual.Add((ulong)Read(mux.WhenTrue, 0).Bits);
+                            if (!Read(mux.Condition).Bits.IsZero)
+                                actual.Add((ulong)Read(mux.WhenTrue).Bits);
                             wire = mux.WhenFalse;
                         }
                         actual.Reverse();
@@ -172,7 +156,7 @@ public sealed class RamHwirTrace
             // write the previous value. The independent BIR value is checked at commit.
             bool CaptureWasEnabled(HwRegisterNode register) =>
                 nodes.GetValueOrDefault(register.NextValue) is HwMuxNode mux &&
-                !Read(mux.Condition, 0).Bits.IsZero;
+                !Read(mux.Condition).Bits.IsZero;
             if (plan.MemorySchedule is { } ports)
             {
                 foreach (RamScheduledMemoryAccess load in ports.Accesses)
@@ -193,7 +177,7 @@ public sealed class RamHwirTrace
                 string block = plan.Phases[Reference.Phase - 1].Block;
                 void CompareValue(string name, string wire)
                 {
-                    if (!reference.Logical.TryReadLastValue(block, name, out ulong bits) || Read(wire, 0).Bits != bits)
+                    if (!reference.Logical.TryReadLastValue(block, name, out ulong bits) || Read(wire).Bits != bits)
                         throw new InvalidDataException($"RAM value {name} differs on {wire} at commit of {block}.");
                 }
                 if (plan.MemorySchedule is { } schedule)
@@ -239,8 +223,8 @@ public sealed class RamHwirTrace
                 // A single-use registered unit has no phase steering tree.
                 string Operand(bool right) => unit.IssueOperand(nodes, right) ??
                     throw new InvalidDataException("Missing staged operand source.");
-                CheckRegister(stem + "_lhs", issue ? Read(Operand(false), 0).Bits : lhs);
-                CheckRegister(stem + "_rhs", issue ? Read(Operand(true), 0).Bits : rhs);
+                CheckRegister(stem + "_lhs", issue ? Read(Operand(false)).Bits : lhs);
+                CheckRegister(stem + "_rhs", issue ? Read(Operand(true)).Bits : rhs);
                 if (unit.Timing!.ResultLatency == 2)
                 {
                     BigInteger value = unit.Opcode switch

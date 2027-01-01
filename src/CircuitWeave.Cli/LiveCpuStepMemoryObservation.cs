@@ -196,9 +196,17 @@ internal static class LiveCpuStepMemoryObservation
                     Require(eventIndex == 0 && !write && (resets == 1 ? enable && !request : !enable && request),
                         "Reset must cancel the initial fetch before acceptance.");
                 else
-                    Require(storeReset && enable && reads == 3 && (host.Profile == "reset-before-store"
-                        ? write && writes == 0 : !request && writes == 1),
+                {
+                    Require(storeReset && enable && reads == 3 && !input.Frames.IsDefaultOrEmpty,
                         "Reset does not match the selected store boundary.");
+                    var first = input.Frames[0];
+                    bool beforeStore = host.Profile == "reset-before-store";
+                    Require(first is not null && first.Write is not null &&
+                        first.InitialImageSha256 == observed.InitialImageSha256 && version == first.InitialImageSha256 &&
+                        (beforeStore ? write && writes == 0 && !committed : !request && writes == 1 && committed) &&
+                        Hash(image) == (beforeStore ? first.InitialImageSha256 : first.ResultImageSha256),
+                        "Reset does not match the selected store boundary or independent image version.");
+                }
                 continue;
             }
             if (!enable)
@@ -317,7 +325,9 @@ internal static class LiveCpuStepMemoryObservation
         string finalImage = Hash(image);
         Require(resets == (storeReset || faultProbe ? 1 : fetchReset || staleFetch ? 2 : 0) &&
             (faultProbe ? retried && finalImage == version :
-                storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) : retired == input.Frames.Length) &&
+                storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) &&
+                    !input.Frames.IsDefaultOrEmpty && finalImage == (host.Profile == "reset-after-store"
+                        ? input.Frames[0].ResultImageSha256 : input.Frames[0].InitialImageSha256) : retired == input.Frames.Length) &&
             (host.Profile != "store-stall" || heldStores >= 3) &&
             pending.Count == 0 && eventIndex == observed.Events.Length && finalImage == observed.FinalImageSha256,
             "Memory event count, reset boundary or final image differs.");

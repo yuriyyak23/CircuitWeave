@@ -3,7 +3,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using CircuitWeave.Backend.Circt;
+using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Verification;
 using CircuitWeave.Verification.External;
 using CircuitWeave.Verification.External.Simulation;
 
@@ -79,6 +82,7 @@ internal static class GuardedRamRtlInspectCommand
         var vectors = GuardedRamTrace.Decode(CpuWindowInspectCommand.ReadPinnedJson(
             vectorsPath, vectorsPin, GuardedRamTrace.MaximumBytes, token), plan.GetProperty("pinsSha256").GetString()!);
 
+        var coverage = probe is null ? null : new GuardedRamProbeCoverage(plan.GetProperty("evidence"), vectors, probe.Bank);
         Side Bind(string name)
         {
             token.ThrowIfCancellationRequested();
@@ -104,6 +108,7 @@ internal static class GuardedRamRtlInspectCommand
                 "Invalid candidate, plan or registered output shape.");
             string nativeSha = pin.GetProperty("rtlSha256").GetString()!;
             byte[]? resetBank = null;
+            ProbeCalendar? calendar = null;
             if (probe is null)
                 Require(simulation.NativeRtlBytesLength is null && simulation.RtlSha256 == nativeSha, "Native RTL differs.");
             else
@@ -154,10 +159,11 @@ internal static class GuardedRamRtlInspectCommand
                 HwModule reordered = module with { Ports = ordered, Contract = module.Contract! with { Ports = ordered } };
                 HwValidatedDesign validated = validation.Validated! with { Design = design with { Modules = [reordered] } };
                 byte[] native = Encoding.UTF8.GetBytes(new ClockedRegisterSystemVerilogEmitter().Emit(validated).ReplaceLineEndings("\n"));
+                var wrapper = GuardedRamWriteProbe.Create(reordered, native, probe.Bank, probe.Cells, stateProbe, intentProbe);
                 Require(native.AsSpan().SequenceEqual(simulation.RtlBytes.AsSpan(0, nativeLength)) &&
-                    GuardedRamWriteProbe.Create(reordered, native, probe.Bank, probe.Cells, stateProbe, intentProbe).Rtl.AsSpan()
-                        .SequenceEqual(simulation.RtlBytes),
+                    wrapper.Rtl.AsSpan().SequenceEqual(simulation.RtlBytes),
                     "Rebuilt native RTL or write-probe wrapper differs.");
+                calendar = new ProbeCalendar(module, validation.Validated!.TransactionFsm!, wrapper);
                 var registers = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);
                 resetBank = new byte[probe.Cells];
                 for (int cell = 0; cell < resetBank.Length; cell++)
@@ -171,7 +177,9 @@ internal static class GuardedRamRtlInspectCommand
                 simulation.ClockSha256 == ExternalSimulationDigests.ClockSha256(scenario) &&
                 simulation.HarnessSha256 == artifacts.HarnessSha256 &&
                 simulation.DriverSha256 == artifacts.DriverSha256, "Scenario or generated artifact differs from its pin.");
-            CheckSequence(scenario, vectors.Transactions, probe, token, stateProbe ? resetBank : null, intentProbe);
+            CheckSequence(scenario, vectors.Transactions, probe, token, stateProbe ? resetBank : null, intentProbe, calendar);
+            if (calendar is not null)
+                coverage!.CheckSide(name, calendar.Path, calendar.Images, (scenario.Vectors.Count + 1) / 2);
             string work = host.Workspace + "/" + name;
             Require(IsNonRootLinuxPath(work + "/cw-ext03-00000000000000000000000000000000/cw_ext03_driver.py"), "Host path exceeds the approved Linux path budget.");
             return new(invocation, new ExternalSimulationRequest(simulation.RtlSha256, simulation.PlanSha256,
@@ -191,8 +199,131 @@ internal static class GuardedRamRtlInspectCommand
         return new(host, shared, separate, writeProbe, probe?.Bank, stateProbe, intentProbe);
     }
 
+    // Replay the exact pre-edge register file. A store of the current byte
+    // must still select one physical write mux, even though Q will not change.
+    private sealed class ProbeCalendar
+    {
+        private readonly Dictionary<string, HwNode> nodes;
+        private readonly HwRegisterNode[] registers;
+        private readonly HwTransactionFsmInterface timing;
+        private readonly GuardedRamWriteProbe wrapper;
+        private readonly HwOutputDriveNode[] outputs;
+        private readonly Dictionary<string, HwScalarValue> resetState;
+        private Dictionary<string, HwScalarValue> state;
+        private readonly GuardedRamBankWrites bankWrites;
+        private readonly string[] counters;
+        private readonly HashSet<string> readPhases = new(StringComparer.Ordinal);
+        private readonly Queue<GuardedRamTrace.Store[]> commits = new();
+        private int enabledEdges;
+        public List<GuardedRamProbeCoverage.Commit> Path { get; } = [];
+        public List<int[][]> Images { get; } = [];
+
+        public ProbeCalendar(HwModule module, HwTransactionFsmInterface timing, GuardedRamWriteProbe wrapper)
+        {
+            this.timing = timing;
+            this.wrapper = wrapper;
+            nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+            bankWrites = new GuardedRamBankWrites(nodes, wrapper);
+            int pcCount = registers.Count(r => r.Id.StartsWith("cw_pc_", StringComparison.Ordinal));
+            counters = Enumerable.Range(0, pcCount)
+                .Select(i => FormattableString.Invariant($"cw_pc_{i}")).ToArray();
+            // This profile excludes timed arithmetic units. Every inserted PC
+            // samples at least one registered RAM read. Resolve those PCs from
+            // the actual capture muxes before consulting the plan's counts.
+            foreach (var read in registers.Where(r => r.Id.StartsWith("cw_read_", StringComparison.Ordinal)))
+            {
+                if (nodes.GetValueOrDefault(read.NextValue) is not HwMuxNode capture ||
+                    capture.WhenFalse != read.Id || capture.Condition == counters[0] ||
+                    !counters.Contains(capture.Condition))
+                    throw new InvalidDataException("Invalid RAM read sample phase.");
+                readPhases.Add(capture.Condition);
+            }
+            Require(readPhases.SetEquals(counters.TakeLast(readPhases.Count)),
+                "RAM read phases must form the physical wait suffix.");
+            outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+            Require(registers.All(r => r.Clock == timing.ClockPort && r.Enable == timing.EnablePort &&
+                r.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold &&
+                r.Reset is { Kind: HwResetKind.Synchronous, Polarity: HwResetPolarity.ActiveHigh, Signal: "reset" }),
+                "Guarded replay requires shared synchronous register controls.");
+            resetState = registers.ToDictionary(r => r.Id,
+                r => new HwScalarValue(r.Type, Convert.ToUInt64(r.Reset!.Value, 2)), StringComparer.Ordinal);
+            state = resetState;
+        }
+
+        public void Begin(GuardedRamTrace.Transaction transaction)
+        {
+            Require(commits.Count == 0, "Missing physical store before completion.");
+            int previous = 0;
+            foreach (var group in transaction.Writes.GroupBy(w => w.Step))
+            {
+                Require(group.Key > previous && group.Count(w => w.Bank == wrapper.Bank) <= 1,
+                    "Expected increasing write steps and at most one selected-bank store per step.");
+                commits.Enqueue(group.ToArray());
+                previous = group.Key;
+            }
+        }
+
+        public GuardedRamTrace.Store? Observe(bool reset, bool enable, IReadOnlyDictionary<string, string> stimulus,
+            IReadOnlyDictionary<string, string> expected, CancellationToken token)
+        {
+            GuardedRamTrace.Store? store = null;
+            if (reset)
+            {
+                state = resetState;
+                enabledEdges = 0;
+                Path.Clear();
+            }
+            else if (enable)
+            {
+                var inputs = wrapper.Module.Ports.Where(p => p.Direction == HwPortDirection.Input)
+                    .ToDictionary(p => p.Name, p => new HwScalarValue(p.Type, Convert.ToUInt64(stimulus[p.Name], 16)),
+                        StringComparer.Ordinal);
+                var edge = new RamHwirEdge(nodes, state, inputs, token);
+                try
+                {
+                    int phase = Array.FindIndex(counters, id => state[id].Bits.IsOne);
+                    Require(phase >= 0, "Missing active pre-edge transaction PC.");
+                    var group = commits.Count == 0 ? [] : commits.Peek();
+                    bool wrote = bankWrites.Check(edge, group, token);
+                    if (wrote)
+                    {
+                        Require(phase > 0 && group.All(w => w.Phase == phase),
+                            "Guarded write differs from the active pre-edge phase.");
+                        store = commits.Dequeue().SingleOrDefault(w => w.Bank == wrapper.Bank);
+                    }
+                    if (readPhases.Contains(counters[phase]))
+                        Require(!wrote, "Physical write occurred during a RAM read phase.");
+                    else
+                        Path.Add(new(phase, wrote ? group[0].Step : null));
+                    state = edge.Next(registers);
+                }
+                catch (HwScalarEvaluationException ex)
+                {
+                    throw new InvalidDataException("Guarded HWIR evaluation failed.", ex);
+                }
+                bool completed = expected[timing.CompletionPort] == "1";
+                enabledEdges++;
+                Require(enabledEdges <= timing.MaximumEnabledEdges &&
+                    (completed || enabledEdges < timing.MaximumEnabledEdges),
+                    "Guarded transaction exceeds the enabled-edge bound.");
+                if (completed)
+                {
+                    Require(commits.Count == 0, "Missing physical write before completion.");
+                    Images.Add(bankWrites.Snapshot(state));
+                    enabledEdges = 0;
+                }
+            }
+            foreach (var output in outputs)
+                Require(state[output.Value].Bits == Convert.ToUInt64(expected[output.OutputPort], 16),
+                    "Registered HWIR return or completion differs from the guarded scenario.");
+            return store;
+        }
+    }
+
     private static void CheckSequence(ExternalSimulationScenario scenario,
-        GuardedRamTrace.Transaction[] transactions, WriteProbe? probe, CancellationToken token, byte[]? resetBank, bool intentProbe)
+        GuardedRamTrace.Transaction[] transactions, WriteProbe? probe, CancellationToken token, byte[]? resetBank,
+        bool intentProbe, ProbeCalendar? calendar)
     {
         const string validPort = CircuitWeave.Contracts.HwClockedProfiles.ValidOutput;
         var inputs = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Input &&
@@ -210,7 +341,6 @@ internal static class GuardedRamRtlInspectCommand
 
         int sample = 0;
         var zeros = new ulong[inputs.Length];
-        Queue<GuardedRamTrace.Store> pending = new();
         int observedWrites = 0;
         byte[]? state = resetBank?.ToArray();
         bool Edge(bool reset, bool enable, IReadOnlyList<ulong> arguments, ulong result, bool? expectedValid,
@@ -232,6 +362,8 @@ internal static class GuardedRamRtlInspectCommand
             if (probe is not null)
             {
                 var events = DecodeWriteProbe(edge.ExpectedOutputs, probe.Cells, state is not null);
+                var store = calendar!.Observe(reset, enable, edge.Inputs, edge.ExpectedOutputs, token);
+                Require(events.Count == (store is null ? 0 : 1), "Registered write event differs from the physical selection.");
                 if (state is not null && reset) resetBank!.CopyTo(state, 0);
                 Require(events.Count <= 1, "Duplicate or simultaneous guarded writes on the selected bank.");
                 if (intentProbe)
@@ -240,13 +372,11 @@ internal static class GuardedRamRtlInspectCommand
                     ulong expectedIntent = events.Count == 0 ? 0 : 4096UL | ((ulong)events[0].Cell << 8) | (uint)events[0].Data;
                     Require(actual == expectedIntent, "Registered pre-edge write intent differs from the accepted event and Q.");
                 }
-                if (events.Count != 0)
+                if (store is not null)
                 {
-                    Require(allowWrite && pending.Count != 0, "Unexpected guarded write event.");
-                    var expected = pending.Dequeue();
-                    Require(events[0].Cell == expected.Address && events[0].Data == expected.Data,
+                    Require(allowWrite && events[0].Cell == store.Address && events[0].Data == store.Data,
                         "Guarded write event differs from the independent store.");
-                    if (state is not null) state[expected.Address] = (byte)expected.Data;
+                    if (state is not null) state[store.Address] = (byte)store.Data;
                     observedWrites++;
                 }
                 if (state is not null)
@@ -265,20 +395,7 @@ internal static class GuardedRamRtlInspectCommand
         ulong heldResult = 0;
         foreach (var transaction in transactions)
         {
-            if (probe is not null)
-            {
-                var groups = transaction.Writes.Where(w => w.Bank == probe.Bank).GroupBy(w => w.Step).ToArray();
-                Require(groups.All(g => g.Key > 0 && g.Count() == 1) &&
-                    groups.Select(g => g.Key).SequenceEqual(groups.Select(g => g.Key).Order()),
-                    "Selected-bank writes must be source-ordered with one store per step.");
-                foreach (var group in groups)
-                {
-                    var store = group.Single();
-                    Require(store.Address >= 0 && store.Address < probe.Cells && store.Data is >= 0 and <= 255,
-                        "Selected-bank write exceeds the probe range.");
-                    pending.Enqueue(store);
-                }
-            }
+            calendar?.Begin(transaction);
             Edge(false, true, transaction.Inputs, heldResult, false);
             bool completed;
             do
@@ -288,7 +405,6 @@ internal static class GuardedRamRtlInspectCommand
                 bool completing = scenario.Vectors[sample].ExpectedOutputs[validPort] == "1";
                 completed = Edge(false, true, zeros, completing ? transaction.ResultBits : heldResult, null, allowWrite: true);
             } while (!completed);
-            Require(pending.Count == 0, "Missing selected-bank write event before completion.");
             heldResult = transaction.ResultBits;
             Edge(false, false, zeros, heldResult, true);
         }

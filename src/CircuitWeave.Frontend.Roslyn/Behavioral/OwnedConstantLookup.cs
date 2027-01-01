@@ -304,6 +304,8 @@ internal static partial class OwnedConstantLookup
             range = (dimension, dimension);
             return true;
         }
+        if (TryBoundedShapeRange(operation, ref budget, token, out range, depth, correlate))
+            return true;
         if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus,
                 OperatorMethod: null, IsLifted: false, Type: { } unaryType, Operand: { } operand } &&
             SymbolEqualityComparer.Default.Equals(operand.Type, unaryType) &&

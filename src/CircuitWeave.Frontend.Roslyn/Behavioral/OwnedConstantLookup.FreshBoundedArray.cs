@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -91,6 +92,80 @@ internal static partial class OwnedConstantLookup
     internal static int BoundedArrayAxis(IOperation operation) =>
         operation is IInvocationOperation
             { Arguments: [{ Value.ConstantValue: { HasValue: true, Value: int axis } }] } ? axis : -1;
+
+    // The local's dimensions are evaluated only at its declaration. Recover
+    // their intervals here, never substitute the initializer into the use.
+    private static bool TryShapeAllocation(IOperation receiver, ref int budget, CancellationToken token,
+        out IArrayCreationOperation creation)
+    {
+        if (receiver is IArrayCreationOperation fresh)
+        {
+            creation = fresh;
+            return true;
+        }
+        creation = null!;
+        if (receiver is not ILocalReferenceOperation { SemanticModel: { } model } local ||
+            local.Local.RefKind != RefKind.None ||
+            local.Local.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != model.SyntaxTree ||
+            model.GetEnclosingSymbol(local.Syntax.SpanStart, token) is not IMethodSymbol owner ||
+            !SymbolEqualityComparer.Default.Equals(local.Local.ContainingSymbol, owner) ||
+            model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation
+                { Initializer.Value: var initializer } variable ||
+            !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local) ||
+            Unwrap(initializer) is not IArrayCreationOperation allocation ||
+            !SymbolEqualityComparer.Default.Equals(allocation.Type, local.Local.Type) ||
+            allocation.Syntax.Span.End > local.Syntax.SpanStart ||
+            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false, ref budget))
+            return false;
+        creation = allocation;
+        return true;
+    }
+
+    // Even single-axis queries require a proof for every dimension. Keep
+    // nested declarations under the original range proof's work/depth limits.
+    private static bool TryBoundedShapeRange(IOperation operation, ref int budget, CancellationToken token,
+        out (BigInteger Min, BigInteger Max) range, int depth, bool correlate)
+    {
+        range = default;
+        if (operation is not (IPropertyReferenceOperation or IInvocationOperation) ||
+            !TryBoundedArrayQuery(operation, out var receiver, out var query) ||
+            !TryShapeAllocation(receiver, ref budget, token, out var creation) ||
+            creation is not { Type: IArrayTypeSymbol array, DimensionSizes: var dimensions } ||
+            RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
+            dimensions.Length != array.Rank ||
+            (creation.Initializer is not null &&
+                (!array.IsSZArray || dimensions.Length != 1 ||
+                 creation.Initializer.ElementValues.Length != 0 ||
+                 dimensions[0].ConstantValue is not { HasValue: true, Value: 0 })))
+            return false;
+
+        BigInteger minProduct = BigInteger.One, maxProduct = BigInteger.One;
+        (BigInteger Min, BigInteger Max) selected = default;
+        int axis = BoundedArrayAxis(operation);
+        for (int i = 0; i < dimensions.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var dimension = dimensions[i];
+            if (dimension.Type?.SpecialType != SpecialType.System_Int32 ||
+                !TryIndexRange(dimension, null, ref budget, token, out var bounds, depth + 1, correlate) ||
+                bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
+                return false;
+            minProduct *= bounds.Min;
+            maxProduct *= bounds.Max;
+            if (i == axis) selected = bounds;
+        }
+        if (maxProduct > 256 || axis >= dimensions.Length) return false;
+        range = query switch
+        {
+            BoundedArrayQuery.Rank => (array.Rank, array.Rank),
+            BoundedArrayQuery.LowerBound => (BigInteger.Zero, BigInteger.Zero),
+            BoundedArrayQuery.UpperBound when axis >= 0 => (selected.Min - 1, selected.Max - 1),
+            BoundedArrayQuery.Length or BoundedArrayQuery.LongLength when axis >= 0 => selected,
+            BoundedArrayQuery.Length or BoundedArrayQuery.LongLength => (minProduct, maxProduct),
+            _ => (BigInteger.MinusOne, BigInteger.MinusOne)
+        };
+        return query != BoundedArrayQuery.UpperBound || axis >= 0;
+    }
 
     internal static bool TryLocalBoundedRectangularArray(IVariableDeclaratorOperation variable, IMethodSymbol owner,
         CancellationToken token, out IArrayCreationOperation creation)
@@ -258,9 +333,21 @@ internal static partial class OwnedConstantLookup
     }
 
     internal static bool TryBoundedZeroIndex(IArrayElementReferenceOperation read, int minimumLength,
-        CancellationToken token)
+        CancellationToken token, SemanticModel? sourceModel = null)
     {
         if (read.Indices is not [var index] || !IsZeroArrayValueRead(read)) return false;
+        // CFG operations have no SemanticModel. Use the original expression
+        // for the proof only. Lowering still evaluates the current CFG index.
+        if (read.SemanticModel is null && sourceModel is not null &&
+            sourceModel.SyntaxTree == read.Syntax.SyntaxTree &&
+            Unwrap(read.ArrayReference) is ILocalReferenceOperation target &&
+            sourceModel.GetOperation(read.Syntax, token) is IArrayElementReferenceOperation
+                { Indices: [var sourceIndex] } original &&
+            Unwrap(original.ArrayReference) is ILocalReferenceOperation source &&
+            SymbolEqualityComparer.Default.Equals(target.Local, source.Local) &&
+            sourceIndex.Syntax.Span == index.Syntax.Span &&
+            SymbolEqualityComparer.Default.Equals(sourceIndex.Type, index.Type))
+            index = sourceIndex;
         int budget = 2048;
         return TryProveZeroArrayIndex(index, minimumLength, ref budget, token);
     }

@@ -43,9 +43,9 @@ public static class FixedPointMultiplyProfile
         token.ThrowIfCancellationRequested();
         bool biasedRounding = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
             FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or FixedPointMultiplyProfiles.SignedCeilingWrap;
-        bool tiesEven = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap;
-        bool signed = profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
-            FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
+        bool tiesEven = profile is FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap or
+            FixedPointMultiplyProfiles.UnsignedNearestTiesEvenWrap;
+        bool signed = IsSigned(profile);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool saturate = profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
         bool clamp = profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
@@ -86,17 +86,17 @@ public static class FixedPointMultiplyProfile
             if (quotient.Signature != shift ||
                 quotient.OperandValueIds is not [var product, var quotientCount] ||
                 product != mul.ResultValueId ||
-                parity.Signature != "BitwiseAnd:int(int,int)" ||
+                parity.Signature != $"BitwiseAnd:{wide}({wide},{wide})" ||
                 parity.OperandValueIds is not [var quotientValue, var parityMask] ||
                 quotientValue != quotient.ResultValueId ||
-                bias.Signature != "Add:int(int,int)" ||
+                bias.Signature != $"Add:{wide}({wide},{wide})" ||
                 bias.OperandValueIds is not [var biasedProduct, var biasValue] ||
                 biasedProduct != mul.ResultValueId ||
-                sum.Signature != "Add:int(int,int)" ||
+                sum.Signature != $"Add:{wide}({wide},{wide})" ||
                 sum.OperandValueIds is not [var biasedValue, var parityValue] ||
                 biasedValue != bias.ResultValueId || parityValue != parity.ResultValueId ||
                 lhs != sum.ResultValueId)
-                throw Refuse("Expected signed nearest ties-to-even parity and two ordered bias additions.");
+                throw Refuse($"Expected {wide} ties-to-even parity and two ordered bias additions.");
             tiesEvenShape = (quotientCount, parityMask, biasValue);
             inputsAndConstants.Add(quotientCount);
             inputsAndConstants.Add(parityMask);
@@ -177,11 +177,13 @@ public static class FixedPointMultiplyProfile
         return admission;
     }
 
+    private static bool IsSigned(string profile) => profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
+        FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or FixedPointMultiplyProfiles.UnsignedNearestTiesEvenWrap);
+
     private static void CheckLogic(HwModule module, string[] ids, string[] inputs, string output,
         FixedPointMultiplyAdmission admission, FixedBindingReport? physical, CancellationToken token)
     {
-        bool signed = admission.Profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
-            FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
+        bool signed = IsSigned(admission.Profile);
         var narrow = new HwBitVectorType(16, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
         var wide = new HwBitVectorType(32, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
         var unsigned = new HwBitVectorType(32);
@@ -261,8 +263,8 @@ public static class FixedPointMultiplyProfile
                 Arg(bias, 0) != dividend || Arg(bias, 1) != tiesEven.Bias ||
                 Arg(sum, 0) != ids[5] || Arg(sum, 1) != ids[4])
                 throw Refuse("Ties-to-even parity, bias or sum wiring differs.");
-            CheckConstant(tiesEven.ParityMask, 1);
-            CheckConstant(tiesEven.Bias, (1 << (admission.Fraction - 1)) - 1);
+            CheckConstant(tiesEven.ParityMask, 1, wide);
+            CheckConstant(tiesEven.Bias, (1 << (admission.Fraction - 1)) - 1, wide);
             dividend = ids[6];
         }
         if (admission.RoundingBias is { } roundingBias)

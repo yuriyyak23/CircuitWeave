@@ -1,5 +1,17 @@
 # Фаза 04 · Циклическое планирование и размещение RAM
 
+<a id="t36rw54--guarded-probe-calendar"></a>
+
+### T36/RW54 · FG-04/07/14 · Guarded probe calendar
+
+В профиле без многоцикловых арифметических блоков reader находит такты ожидания по сигналам выборки регистров `cw_read_` и проверяет, что их PC образуют непрерывный хвост физических фаз. После исключения этих тактов сверяются число commits, шаг каждой записи и общий логический путь обеих схем. Для всех банков на каждом завершении сверяется полная история образов с независимыми vectors. HWIR задаёт номера банков, vectors содержат имена целей. Reader требует одно соответствие на всю последовательность и совпадение обеих схем по каждому номеру. Точную привязку имени к символу подтверждает отдельное повторное открытие allocation и BIR.
+
+`GuardedRamRtlInspectCommand` сверяет фазу принятой записи с фактическим pre-edge PC. `ProbeCalendar` использует `RamHwirEdge` для вычисления write mux condition и данных по текущему stimulus и состоянию регистров. Выбранная ячейка и байт должны совпадать с ожидаемым событием, а `Store.Phase` должен соответствовать активному PC. Все next-state значения вычисляются из одного pre-edge состояния. Reset и disabled hold не принимают запись. Enabled edges учитываются до completion в пределах `MaximumEnabledEdges`.
+
+Независимая BIR трасса проверяет фазу, порядок, адрес и данные исходных эффектов. В vectors v2 сохраняется исходный порядок записей между банками. Native/CIRCT captures и mapped netlist остаются отдельными входами проверки. SourceReviewed, acceptance NotRun. Владелец CPU предоставляет pinned store phases и независимые ожидания, Host/Linux предоставляет захваты для обеих схем и backend. [Reader](../../../src/CircuitWeave.Cli/GuardedRamRtlInspectCommand.cs) · [HWIR edge](../../../src/CircuitWeave.Orchestration/RamHwirEdge.cs) · [BIR trace](../../../src/CircuitWeave.Cli/GuardedRamTrace.cs)
+
+`GuardedRamBankWrites` проверяет физические write mux всех банков, включая запись прежнего значения байта. Внешний RTL probe наблюдает один выбранный банк. `GuardedRamProbeCoverage` сопоставляет логический путь с заявленным числом commits, шагами записей в vectors и флагами обоих writers и отсутствия записи для каждой lane. Shared и separate должны иметь одинаковый логический путь. `CheckSequence` проверяет эти условия на enabled edges с учётом reset и hold. Timing receipt при передаче через `--probe-timing` проверяется отдельно по pins плана и имеет статус CandidateOnly. Он не подтверждает физический sharing или внешнее исполнение. SourceReviewed, acceptance NotRun. [Bank writes](../../../src/CircuitWeave.Cli/GuardedRamBankWrites.cs) · [Coverage](../../../src/CircuitWeave.Cli/GuardedRamProbeCoverage.cs) · [Timing](../../../src/CircuitWeave.Cli/GuardedRamProbeTiming.cs)
+
 ## FG-07 · GAP-07 · cyclic loop pipeline
 
 Core Scheduling проверяет ограниченный периодический календарь с фиксированным II, зависимостями между итерациями и отдельными issue, capture, forwarding и commit. Чтение ждёт все потенциально видимые записи. При совпадении адресов сохраняется исходный порядок. Недоказанная дистанция требует консервативного календаря либо отказа.

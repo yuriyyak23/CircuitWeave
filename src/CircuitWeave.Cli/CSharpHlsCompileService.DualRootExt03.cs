@@ -53,7 +53,7 @@ public sealed partial class CSharpHlsCompileService
         var options = new Dictionary<string, string>(pinnedFiles, StringComparer.Ordinal);
         bool requireCoverage = options.Remove("--dual-elastic-require-coverage", out var coverage);
         if (requireCoverage && !IsDualCoverageMode(coverage))
-            throw new InvalidDataException("FG-08/09-COVERAGE: Expected true or round-robin-v2.");
+            throw new InvalidDataException("FG-08/09-COVERAGE: Expected true, round-robin-v2 or joint-reset-v3.");
         string[] names = ["export", "expectations", "trace", "vectors"];
         if (options.ContainsKey("--dual-elastic-host")) names = [.. names, "host", "capture"];
         if (invocation == Guid.Empty || options.Count != names.Length * 2 || names.Any(name =>

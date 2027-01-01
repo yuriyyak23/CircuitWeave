@@ -11,7 +11,7 @@ Core Roslyn сохраняет знак, разрядность и продви�
 - Поддержанные постоянные делители сохраняют округление к нулю и знак остатка. Для −1 требуется исключить MinValue. Ноль отклоняется. Чистые условия с коротким замыканием допускают `/ 1` и `% 1`.
 - Для RAM сначала доказывается допустимость промежуточной checked-операции, затем маска ограничивает адрес.
 
-Следующий шаг Core Numeric/FU — профиль fixed-point с явным масштабом, округлением, переполнением и проверяемым календарём. FP, SIMD и DSP требуют собственных правил и ресурсов цели. [Фаза 03](03-cpu-schedule.md) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
+Core сопоставляет точный профиль умножения с типизированным BIR, операциями HWIR и расписанием ресурсов. Для каждого профиля проверяются масштаб, округление и переполнение. Для FP, SIMD и DSP требуются отдельные правила и ресурсы цели. [Фаза 03](03-cpu-schedule.md) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
 
 ## T19 · ROM с двоичным шагом
 
@@ -21,7 +21,7 @@ SourceReviewed и Release CIRCT Backend BuildConfirmed. Адресное исп�
 
 ## FG-10/T06 · Fixed-point multiply v1
 
-`csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile signed16-floor-wrap|unsigned16-floor-wrap|signed16-toward-zero-wrap|unsigned16-nearest-half-up-wrap --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует обычные pinned request, workspace и producer pins. Для signed16 разрешён F=1..15, для unsigned16 F=1..16.
+`csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile signed16-floor-wrap|unsigned16-floor-wrap|signed16-toward-zero-wrap|unsigned16-nearest-half-up-wrap|unsigned16-nearest-ties-even-wrap --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует обычные pinned request, workspace и producer pins. Для signed16 разрешён F=1..15, для unsigned16 F=1..16.
 
 Профиль требует ровно два 16-битных аргумента, расширение каждого до 32 бит, умножение, сдвиг вправо на постоянный F и усечение до 16 бит с wrap. Для signed арифметический сдвиг округляет отрицательный результат вниз. Saturation и плавающая точка требуют отдельных профилей. P00 MultiplyWord не задаёт Q-формат.
 
@@ -94,3 +94,11 @@ SourceReviewed, адресная проверка NotRun. Владелец kerne
 `signed16-floor-saturate` допускает F=1…15. Девять typed операций расширяют оба Int16 до Int32, вычисляют произведение и арифметический сдвиг на F, затем выполняют signed comparison и select для нижней границы, signed comparison и select для верхней границы и truncate до Int16. Границы берутся из объявленных Int32 constants −32768 и 32767. HWIR проверяет типы и связи, сравнивая значения битов даже при разных ID констант. Специализированный Q15 профиль сохраняется отдельно. CLI сообщает `Saturate`.
 
 Независимый Int64 replay вычисляет floor через DivRem и ограничивает частное пределами Int16. SourceReviewed, BuildConfirmed, acceptance NotRun. Kernel owner предоставляет pinned request и CLR-векторы, владелец цели — schedule, Host/Linux — RTL captures. Проверить F=1…15, пределы clamp, отрицательные остатки, stall и reset. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-floor-saturate)
+
+<a id="fg-10--unsigned16-nearest-ties-even-wrap"></a>
+
+## FG-10 · unsigned16 nearest ties even wrap
+
+`unsigned16-nearest-ties-even-wrap` принимает два `ushort` и F=1…16. Девять typed операций в порядке SSA включают два расширения до `uint`, multiply, логический сдвиг произведения на F, выделение чётности частного через `& 1u`, прибавление к произведению bias `2^(F−1)−1`, прибавление чётности, логический сдвиг суммы на F и unchecked сужение до `ushort`. Максимальная сумма `65535² + 32768` помещается в UInt32. Admission сверяет точные типы, связи, обе константы сдвига, маску и bias в BIR и HWIR. Физическая проверка учитывает только подтверждённое forwarding. Другие формы и масштабы вне диапазона отклоняются.
+
+Независимый Int64 replay использует DivRem, сравнивает удвоенный остаток с делителем и увеличивает частное при превышении половины или нечётном частном на точной половине. Результат сужается с wrap. Проверяются post-edge valid и данные, reset, enable, stall и завершение транзакций. SourceReviewed, acceptance NotRun. Kernel owner предоставляет pinned request и независимые CLR-векторы, target owner — расписание, Host/Linux — RTL captures. Проверить F=1 и F=16, точную половину с чётным и нечётным частным, соседние остатки и максимальные операнды. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--unsigned16-nearest-ties-even-wrap)

@@ -32,8 +32,10 @@ public static class FixedPointPipelineReplay
     {
         ArgumentNullException.ThrowIfNull(rows);
         token.ThrowIfCancellationRequested();
-        bool nearestEven = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap;
-        bool signed = nearestEven || profile is FixedPointMultiplyProfiles.SignedFloorWrap or
+        bool nearestEven = profile is FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap or
+            FixedPointMultiplyProfiles.UnsignedNearestTiesEvenWrap;
+        bool signed = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap ||
+            profile is FixedPointMultiplyProfiles.SignedFloorWrap or
             FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
             FixedPointMultiplyProfiles.SignedCeilingWrap || FixedPointMultiplyProfiles.IsSaturating(profile);
         bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);

@@ -50,45 +50,64 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private const string DualRoundRobinCoverage = "round-robin-v2";
+    private const string DualJointResetCoverage = "joint-reset-v3";
 
-    private static bool IsDualCoverageMode(string? mode) => mode is "true" or DualRoundRobinCoverage;
+    private static bool IsDualCoverageMode(string? mode) =>
+        mode is "true" or DualRoundRobinCoverage or DualJointResetCoverage;
 
     private static void RequireDualCoverage(DualElasticReplayResult replay, ImmutableArray<DualElasticEdge> edges,
         string mode, CancellationToken token)
     {
         if (replay.ContendedGrants == 0)
             throw new InvalidDataException("FG-08/09-COVERAGE: No contended grant.");
-        if (mode == DualRoundRobinCoverage &&
+        if ((mode is DualRoundRobinCoverage or DualJointResetCoverage) &&
             (replay.ContendedGrantsByWorker is not [> 0, > 0] || replay.ConsecutiveContendedAlternations == 0))
             throw new InvalidDataException("FG-08/09-COVERAGE: Expected alternating consecutive contended grants to both workers.");
-        for (int w = 0; w < 2; w++)
+        int[] pending = [0, 0];
+        bool[] isolated = [false, false], held = [false, false], flushed = [false, false], recovered = [false, false];
+        bool previousSharedStall = false, jointReset = false, jointRecovery = false;
+        bool[] retiredInInterval = [false, false];
+        foreach (var edge in edges)
         {
-            int pending = 0;
-            bool isolated = false, held = false, flushed = false, recovered = false;
-            foreach (var edge in edges)
+            token.ThrowIfCancellationRequested();
+            if (edge.Reset)
             {
-                token.ThrowIfCancellationRequested();
-                if (edge.Reset)
+                // Both queues must be occupied on the same reset. Each reset
+                // starts a new interval, so two partial recoveries cannot combine.
+                jointReset = previousSharedStall && pending[0] > 0 && pending[1] > 0;
+                for (int w = 0; w < 2; w++)
                 {
-                    flushed |= pending > 0;
-                    pending = 0;
-                    continue;
+                    flushed[w] |= pending[w] > 0;
+                    pending[w] = 0;
+                    retiredInInterval[w] = false;
                 }
-                var worker = edge.Workers[w];
-                isolated |= worker.InValid && !worker.InReady &&
-                    edge.Workers[1 - w] is { InValid: true, InReady: true };
-                if (worker.InValid && worker.InReady) pending++;
-                if (edge.OutWorker != w) continue;
-                if (!edge.OutReady) held = true;
-                else
-                {
-                    pending--;
-                    recovered |= flushed;
-                }
+                previousSharedStall = false;
+                continue;
             }
-            if (!isolated || !held || !recovered)
-                throw new InvalidDataException($"FG-08/09-COVERAGE: Worker {w} isolatedStall={isolated}, outputHeld={held}, resetDrop={flushed}, retiredAfterDrop={recovered}.");
+            previousSharedStall = edge.OutValid && !edge.OutReady;
+            for (int w = 0; w < 2; w++)
+            {
+                var worker = edge.Workers[w];
+                isolated[w] |= worker.InValid && !worker.InReady &&
+                    edge.Workers[1 - w] is { InValid: true, InReady: true };
+                if (worker.InValid && worker.InReady) pending[w]++;
+            }
+            if (edge.OutWorker is not int tag) continue;
+            if (!edge.OutReady)
+            {
+                held[tag] = true;
+                continue;
+            }
+            pending[tag]--;
+            recovered[tag] |= flushed[tag];
+            retiredInInterval[tag] = true;
+            jointRecovery |= jointReset && retiredInInterval[0] && retiredInInterval[1];
         }
+        for (int w = 0; w < 2; w++)
+            if (!isolated[w] || !held[w] || !recovered[w])
+                throw new InvalidDataException($"FG-08/09-COVERAGE: Worker {w} isolatedStall={isolated[w]}, outputHeld={held[w]}, resetDrop={flushed[w]}, retiredAfterDrop={recovered[w]}.");
+        if (mode == DualJointResetCoverage && !jointRecovery)
+            throw new InvalidDataException("FG-08/09-COVERAGE: Expected shared output stall immediately before reset with both workers pending and retirement of both after that reset.");
     }
 
     private static CSharpHlsCompileResponse InspectDualElastic(byte[] current, ElasticHandshakePlan plan,

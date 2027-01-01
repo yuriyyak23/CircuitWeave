@@ -81,3 +81,19 @@ An exact fresh rectangular array creation without an element initializer may als
 ### FG-02/11/16 · Fresh table helper ROM
 
 `OwnedScalarExpressions.Total` допускает чтение непосредственно из свежей initialized table. `TryBind` подтверждает точное создание массива, каждую координату и все элементы initializer. Индексы повторно проверяются на безопасность speculative evaluation. Локальные и field tables, а также escape остаются вне этого допуска. `ForkAndApply` передаёт существующий `emitRom` в копию scalar arm для прежнего ROM lowering. Контекст состояния и capture не расширяется. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимые CLR-векторы для ветвей и отказов, Core проверяет ROM и HWIR. [Total](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs) · [Lowerer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-021116--fresh-table-helper-rom)
+
+<a id="fg-16--fresh-shape-index-range"></a>
+
+### FG-16/M02 · Fresh shape in index ranges
+
+`TryIndexRange` учитывает запрос формы непосредственно свежего bounded scalar array при доказательстве диапазона индекса. Например, для `var a = new byte[4]; return a[(new byte[n & 3, 2]).GetLength(0)];` диапазон оси 0 лежит в 0..3. Поддержаны shape queries одномерного и прямоугольного массива в существующем профиле. Доказательство проверяет все размерности в исходном порядке, использует общий бюджет и ограничение глубины, требует Int32 размерности в 0..256 и максимальный объём до 256. Запрос оси требует допустимого константного аргумента. Для нулевой оси верхняя граница равна -1. LongLength и GetLongLength сохраняют тип Int64 при lowering. Недоказанные размеры, индексы и неподдержанные формы остаются за границей допуска. Допуск не распространяется на alias или escape локального массива.
+
+SourceReviewed, acceptance NotRun. Core Roslyn владеет доказательством и lowering. Kernel owner передаёт независимые CLR-векторы для крайних значений индекса, нулевой оси, недопустимой оси и превышения объёма. Core Verification сверяет typed BIR, порядок вычисления размерностей и отказ при недоказанном диапазоне. Target owner передаёт расписание, Host/Linux — захват. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--fresh-index-acceptance)
+
+<a id="fg-16--local-shape-index-range"></a>
+
+### FG-16/M02 · Local shape in index ranges
+
+Для `var shape = new byte[n & 3, 2]; n = 0; var a = new byte[4]; return a[shape.GetLength(0)];` Core доказывает диапазон индекса 0…3 по размерам в объявлении `shape`. Нужны единственное объявление точного ILocalSymbol в исходном SemanticModel, тот же владелец, точный тип массива и проверка каждого использования в блоке. Присваивание ссылки, alias, escape, захват и изменяющий доступ закрывают допуск. Один проход проверки диапазона делит бюджет 2048 между анализом владения и размерностями, глубина рекурсии ограничена 32. Действуют пределы [свежей формы](#fg-16--fresh-shape-index-range).
+
+В CFG для чтения одномерного массива исходное выражение индекса восстанавливается по дереву, символу, span и типу. После доказательства lowerer вычисляет индекс из текущей операции CFG и использует сохранённые в SSA размеры. Изменение n после объявления не влияет на размеры. SourceReviewed, acceptance и cold reopen NotRun. Kernel owner передаёт независимые CLR значения, Core Roslyn и Verification сверяют SSA и порядок вычисления через штатный produce, target owner закрепляет расписание, Host/Linux передаёт захват. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Lowering](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-16--local-shape-index-range)

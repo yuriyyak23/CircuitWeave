@@ -6,6 +6,7 @@ public static class FixedPointMultiplyProfiles
     public const string SignedFloorWrap = "signed16-floor-wrap";
     public const string UnsignedFloorWrap = "unsigned16-floor-wrap";
     public const string UnsignedNearestHalfUpWrap = "unsigned16-nearest-half-up-wrap";
+    public const string UnsignedNearestTiesEvenWrap = "unsigned16-nearest-ties-even-wrap";
     public const string SignedTowardZeroWrap = "signed16-toward-zero-wrap";
     public const string SignedNearestTiesPositiveWrap = "signed16-nearest-ties-positive-wrap";
     public const string SignedNearestTiesEvenWrap = "signed16-nearest-ties-even-wrap";
@@ -17,7 +18,7 @@ public static class FixedPointMultiplyProfiles
     {
         SignedFloorWrap or SignedTowardZeroWrap or SignedNearestTiesPositiveWrap or
             SignedNearestTiesEvenWrap or SignedCeilingWrap => fraction is >= 1 and <= 15,
-        UnsignedFloorWrap or UnsignedNearestHalfUpWrap => fraction is >= 1 and <= 16,
+        UnsignedFloorWrap or UnsignedNearestHalfUpWrap or UnsignedNearestTiesEvenWrap => fraction is >= 1 and <= 16,
         SignedQ15FloorSaturate => fraction == 15,
         SignedFloorSaturate => fraction is >= 1 and <= 15,
         _ => false
