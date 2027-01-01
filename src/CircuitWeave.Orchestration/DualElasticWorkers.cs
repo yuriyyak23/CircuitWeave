@@ -28,6 +28,20 @@ public static class DualElasticWorkers
         CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(worker);
+        return WrapCore(worker, worker, topModule, token, sameWorker: true);
+    }
+
+    public static DualElasticCandidate Wrap(ElasticPipelineCandidate worker0, ElasticPipelineCandidate worker1,
+        string topModule, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(worker0);
+        ArgumentNullException.ThrowIfNull(worker1);
+        return WrapCore(worker0, worker1, topModule, token, sameWorker: false);
+    }
+
+    private static DualElasticCandidate WrapCore(ElasticPipelineCandidate worker0, ElasticPipelineCandidate worker1,
+        string topModule, CancellationToken token, bool sameWorker)
+    {
         token.ThrowIfCancellationRequested();
         static InvalidDataException Refuse(string reason) => new("FG-DUAL-ELASTIC: " + reason);
         static bool Identifier(string? s) => s is { Length: > 0 and <= 128 } &&
@@ -37,15 +51,33 @@ public static class DualElasticWorkers
         static string Type(HwBitVectorType t) => (t.Signedness == HwSignedness.Signed ? "signed " : "") +
             (t.Width == 1 ? "" : FormattableString.Invariant($"[{t.Width - 1}:0] "));
 
-        var plan = worker.HandshakePlan ?? throw Refuse("An issued worker handshake plan is required.");
-        if (!Identifier(topModule) || !Identifier(plan.WrapperModule) || !Identifier(plan.CoreModule) ||
-            topModule == plan.WrapperModule || topModule == plan.CoreModule || plan.WrapperModule == plan.CoreModule ||
-            worker.Invocation != plan.Invocation || worker.RequestSha256 != plan.RequestSha256 ||
-            worker.SnapshotSha256 != plan.SnapshotSha256 || worker.CoreHwirSha256 != plan.HwirSha256 ||
-            worker.CoreHwirDigest != plan.CanonicalHwirDigest || worker.CoreRtlSha256 != plan.RtlSha256 ||
-            worker.WrapperSha256 != plan.WrapperSha256 || Hash(worker.WrapperSystemVerilog) != plan.WrapperSha256 ||
-            plan.Ports.IsDefaultOrEmpty || plan.Ports.Length > 64)
-            throw Refuse("Worker identity, interface or module name differs from the issued plan.");
+        ElasticHandshakePlan ValidateWorker(ElasticPipelineCandidate worker)
+        {
+            var issued = worker.HandshakePlan ?? throw Refuse("An issued worker handshake plan is required.");
+            if (!Identifier(topModule) || !Identifier(issued.WrapperModule) || !Identifier(issued.CoreModule) ||
+                topModule == issued.WrapperModule || topModule == issued.CoreModule ||
+                issued.WrapperModule == issued.CoreModule ||
+                worker.Invocation != issued.Invocation || worker.RequestSha256 != issued.RequestSha256 ||
+                worker.SnapshotSha256 != issued.SnapshotSha256 || worker.CoreHwirSha256 != issued.HwirSha256 ||
+                worker.CoreHwirDigest != issued.CanonicalHwirDigest || worker.CoreRtlSha256 != issued.RtlSha256 ||
+                worker.WrapperSha256 != issued.WrapperSha256 ||
+                Hash(worker.WrapperSystemVerilog) != issued.WrapperSha256 ||
+                issued.Ports.IsDefaultOrEmpty || issued.Ports.Length > 64)
+                throw Refuse("Worker identity, interface or module name differs from the issued plan.");
+            return issued;
+        }
+
+        var plan0 = ValidateWorker(worker0);
+        var plan1 = sameWorker ? plan0 : ValidateWorker(worker1);
+        if (!sameWorker)
+        {
+            string[] modules = [plan0.WrapperModule, plan0.CoreModule, plan1.WrapperModule, plan1.CoreModule];
+            if (modules.Distinct(StringComparer.Ordinal).Count() != modules.Length)
+                throw Refuse("The two issued workers must have distinct wrapper and core module names.");
+            if (!plan0.Ports.AsSpan().SequenceEqual(plan1.Ports.AsSpan()))
+                throw Refuse("The two issued workers must have identical ordered port contracts.");
+        }
+        var plan = plan0;
 
         var ports = plan.Ports;
         if (ports.Any(p => !Identifier(p.Name) || p.Type.Width is < 1 or > 64 || p.Type.FourState ||
@@ -101,7 +133,13 @@ public static class DualElasticWorkers
         var text = new StringBuilder();
         void Line(string s) => text.Append(s).Append('\n');
         Line("// Candidate only. Two independent workers share one registered output slot.");
-        Line($"// worker-wrapper-sha256: {plan.WrapperSha256}");
+        if (sameWorker)
+            Line($"// worker-wrapper-sha256: {plan.WrapperSha256}");
+        else
+        {
+            Line($"// worker0-wrapper-sha256: {plan0.WrapperSha256}");
+            Line($"// worker1-wrapper-sha256: {plan1.WrapperSha256}");
+        }
         Line($"module {Name(topModule)}({string.Join(", ", topPorts.Select(p =>
             $"{(p.Direction == HwPortDirection.Input ? "input" : "output")} logic {Type(p.Type)}{Name(p.Name)}"))});");
         Line($"  logic {full}, {prefer}, {tag}, {accept};");
@@ -122,6 +160,7 @@ public static class DualElasticWorkers
         for (int w = 0; w < 2; w++)
         {
             token.ThrowIfCancellationRequested();
+            var workerPlan = w == 0 ? plan0 : plan1;
             var connections = ImmutableArray.CreateBuilder<DualElasticPortConnection>();
             connections.Add(new(clock, clock.Name));
             connections.Add(new(reset, reset.Name));
@@ -132,9 +171,9 @@ public static class DualElasticWorkers
             connections.AddRange(outputs.Select((p, i) => new DualElasticPortConnection(p, data[w][i])));
             string instanceName = N($"worker{w}");
             string path = topModule + "/" + instanceName;
-            instances.Add(new(w, w, instanceName, path, path + "/core_instance", plan.WrapperModule,
-                plan.CoreModule, connections.ToImmutable()));
-            Line($"  {Name(plan.WrapperModule)}{instanceName} ({string.Join(", ", connections.Select(c =>
+            instances.Add(new(w, w, instanceName, path, path + "/core_instance", workerPlan.WrapperModule,
+                workerPlan.CoreModule, connections.ToImmutable()));
+            Line($"  {Name(workerPlan.WrapperModule)}{instanceName} ({string.Join(", ", connections.Select(c =>
                 $".{Name(c.Child.Name)}({(c.TargetSignal.StartsWith(prefix, StringComparison.Ordinal) ? c.TargetSignal : Name(c.TargetSignal))})"))});");
         }
         Line($"  always_ff @(posedge {Name(clock.Name)}) begin");

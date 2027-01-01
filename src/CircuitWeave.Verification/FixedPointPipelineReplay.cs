@@ -33,9 +33,10 @@ public static class FixedPointPipelineReplay
         ArgumentNullException.ThrowIfNull(rows);
         token.ThrowIfCancellationRequested();
         bool signed = profile is FixedPointMultiplyProfiles.SignedFloorWrap or
-            FixedPointMultiplyProfiles.SignedTowardZeroWrap;
+            FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
-        bool nearest = profile == FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap;
+        bool nearest = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
+            FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             hwir.Length is < 1 or > 8 * 1024 * 1024 || expectedSha256 is not { Length: 64 } ||
             !expectedSha256.All(char.IsAsciiHexDigitLower) || rows.Count is < 1 or > 65_536 ||
@@ -121,17 +122,24 @@ public static class FixedPointPipelineReplay
 
         var expected = new ushort?[pipeline.ValidStages.Length];
         int accepted = 0, retired = 0, dropped = 0, resetsSeen = 0, stalls = 0;
+        // Use division and remainder so the oracle does not repeat the lowered bias and shift.
+        long divisor = 1L << fraction;
         ushort Multiply(ushort a, ushort b)
         {
-            if (!signed)
+            long product = signed
+                ? (long)unchecked((short)a) * unchecked((short)b)
+                : (long)a * b;
+            long quotient = Math.DivRem(product, divisor, out long remainder);
+            if (nearest)
             {
-                ulong unsignedProduct = (ulong)a * b;
-                if (nearest) unsignedProduct += 1UL << (fraction - 1);
-                return unchecked((ushort)(unsignedProduct >> fraction));
+                if (2 * remainder >= divisor) quotient++;
+                if (2 * remainder < -divisor) quotient--;
             }
-            int product = (int)(short)a * (short)b;
-            if (towardZero) return unchecked((ushort)(short)(product / (1 << fraction)));
-            return unchecked((ushort)(short)(product >> fraction));
+            else if (!towardZero && remainder < 0)
+            {
+                quotient--;
+            }
+            return unchecked((ushort)quotient);
         }
 
         for (int edge = 0; edge < rows.Count; edge++)
@@ -166,9 +174,12 @@ public static class FixedPointPipelineReplay
             }
             bool actualValid = state[validReg] != BigInteger.Zero;
             ushort actualResult = checked((ushort)state[resultReg]);
-            if (actualValid != row.ExpectedValid || actualResult != row.ExpectedResult ||
-                actualValid != expected[^1].HasValue || actualValid && actualResult != expected[^1]!.Value)
-                throw Refuse($"Post-edge observation or independent Q result differs at edge {edge}.");
+            if (actualValid != expected[^1].HasValue)
+                throw Refuse($"Post-edge valid differs from the transaction model at edge {edge}.");
+            if (expected[^1] is ushort expectedResult && actualResult != expectedResult)
+                throw Refuse($"Post-edge result differs from the independent Q model at edge {edge}.");
+            if (actualValid != row.ExpectedValid || actualResult != row.ExpectedResult)
+                throw Refuse($"Pinned vector differs from the HWIR post-edge output at edge {edge}.");
         }
         if (expected.Any(v => v.HasValue) || accepted != retired + dropped)
             throw Refuse("Trace must drain all accepted transactions.");

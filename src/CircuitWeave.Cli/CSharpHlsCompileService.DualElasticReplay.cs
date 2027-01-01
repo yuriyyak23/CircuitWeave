@@ -49,6 +49,40 @@ public sealed partial class CSharpHlsCompileService
         return (originalBytes, original, invocation);
     }
 
+    private static void RequireDualCoverage(DualElasticReplayResult replay, ImmutableArray<DualElasticEdge> edges, CancellationToken token)
+    {
+        if (replay.ContendedGrants == 0)
+            throw new InvalidDataException("FG-08/09-COVERAGE: No contended grant.");
+        for (int w = 0; w < 2; w++)
+        {
+            int pending = 0;
+            bool isolated = false, held = false, flushed = false, recovered = false;
+            foreach (var edge in edges)
+            {
+                token.ThrowIfCancellationRequested();
+                if (edge.Reset)
+                {
+                    flushed |= pending > 0;
+                    pending = 0;
+                    continue;
+                }
+                var worker = edge.Workers[w];
+                isolated |= worker.InValid && !worker.InReady &&
+                    edge.Workers[1 - w] is { InValid: true, InReady: true };
+                if (worker.InValid && worker.InReady) pending++;
+                if (edge.OutWorker != w) continue;
+                if (!edge.OutReady) held = true;
+                else
+                {
+                    pending--;
+                    recovered |= flushed;
+                }
+            }
+            if (!isolated || !held || !recovered)
+                throw new InvalidDataException($"FG-08/09-COVERAGE: Worker {w} isolatedStall={isolated}, outputHeld={held}, resetDrop={flushed}, retiredAfterDrop={recovered}.");
+        }
+    }
+
     private static CSharpHlsCompileResponse InspectDualElastic(byte[] current, ElasticHandshakePlan plan,
         DualElasticCandidate dual, IReadOnlyDictionary<string, string> options, CancellationToken token)
     {
@@ -78,17 +112,23 @@ public sealed partial class CSharpHlsCompileService
             observed.ExpectationsSha256 != expectationsPin)
             throw new InvalidDataException("Dual elastic observations differ from the independently pinned export or expectations.");
 
+        void RequireCoverage(DualElasticReplayResult replay)
+        {
+            if (options.ContainsKey("--dual-elastic-require-coverage"))
+                RequireDualCoverage(replay, observed.Edges, token);
+        }
         if (options.ContainsKey("--dual-elastic-vectors"))
         {
             if (observed.Edges.IsDefault || observed.Edges.Length is < 5 or > 4096)
                 throw new InvalidDataException("FG-08/09-EXT03: Expected a bounded EXT03 trace.");
             var postEdges = ImmutableArray.CreateBuilder<DualElasticPostEdge>(observed.Edges.Length);
-            _ = DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges,
-                (_, sample) => postEdges.Add(sample), token);
+            RequireCoverage(DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges,
+                (_, sample) => postEdges.Add(sample), token));
             return InspectDualElasticExt03(plan, dual, originalBytes, invocation, observed.Edges,
                 postEdges.MoveToImmutable(), options, token);
         }
         var result = DualElasticTransferReplay.Replay(plan, expected.Workers, observed.Edges, token);
+        RequireCoverage(result);
         token.ThrowIfCancellationRequested();
         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
         {

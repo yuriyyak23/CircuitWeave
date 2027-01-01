@@ -545,6 +545,29 @@ internal static class OwnedScalarExpressions
             // This exact query has already proved its receiver and constant axis.
             // Its scalar projection has no memory or call effects to speculate.
             if (OwnedConstantLookup.TryEmptyArrayQuery(op, out _)) continue;
+            // A fresh bounded zero array projects to scalars. The extent and
+            // index still execute in C# and must themselves be safe to speculate.
+            if (op is IPropertyReferenceOperation or IInvocationOperation &&
+                OwnedConstantLookup.TryFreshBoundedQuery(op, CancellationToken.None, out var extent, out _))
+            {
+                pending.Push(extent);
+                continue;
+            }
+            if (op is IArrayElementReferenceOperation read &&
+                OwnedConstantLookup.TryFreshBoundedRead(read, CancellationToken.None, out var readExtent))
+            {
+                pending.Push(read.Indices[0]);
+                pending.Push(readExtent);
+                continue;
+            }
+            // A fresh constant table with a proven row has no speculative load.
+            // Still inspect the selector itself for calls, mutations and faults.
+            if (op is IPropertyReferenceOperation or IInvocationOperation &&
+                OwnedConstantLookup.TryRowQuery(op, null, CancellationToken.None, out var rows))
+            {
+                pending.Push(rows.Index);
+                continue;
+            }
             if (op is IInvocationOperation invocation && !allowInvocation(invocation) ||
                 op is IPropertyReferenceOperation or IFieldReferenceOperation or
                 IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||

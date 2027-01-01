@@ -16,6 +16,7 @@ internal sealed class RomDecisionPlan
     internal int Root { get; private set; }
     internal string? AddressOpcode { get; private set; }
     internal string? AddressMaskBits { get; private set; }
+    internal string? AddressSelectorBits { get; private set; }
     internal int AddressCost { get; private set; }
     internal ulong? AddressMultiplier { get; private set; }
     internal int NodeCount => steps.Count + tests.Sum(test => test > 0 ? 2 : 3)
@@ -159,6 +160,65 @@ internal sealed class RomDecisionPlan
             Consider("add", unchecked(second - basis) & mask);
             Consider("sub", unchecked(basis - second) & mask);
             Consider("xor", basis ^ second);
+        }
+
+        // A fixed basis with selected address bits XORed in can encode a
+        // periodic image with a nonzero phase. It costs two constants and two
+        // operations, so admit it only when strictly cheaper than the winner.
+        int maskedCost = cost + 2;
+        selectedCost = best.AddressOpcode is null ? best.NodeCount : best.AddressCost;
+        if (words.Length > 1 && maskedCost < selectedCost)
+        {
+            ulong mask = ulong.MaxValue >> (64 - resultWidth);
+            ulong basis = Convert.ToUInt64(words[0], 2);
+            ulong selector = 0;
+            for (int i = 1; i < words.Length; i++)
+                selector |= basis ^ Convert.ToUInt64(words[i], 2);
+            bool matches = true;
+            for (int i = 1; i < words.Length && matches; i++)
+            {
+                ulong expected = Convert.ToUInt64(words[i], 2);
+                matches = ((basis ^ ((ulong)i & selector)) & mask) == expected;
+            }
+            if (matches)
+            {
+                best.AddressOpcode = "xor";
+                best.AddressSelectorBits = Convert.ToString(unchecked((long)selector), 2)
+                    .PadLeft(resultWidth, '0');
+                best.AddressCost = maskedCost;
+            }
+        }
+
+        // A selected address field may occupy different bit positions in the
+        // result. Preserve the width of the XOR and prove every table entry.
+        int shiftedMaskCost = maskedCost + 2;
+        selectedCost = best.AddressOpcode is null ? best.NodeCount : best.AddressCost;
+        if (words.Length > 1 && shiftedMaskCost < selectedCost)
+        {
+            ulong basis = Convert.ToUInt64(words[0], 2);
+            var differences = new ulong[words.Length];
+            ulong observedBits = 0;
+            for (int i = 1; i < words.Length; i++)
+            {
+                differences[i] = basis ^ Convert.ToUInt64(words[i], 2);
+                observedBits |= differences[i];
+            }
+            int maxShift = Math.Min(resultWidth - 1, BitOperations.TrailingZeroCount(observedBits));
+            for (int shift = 1; observedBits != 0 && shift <= maxShift; shift++)
+            {
+                ulong selector = observedBits >> shift;
+                bool matches = true;
+                for (int i = 1; i < words.Length && matches; i++)
+                    matches = (((ulong)i & selector) << shift) == differences[i];
+                if (!matches) continue;
+
+                best.AddressOpcode = "xor";
+                best.AddressSelectorBits = Convert.ToString(unchecked((long)selector), 2)
+                    .PadLeft(resultWidth, '0');
+                best.AddressMultiplier = 1UL << shift;
+                best.AddressCost = shiftedMaskCost;
+                break;
+            }
         }
         return best;
     }

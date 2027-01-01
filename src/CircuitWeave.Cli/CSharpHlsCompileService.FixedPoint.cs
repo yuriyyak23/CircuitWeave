@@ -38,6 +38,7 @@ public sealed partial class CSharpHlsCompileService
             rounding = admission.Profile switch
             {
                 FixedPointMultiplyProfiles.SignedTowardZeroWrap => "TowardZero",
+                FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap => "NearestTiesPositive",
                 FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap => "NearestHalfUp",
                 _ => "Floor"
             },

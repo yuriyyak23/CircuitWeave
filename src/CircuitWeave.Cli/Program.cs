@@ -557,6 +557,8 @@ public static class Program
             return CSharpHlsOpenRamVariantsCommand.Run(args, inventory: true);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "inventory-ram-generations-multi")
             return CSharpHlsOpenRamVariantsCommand.RunMulti(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] is "dual-root-export" or "dual-root-inspect")
+            return await CSharpHlsCompileService.RunDualRootAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
             return await CSharpHlsProduceCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-rtl-lineage")
@@ -727,6 +729,9 @@ public static class Program
                   csharp-hls generator-observe --request <frozen-request.json> --request-sha256 <sha256> --input-snapshot-sha256 <sha256> --runtime-root <absolute-dir> --driver-root <absolute-dir> --bwrap <absolute-file> --cgroup-root <delegated-cgroup-dir> --staging-root <private-dir> --host-budget-attestation <absolute-json> --host-budget-attestation-sha256 <external-sha256> --signing-key <root-protected-p256-private-pem> --signing-key-id <trusted-key-id> --attestation-output <new-attestation.json> --output <new-manifest.json>
                   csharp-hls attach-generated --capture <capture.json> --capture-sha256 <sha256> --request <frozen-request.json> --request-sha256 <sha256> --manifest <observer-manifest.json> --manifest-sha256 <sha256> --output <new-capture.json> [--project-id <captured-leaf-project-id>]
                       generator-observe executes only on a qualified Linux host; result remains StructuralOnly/NotEstablished.
+                  csharp-hls dual-root-export --composition <absolute-json> --composition-sha256 <pin>
+                  csharp-hls dual-root-inspect [--dual-elastic-require-coverage true] --composition <absolute-json> --composition-sha256 <pin> --dual-elastic-export <identity> --dual-elastic-expectations <json> --dual-elastic-trace <json> --dual-elastic-vectors <json> [--dual-elastic-host <json> --dual-elastic-capture <json>]
+                      Supply each --dual-elastic-* path with its matching -sha256 option. Composition schema cw.dual-root-request/v1.
                   csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
                   csharp-hls attach-rtl-lineage --publication <v5 studio.project.json> --evidence <verified source-HWIR-RTL evidence JSON> --output <new publication directory>
                   csharp-hls prepare-guarded-ram-rtl --plan <absolute-json> --plan-sha256 <pin> --vectors <absolute-json> --vectors-sha256 <pin> --host-profile <absolute-json> --host-profile-sha256 <pin>
@@ -737,7 +742,11 @@ public static class Program
                   csharp-hls export-guarded-ram-circt-probe <same options> --probe <absolute-json> --probe-sha256 <pin> --request <absolute-json> --request-sha256 <pin> --clocked-firtool <absolute-linux-path> --workspace <absolute-linux-directory>
                   csharp-hls inspect-guarded-ram-circt-probe <same export options> --sv-export <absolute-json> --sv-export-sha256 <pin>
                   csharp-hls prepare-guarded-ram-circt-probe-parity <same options as inspect-guarded-ram-circt-probe> [--probe-timing <absolute-json> --probe-timing-sha256 <pin>]
+                      [--probe-vcd true]
                   csharp-hls inspect-guarded-ram-circt-probe-parity <same options> <four pinned parity captures>
+                      [--probe-vcd true]
+                      [--bank-observation <json> --bank-observation-sha256 <pin>]
+                      [--bank-waveform-map <json> --bank-waveform-map-sha256 <pin> <four pinned --<side>-vcd files>]
                   csharp-hls inspect-guarded-ram-circt-parity --plan <absolute-json> --plan-sha256 <pin> --vectors <absolute-json> --vectors-sha256 <pin> --host-profile <absolute-json> --host-profile-sha256 <pin> --report <absolute-json> --report-sha256 <pin> --pair-pins <absolute-json> --pair-pins-sha256 <pin> --sv-export <absolute-json> --sv-export-sha256 <pin> --shared-capture <absolute-json> --shared-capture-sha256 <pin> --separate-capture <absolute-json> --separate-capture-sha256 <pin> --shared-circt-capture <absolute-json> --shared-circt-capture-sha256 <pin> --separate-circt-capture <absolute-json> --separate-circt-capture-sha256 <pin>
                       For final scalar publications, --studio-graph-format cwstudio.graph/v1|cwstudio.graph/v2 includes the composed structural graph; v2 includes exact HWIR occurrences.
                       For a final scheduled fixed compilation-v1 publication, --fixed-binding-format circuitweave.fixed-bindings/v4 adds the pinned fixed-bindings artifact.
@@ -752,10 +761,10 @@ public static class Program
                   csharp-hls validate-retained-handoff --handoff <retained-handoff.json> [--output <new validation-report.json>]
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
-                  pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> [--include-calendar true]
-                  pipeline compare-cpu-window --stage-root <absolute-directory> --manifest-sha256 <pin> --pins <absolute-json> --pins-sha256 <pin> --baseline-manifest-sha256 <pin> --baseline-pins <absolute-json> --baseline-pins-sha256 <pin> --change <target|compilation|target-clock|target-fu-budget|source|reference|options> [--baseline-request <absolute-json> --request <absolute-json>] [--include-calendar true]
+                  pipeline inspect-cpu-window --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> [--include-calendar true] [--include-retirement-state true]
+                  pipeline compare-cpu-window --stage-root <absolute-directory> --manifest-sha256 <pin> --pins <absolute-json> --pins-sha256 <pin> --baseline-manifest-sha256 <pin> --baseline-pins <absolute-json> --baseline-pins-sha256 <pin> --change <target|compilation|target-clock|target-fu-budget|target-fu-capacity|target-fu-ii|source|reference|options> [--baseline-request <absolute-json> --request <absolute-json>] [--include-calendar true]
                   pipeline inspect-cpu-physical --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --dedicated-physical <absolute-json> --dedicated-physical-sha256 <external-pin> --shared-physical <absolute-json> --shared-physical-sha256 <external-pin> [--mapping-capture <absolute-json> --mapping-capture-sha256 <external-pin>]
-                  pipeline inspect-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin>
+                  pipeline inspect-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin> [--include-retirement-state true]
                   pipeline inspect-cpu-step-rtl --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin> --host-profile <absolute-json> --host-profile-sha256 <external-pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <external-pin> [--expected <absolute-json> --expected-sha256 <external-pin> [--memory-observation <absolute-json> --memory-observation-sha256 <external-pin>]]
                   pipeline inspect-cpu-step-mlir --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin> --step-bus-plan <profile>
                   pipeline export-cpu-step-circt --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin> --step-bus-plan <profile> --expected-hwir-sha256 <pin> --expected-mlir-sha256 <pin> --expected-plan-sha256 <pin> --clocked-firtool <absolute-linux-path> --workspace <absolute-directory> --producer-image-sha256 <pin> --producer-source-snapshot-sha256 <pin>
@@ -763,7 +772,9 @@ public static class Program
                       parity-reset, reset-stale-fetch, store-stall, early-high-response, reset-before-store and reset-after-store require both expectation options. Other profiles support export inspection without parity coverage.
                   pipeline reopen-cpu-step-parity <inspect-cpu-step-circt inputs including --expected and its pin> --host-profile <absolute-json> --host-profile-sha256 <pin> --receipt <absolute-json> --receipt-sha256 <pin> [--memory-observation <absolute-json> --memory-observation-sha256 <pin>]
                       Both RAM readers accept the preview-cpu-step profiles below. Log accepted requests only, never injected response bytes.
-                      CIRCT requires a live-step-circt-memory/v1 envelope. Native uses live-cpu-step-memory-observation/v1.
+                      Add --native-memory-observation <absolute-json> --native-memory-observation-sha256 <pin>
+                      to compare both RAM observations. Reopen requires live-step-circt-memory/v1 and, for the paired
+                      native side, live-step-native-memory/v1. Standalone native uses live-cpu-step-memory-observation/v1.
                       Step bus profiles are listed under preview-cpu-step. Export requires Linux and the qualified firtool path pinned in the request.
                   pipeline prepare-cpu-expectations --runtime-state <absolute-json> --runtime-state-sha256 <external-pin> --step-trace <absolute-json> --step-trace-sha256 <external-pin> --artifact-pins <absolute-json> --artifact-pins-sha256 <external-pin>
                   pipeline prepare-cpu-rtl --stage-root <absolute-directory> --manifest-sha256 <external-pin> --pins <absolute-json> --pins-sha256 <external-pin> --profile start-only|first-write|all-boundaries|missing-high-response

@@ -31,3 +31,13 @@ Outer and [selected row Int64 queries](../../TEST_TODO.md#fg-16--jagged-row-int6
 SourceReviewed. Acceptance, runtime and RTL execution NotRun. Vectors and independent expected results belong to the workload owner. Host/Linux owns approved simulation tools and external capture. The shared allocator, object lifetime, general aliasing and exhaustion behavior remain open FG-16 work.
 
 [Fresh bounded arrays](../../TEST_TODO.md#fg-16--fresh-bounded-zero-array-v1) · [Owned local arrays](../../TEST_TODO.md#fg-16--owned-local-bounded-zero-array-v1) · [Shape queries](../../TEST_TODO.md#fg-16--bounded-zero-array-shape-queries) · [Empty constant](../../TEST_TODO.md#fg-16--constant-empty-array-shape) · [Framework Empty](../../TEST_TODO.md#fg-16--framework-empty-array-shape) · [Framework helper planning](../../TEST_TODO.md#fg-16--framework-empty-array-structured-helpers) · [Zero initialized](../../TEST_TODO.md#fg-16--constant-zero-initialized-array) · [SZ Int64](../../TEST_TODO.md#fg-16--initialized-sz-table-int64-shape) · [Rectangular Int64](../../TEST_TODO.md#fg-16--initialized-rectangular-int64-shape) · [FG-16 acceptance queue](../../TEST_TODO.md#cw-functional-gap-acceptance)
+
+### FG-16 · Fresh row helper totality
+
+Для проверки обоих плеч Select в structured helper метод OwnedScalarExpressions.Total допускает запрос формы строки свежей константной таблицы после доказательства диапазона. Селектор проходит отдельную проверку допустимости вычисления. Локальная таблица без контекста владения остаётся вне этого допуска. SourceReviewed, Release CLI BuildConfirmed. Владелец kernel передаёт исходник и эталон CLR. [Приёмка NotRun](../../TEST_TODO.md#fg-16--fresh-row-helper-totality)
+
+<a id="fg-16--fresh-bounded-array-helper-totality"></a>
+
+### FG-16 · Fresh bounded array helper totality
+
+В `OwnedScalarExpressions.Total` fresh bounded zero-array shape queries и element reads допускаются только после доказательства extent в 0..256 и доказанного positive in-range index для read. Перед speculative evaluation заново проверяются extent и index на вызовы, мутации и возможный fault. Lowering использует существующий exact bounded-array путь; локальная ownership-модель не расширяется. SourceReviewed, acceptance NotRun. Следующий результат — независимый CLR/HWIR vector replay для shape и element reads, включая refusal при неподтверждённом extent/index и speculative-unsafe выражениях. [Приёмка](../../TEST_TODO.md#fg-16--fresh-bounded-array-helper-totality)

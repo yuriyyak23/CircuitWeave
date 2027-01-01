@@ -50,8 +50,6 @@ public sealed partial class CSharpHlsCompileService
         {
             if (!ok) throw new InvalidDataException("FG-08/09-EXT03: " + reason);
         }
-        byte[] Read(string key, int limit) =>
-            CpuWindowInspectCommand.ReadPinnedJson(options[key], options[key + "-sha256"], limit, token);
         token.ThrowIfCancellationRequested();
         Require(invocation != Guid.Empty && !edges.IsDefault && edges.Length is >= 5 and <= 4096 &&
             !postEdges.IsDefault && postEdges.Length == edges.Length &&
@@ -76,7 +74,19 @@ public sealed partial class CSharpHlsCompileService
             "Combined RTL exceeds the EXT03 file budget.");
         using var joined = new MemoryStream();
         joined.Write(core); joined.WriteByte(10); joined.Write(worker); joined.WriteByte(10); joined.Write(topBytes);
-        byte[] rtl = joined.ToArray();
+        return CheckDualExt03Samples(plan, dual, top, joined.ToArray(), invocation, edges, postEdges, options, token);
+    }
+
+    private static CSharpHlsCompileResponse CheckDualExt03Samples(ElasticHandshakePlan plan,
+        DualElasticCandidate dual, string top, byte[] rtl, Guid invocation, ImmutableArray<DualElasticEdge> edges,
+        ImmutableArray<DualElasticPostEdge> postEdges, IReadOnlyDictionary<string, string> options, CancellationToken token)
+    {
+        static void Require(bool ok, string reason)
+        {
+            if (!ok) throw new InvalidDataException("FG-08/09-EXT03: " + reason);
+        }
+        byte[] Read(string key, int limit) =>
+            CpuWindowInspectCommand.ReadPinnedJson(options[key], options[key + "-sha256"], limit, token);
         string rtlPin = Sha(rtl);
 
         byte[] vectorBytes = Read("--dual-elastic-vectors", 8 * 1024 * 1024);
@@ -109,6 +119,17 @@ public sealed partial class CSharpHlsCompileService
                     ? $"FG-08/09-EXT03: Post-edge vector {edge} differs at port {name}."
                     : "Dual EXT03 vector differs at port " + name + ".");
         }
+        // The physical tag and payload registers remain visible even when valid
+        // is masked. Only a grant overwrites them, and synchronous reset clears
+        // them at the rising edge, never at the preceding low sample.
+        string heldTag = "0";
+        string[] heldData = outputPorts.Select(p => new string('0', (p.Type.Width + 3) / 4)).ToArray();
+        void CheckSlot(IReadOnlyDictionary<string, string> outputs, int? postEdge = null)
+        {
+            Equal(outputs, "out_worker", heldTag, postEdge);
+            for (int p = 0; p < outputPorts.Length; p++)
+                Equal(outputs, outputPorts[p].Name, heldData[p], postEdge);
+        }
         for (int i = 0; i < edges.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -131,12 +152,7 @@ public sealed partial class CSharpHlsCompileService
                 for (int p = 0; p < outputPorts.Length; p++)
                     Equal(low.ExpectedOutputs, outputPorts[p].Name, Hex(edge.Output!.Fields[p], outputPorts[p].Type.Width));
             }
-            if (i == 0)
-            {
-                Equal(low.ExpectedOutputs, "out_worker", "0");
-                foreach (var port in outputPorts)
-                    Equal(low.ExpectedOutputs, port.Name, Hex(new string('0', port.Type.Width), port.Type.Width));
-            }
+            CheckSlot(low.ExpectedOutputs);
             var post = postEdges[i];
             Require(post is not null, "Missing post-edge expectation.");
             Equal(high!.ExpectedOutputs, "out_valid", Bit(post.OutValid), i);
@@ -145,13 +161,21 @@ public sealed partial class CSharpHlsCompileService
                 Require(post.OutWorker is 0 or 1 && post.Output is not null &&
                     !post.Output.Fields.IsDefault && post.Output.Fields.Length == outputPorts.Length,
                     "Invalid post-edge output tuple.");
-                Equal(high.ExpectedOutputs, "out_worker", post.OutWorker == 1 ? "1" : "0", i);
+                heldTag = post.OutWorker == 1 ? "1" : "0";
                 for (int p = 0; p < outputPorts.Length; p++)
-                    Equal(high.ExpectedOutputs, outputPorts[p].Name,
-                        Hex(post.Output!.Fields[p], outputPorts[p].Type.Width), i);
+                    heldData[p] = Hex(post.Output!.Fields[p], outputPorts[p].Type.Width);
             }
             else
+            {
                 Require(post.OutWorker is null && post.Output is null, "Invalid payload on a post-edge invalid output.");
+                if (edge.Reset)
+                {
+                    heldTag = "0";
+                    for (int p = 0; p < outputPorts.Length; p++)
+                        heldData[p] = new string('0', (outputPorts[p].Type.Width + 3) / 4);
+                }
+            }
+            CheckSlot(high.ExpectedOutputs, i);
             Equal(high.ExpectedOutputs, "w0_in_ready", Bit(post.Worker0InReady), i);
             Equal(high.ExpectedOutputs, "w1_in_ready", Bit(post.Worker1InReady), i);
             for (int w = 0; w < 2; w++)

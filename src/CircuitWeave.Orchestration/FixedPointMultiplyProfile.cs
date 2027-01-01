@@ -39,7 +39,8 @@ public static class FixedPointMultiplyProfile
     {
         ArgumentNullException.ThrowIfNull(graph);
         token.ThrowIfCancellationRequested();
-        bool nearest = profile == FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap;
+        bool nearest = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
+            FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
         bool signed = profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
             FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
@@ -86,10 +87,10 @@ public static class FixedPointMultiplyProfile
         else if (nearest)
         {
             var sum = p.Operations[3];
-            if (sum.Signature != "Add:uint(uint,uint)" ||
+            if (sum.Signature != $"Add:{wide}({wide},{wide})" ||
                 sum.OperandValueIds is not [var product, var bias] ||
                 product != mul.ResultValueId || lhs != sum.ResultValueId)
-                throw Refuse("Expected unsigned half-up bias addition before the final shift.");
+                throw Refuse("Expected a matching wide rounding bias addition before the final shift.");
             roundingBias = bias;
             inputsAndConstants.Add(bias);
         }
@@ -187,11 +188,11 @@ public static class FixedPointMultiplyProfile
         }
         if (admission.RoundingBias is { } roundingBias)
         {
-            var sum = Op(ids[3], "add", unsigned, 2);
+            var sum = Op(ids[3], "add", wide, 2);
             if (Arg(sum, 0) != dividend || Arg(sum, 1) != roundingBias)
-                throw Refuse("Unsigned rounding bias wiring differs.");
-            // 65535^2 + 2^15 <= UInt32.MaxValue for every supported fraction.
-            CheckConstant(roundingBias, 1 << (admission.Fraction - 1), unsigned);
+                throw Refuse("Rounding bias wiring differs.");
+            // Signed maximum is 2^30 + 2^14. Unsigned maximum is 65535^2 + 2^15.
+            CheckConstant(roundingBias, 1 << (admission.Fraction - 1), wide);
             dividend = ids[3];
         }
         CheckShift(ids[^2], dividend, admission.ShiftCount, admission.Fraction);

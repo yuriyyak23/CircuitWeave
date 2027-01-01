@@ -129,6 +129,14 @@ internal static class RomHwirExpansion
                     expanded.Add(new HwOperationNode(index, unsigned.Width < word.Width ? "zext" : "trunc",
                         [address], word, Origin: rom.Origin));
                 }
+                if (plan.AddressSelectorBits is { } selectorBits)
+                {
+                    string selector = Fresh();
+                    expanded.Add(new HwConstantNode(selector, word, selectorBits, rom.Origin));
+                    string selected = Fresh();
+                    expanded.Add(new HwOperationNode(selected, "and", [index, selector], word, Origin: rom.Origin));
+                    index = selected;
+                }
                 if (plan.AddressMultiplier is { } multiplier)
                 {
                     string literal = Fresh();

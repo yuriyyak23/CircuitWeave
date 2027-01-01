@@ -32,8 +32,8 @@ internal static class GuardedRamRtlInspectCommand
     private static bool IsNonRootLinuxPath(string path) =>
         ClockedParityObservation.CanonicalLinuxPath(path) && path != "/";
 
-    internal sealed record Side(Guid Invocation, ExternalSimulationRequest Request);
-    internal sealed record Prepared(HostProfile Host, Side Shared, Side Separate, bool WriteProbe = false)
+    internal sealed record Side(Guid Invocation, ExternalSimulationRequest Request, byte[]? ResetBank = null);
+    internal sealed record Prepared(HostProfile Host, Side Shared, Side Separate, bool WriteProbe = false, int? Bank = null)
     {
         internal string ObservationScope => WriteProbe ? "return-valid-write-probe" : "return-valid";
     }
@@ -98,6 +98,7 @@ internal static class GuardedRamRtlInspectCommand
                     Width: 1, Direction: ExternalSimulationDirection.Output }),
                 "Invalid candidate, plan or registered output shape.");
             string nativeSha = pin.GetProperty("rtlSha256").GetString()!;
+            byte[]? resetBank = null;
             if (probe is null)
                 Require(simulation.NativeRtlBytesLength is null && simulation.RtlSha256 == nativeSha, "Native RTL differs.");
             else
@@ -110,7 +111,7 @@ internal static class GuardedRamRtlInspectCommand
                     "Probe wrapper does not retain the pinned native RTL.");
                 for (int chunk = 0; chunk < (probe.Cells + 5) / 6; chunk++)
                     Require(scenario.Ports.Any(p => p.Direction == ExternalSimulationDirection.Output &&
-                        p.Name == $"cw_write_{chunk}" && p.Width == 10 * Math.Min(6, probe.Cells - 6 * chunk)),
+                        p.Name == GuardedRamWriteProbe.PortName(chunk) && p.Width == 10 * Math.Min(6, probe.Cells - 6 * chunk)),
                         "Invalid write probe port.");
                 byte[] hwir = side.GetProperty("hwirBytes").GetBytesFromBase64();
                 Require(hwir.Length is > 0 and <= MaximumRtlBytes &&
@@ -146,6 +147,13 @@ internal static class GuardedRamRtlInspectCommand
                     GuardedRamWriteProbe.Create(reordered, native, probe.Bank, probe.Cells).Rtl.AsSpan()
                         .SequenceEqual(simulation.RtlBytes),
                     "Rebuilt native RTL or write-probe wrapper differs.");
+                var registers = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);
+                resetBank = new byte[probe.Cells];
+                for (int cell = 0; cell < resetBank.Length; cell++)
+                {
+                    string id = FormattableString.Invariant($"cw_mem_{probe.Bank}_{cell}");
+                    resetBank[cell] = Convert.ToByte(registers[id].Reset!.Value, 2);
+                }
             }
             var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(simulation.Top, scenario);
             Require(simulation.PlanSha256 == ExternalSimulationDigests.PlanSha256(scenario) &&
@@ -160,7 +168,7 @@ internal static class GuardedRamRtlInspectCommand
             {
                 SourcePath = work + "/vectors.json", SourceSha256 = vectorsPin, RtlPath = work + "/candidate.sv",
                 WorkingDirectory = work, Scenario = scenario, Iverilog = host.Iverilog, Vvp = host.Vvp
-            });
+            }, resetBank);
         }
 
         var shared = Bind("shared");
@@ -168,7 +176,7 @@ internal static class GuardedRamRtlInspectCommand
         Require(shared.Invocation != separate.Invocation && shared.Request.RtlSetDigest != separate.Request.RtlSetDigest &&
             shared.Request.Scenario!.Ports.SequenceEqual(separate.Request.Scenario!.Ports),
             "Expected two separate candidate identities and a common port interface.");
-        return new(host, shared, separate, writeProbe);
+        return new(host, shared, separate, writeProbe, probe?.Bank);
     }
 
     private static void CheckSequence(ExternalSimulationScenario scenario,
@@ -177,9 +185,13 @@ internal static class GuardedRamRtlInspectCommand
         const string validPort = CircuitWeave.Contracts.HwClockedProfiles.ValidOutput;
         var inputs = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Input &&
             p.Name != scenario.ClockedPair!.ClockPort && p.Name != "enable" && p.Name != "reset").ToArray();
-        bool IsProbe(string name) => probe is not null && name.StartsWith("cw_write_", StringComparison.Ordinal);
-        string resultPort = scenario.Ports.Single(p => p.Direction == ExternalSimulationDirection.Output &&
-            p.Name != validPort && !IsProbe(p.Name)).Name;
+        var probeNames = Enumerable.Range(0, probe is null ? 0 : (probe.Cells + 5) / 6)
+            .Select(GuardedRamWriteProbe.PortName).ToHashSet(StringComparer.Ordinal);
+        var resultPorts = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Output &&
+            p.Name != validPort && !probeNames.Contains(p.Name)).ToArray();
+        if (resultPorts is not [var result])
+            throw new InvalidDataException("Expected one native result port alongside valid and the generated write probes.");
+        string resultPort = result.Name;
         Require(scenario.Ports.Any(p => p is { Name: "enable", Width: 1, Direction: ExternalSimulationDirection.Input }) &&
             transactions.All(t => t.Inputs.Length == inputs.Length), "Launch input arity or enable port differs.");
 
@@ -258,14 +270,14 @@ internal static class GuardedRamRtlInspectCommand
 
     // Each registered ten-bit cell field contains data [7:0], event [8]
     // and duplicate [9]. Zero is the only encoding for an inactive cell.
-    private static List<(int Cell, int Data)> DecodeWriteProbe(
+    internal static List<(int Cell, int Data)> DecodeWriteProbe(
         IReadOnlyDictionary<string, string> outputs, int cells)
     {
         var events = new List<(int Cell, int Data)>();
         for (int chunk = 0; chunk < (cells + 5) / 6; chunk++)
         {
             int count = Math.Min(6, cells - 6 * chunk);
-            ulong packed = Convert.ToUInt64(outputs[$"cw_write_{chunk}"], 16);
+            ulong packed = Convert.ToUInt64(outputs[GuardedRamWriteProbe.PortName(chunk)], 16);
             Require((packed >> (10 * count)) == 0, "Write probe exceeds the declared width.");
             for (int i = 0; i < count; i++)
             {

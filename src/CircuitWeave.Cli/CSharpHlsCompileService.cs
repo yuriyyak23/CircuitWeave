@@ -177,7 +177,8 @@ public sealed partial class CSharpHlsCompileService
         CompileCoreAsync(input, null, null, token);
 
     private static async Task<CSharpHlsCompileResponse> CompileCoreAsync(CSharpHlsCompileInput input,
-        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed, CancellationToken token)
+        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed, CancellationToken token,
+        DualRootContinuation? consumeRoot = null)
     {
         if (token.IsCancellationRequested) return Cancelled();
         ArgumentNullException.ThrowIfNull(input);
@@ -192,11 +193,11 @@ public sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--ram-circt-mlir-report" or "--ram-circt-mlir-report-sha256" or "--ram-pair-check-plan" or "--ram-pair-check-plan-sha256" or "--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-pair-vectors" or "--ram-pair-vectors-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--clocked-firtool" or "--expected-hwir-sha256" or "--expected-mlir-sha256" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-core-compact-plan" or "--elastic-core-pair-plan" or "--elastic-core-pair-plan-sha256" or "--elastic-core-pair-host" or "--elastic-core-pair-host-sha256" or "--elastic-core-native-capture" or "--elastic-core-native-capture-sha256" or "--elastic-core-circt-capture" or "--elastic-core-circt-capture-sha256" or "--elastic-core-pair-expectations" or "--elastic-core-pair-expectations-sha256" or "--elastic-core-prepare-pair" or "--elastic-core-check-sv" or "--elastic-core-check-sv-sha256" or "--elastic-core-check-report" or "--elastic-core-check-report-sha256" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-lineage" or "--dual-elastic-check-lineage" or "--dual-elastic-check-lineage-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-core-compact-plan" or "--elastic-core-pair-plan" or "--elastic-core-pair-plan-sha256" or "--elastic-core-pair-host" or "--elastic-core-pair-host-sha256" or "--elastic-core-native-capture" or "--elastic-core-native-capture-sha256" or "--elastic-core-circt-capture" or "--elastic-core-circt-capture-sha256" or "--elastic-core-pair-expectations" or "--elastic-core-pair-expectations-sha256" or "--elastic-core-prepare-pair" or "--elastic-core-check-sv" or "--elastic-core-check-sv-sha256" or "--elastic-core-check-report" or "--elastic-core-check-report-sha256" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-require-coverage" or "--dual-elastic-lineage" or "--dual-elastic-check-lineage" or "--dual-elastic-check-lineage-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
-            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token, input.AuthorizePublicationClaim, input.UseStreamReceipt).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
+            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token, input.AuthorizePublicationClaim, input.UseStreamReceipt).ExecuteAsync(input, optional, reopenedBytes, borrowed, consumeRoot).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -313,7 +314,7 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional,
-        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed)
+        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed, DualRootContinuation? consumeRoot)
     {
         string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
         bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
@@ -541,6 +542,9 @@ public sealed partial class CSharpHlsCompileService
                 !Digest(optional["--dual-elastic-check-lineage-sha256"])))
             return new(CompilerOutcome.Refused, "FG08-DUAL-LINEAGE: Expected a pinned export or lineage inspection.", true);
         bool inspectDual = !dualLineage && dualInputs.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
+        if (optional.TryGetValue("--dual-elastic-require-coverage", out var coverage) &&
+            (coverage != "true" || !inspectDual || !dualElastic))
+            return new(CompilerOutcome.Refused, "FG-08/09-COVERAGE: Expected true with dual elastic inspection.", true);
         if (checkDualLineage && !inspectDual || inspectDual && (!dualElastic || dualInputs.Any(key =>
             !optional.ContainsKey(key) || !Digest(optional.GetValueOrDefault(key + "-sha256")))))
             return new(CompilerOutcome.Refused, "Dual elastic inspection requires all three independently pinned artifacts.", true);
@@ -558,7 +562,7 @@ public sealed partial class CSharpHlsCompileService
             hasElasticTrace && (!persistentElastic || elasticPin is null || !Digest(elasticTraceSha256)))
             return new(CompilerOutcome.Refused, "Elastic trace inspection requires a pinned trace and --resume-elastic.", true);
         if (elastic != optional.ContainsKey("--elastic-stages") || elastic != optional.ContainsKey("--elastic-module") ||
-            elastic && (!ValidElasticOptions(optional, out outputStages) || compatible) ||
+            elastic && (!ValidElasticOptions(optional, inputSpec.OwnedSchedule is not null, out outputStages) || compatible) ||
             dualElastic && (optional.ContainsKey("--stage-store") || optional.ContainsKey("--resume-stage") ||
                 optional["--elastic-module"].Length > 110))
             return new(CompilerOutcome.Refused, "Expected one fixed CandidateOnly RTL stop with a pinned schedule, wrapper module and 0..16 output stages.", true);
@@ -719,6 +723,9 @@ public sealed partial class CSharpHlsCompileService
             {
                 return new(parsed.Status == "NeedsContract" ? CompilerOutcome.NeedsContract : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
             }
+            if (consumeRoot is not null && (transition is not null || parsed.RamTransition is not null ||
+                parsed.PackedTransition is not null))
+                return new(CompilerOutcome.Refused, "Dual root composition requires scalar C# requests.", true);
             if (_temporalUnit is not null && (parsed.RamTransition is not null ||
                     parsed.PackedTransition is null && transition is null))
                 return new(CompilerOutcome.Refused, null, true);
@@ -1399,7 +1406,7 @@ public sealed partial class CSharpHlsCompileService
                         other));
                 }
 
-                if (dualElastic && sources.Count != 1)
+                if ((dualElastic || consumeRoot is not null) && sources.Count != 1)
                     throw new InvalidDataException("Dual elastic workers require one exact source root.");
                 string? checkpointAddress = stageResume?.ToLowerInvariant();
                 HardwareSemanticGraph graph;
@@ -1519,6 +1526,12 @@ public sealed partial class CSharpHlsCompileService
                     _token.ThrowIfCancellationRequested();
                     variant.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
                     alternate?.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
+                    if (consumeRoot is not null)
+                    {
+                        if (stage != CompilerStep.Rtl || format != "elastic-v1" || sources.Count != 1)
+                            throw new InvalidDataException("FG-DUAL-ELASTIC: Expected one fixed RTL root.");
+                        return await consumeRoot(domain, variant).ConfigureAwait(false);
+                    }
                     if (numericAdmission is not null)
                         return FixedPointMulResult(numericAdmission, variant, graph, scheduleArtifact!.Sha256,
                             producerImageSha256, producerSourceSnapshotSha256, _token, numericVectors ? optional : null);

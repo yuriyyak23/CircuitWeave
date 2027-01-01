@@ -96,13 +96,14 @@ internal static class ClockedParityObservation
         Require(pair.ClockPort != pair.ResetPort && scenario.ClockContractText ==
             ExternalSimulationDigests.ClockedPairContractText(pair) && request.TestPlanDigest == plan &&
             request.TimingContractDigest == clock && ExternalSimulationDigests.IsSha256(request.SourceSha256) &&
-            ExternalSimulationDigests.IsSha256(request.RtlSetDigest) && request.RequestedWaveformFormats is { Count: 0 } &&
+            ExternalSimulationDigests.IsSha256(request.RtlSetDigest) && request.RequestedWaveformFormats is [] or ["vcd"] &&
             CanonicalLinuxPath(request.SourcePath) && CanonicalLinuxPath(request.RtlPath) &&
             request.SourcePath != request.RtlPath && CanonicalLinuxPath(request.WorkingDirectory) &&
             CanonicalLinuxPath(iverilogPath) && CanonicalLinuxPath(vvpPath) && iverilogPath != vvpPath,
             "Single request identities differ.");
         // The provider validates port coverage, widths, clock alternation and held low samples.
-        var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(request.TopModule, scenario);
+        var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(request.TopModule, scenario,
+            request.RequestedWaveformFormats is ["vcd"]);
         Require(observation!.HarnessSha256 == artifacts.HarnessSha256 &&
             observation.CocotbDriverSha256 == artifacts.DriverSha256, "Generated artifact digest differs.");
         CheckObservation(request, observation, scenario, plan, clock);
@@ -153,7 +154,10 @@ internal static class ClockedParityObservation
         }
         Require(observation.Status == ExternalSimulationStatus.Matched && observation.ExitCode == 0 &&
             !observation.Truncated && observation.DiagnosticCode == "CWEXT03-VECTORS-MATCHED" &&
-            observation.FailureReason is null && observation.WaveformSha256 is null && observation.CoverageSha256 is null &&
+            observation.FailureReason is null &&
+            (request.RequestedWaveformFormats is ["vcd"]
+                ? ExternalSimulationDigests.IsSha256(observation.WaveformSha256) : observation.WaveformSha256 is null) &&
+            observation.CoverageSha256 is null &&
             observation.SourceSha256 == request.SourceSha256 && observation.RtlSha256 == request.RtlSetDigest &&
             observation.VectorSha256 == plan && observation.ClockSha256 == clock &&
             ExternalSimulationDigests.IsSha256(observation.BytecodeSha256) &&
@@ -213,6 +217,9 @@ internal static class ClockedParityObservation
         Require(observation.ToolInvocationSha256 == ExternalSimulationDigests.Text(transcript), "Tool transcript differs.");
         string[] lines = observation.Steps[3].StandardOutput.Split('\n');
         if (lines.Length > 0 && lines[^1] == "") lines = lines[..^1];
+        if (request.RequestedWaveformFormats is ["vcd"] && lines.Length > 0 &&
+            lines[0].TrimEnd('\r') == "VCD info: dumpfile trace.vcd opened for output.")
+            lines = lines[1..];
         Require(lines.Length == scenario.Vectors.Count, "Trace row count differs.");
 
         for (int i = 0; i < lines.Length; i++)

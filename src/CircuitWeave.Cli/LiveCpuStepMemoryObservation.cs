@@ -18,8 +18,12 @@ internal static class LiveCpuStepMemoryObservation
         ImmutableArray<Event> Events);
     private sealed record CirctEnvelope(string Schema, string ReceiptSha256, string CirctRtlSha256,
         string CirctInvocationSha256, Observation Observation);
+    private sealed record NativeEnvelope(string Schema, string ReceiptSha256, string NativeRtlSha256,
+        string NativeInvocationSha256, Observation Observation);
     private sealed record Context(Guid AttemptId, string RequestSha256, string CpuInputSha256,
         string SnapshotSha256, string ExpectationSha256, string Profile);
+    internal sealed record Summary(string MemoryContract, string MemoryObservationSha256,
+        string InitialImageSha256, string FinalImageSha256, int Reads, int Writes);
 
     private static readonly JsonSerializerOptions Strict = new(JsonSerializerOptions.Web)
     {
@@ -30,29 +34,37 @@ internal static class LiveCpuStepMemoryObservation
         MaxDepth = 16
     };
 
-    internal static object Check(CpuLiveStepInspectCommand.HostProfile host, LiveCpuStepBusArtifacts plan,
+    internal static Summary Check(CpuLiveStepInspectCommand.HostProfile host, LiveCpuStepBusArtifacts plan,
         CpuWindowCapturedInput input, string hostPin, string capturePin, string expectedPin,
         string observationPath, string observationPin, CancellationToken token)
         => CheckCore(new(host.AttemptId, host.RequestSha256, host.CpuInputSha256, host.SnapshotSha256,
             host.ExpectationSha256, host.Profile), plan, input, hostPin, capturePin, expectedPin,
             observationPath, observationPin, token);
 
-    internal static object CheckCirct(ClockedParityResult pair, LiveCpuStepBusArtifacts plan,
+    internal static Summary CheckCirct(ClockedParityResult pair, LiveCpuStepBusArtifacts plan,
         CpuWindowCapturedInput input, IReadOnlyDictionary<string, string> options, CancellationToken token)
+        => CheckPaired(pair, plan, input, options, "--memory-observation", native: false, token);
+
+    internal static Summary CheckPairedNative(ClockedParityResult pair, LiveCpuStepBusArtifacts plan,
+        CpuWindowCapturedInput input, IReadOnlyDictionary<string, string> options, CancellationToken token)
+        => CheckPaired(pair, plan, input, options, "--native-memory-observation", native: true, token);
+
+    private static Summary CheckPaired(ClockedParityResult pair, LiveCpuStepBusArtifacts plan,
+        CpuWindowCapturedInput input, IReadOnlyDictionary<string, string> options, string key, bool native,
+        CancellationToken token)
     {
         // Receipt.Read has already required byte-for-byte canonical encoding of both runs.
         string capturePin = ExternalSimulationDigests.Sha256(
-            JsonSerializer.SerializeToUtf8Bytes(pair.Circt, ClockedParityCommand.Strict));
+            JsonSerializer.SerializeToUtf8Bytes(native ? pair.Native : pair.Circt, ClockedParityCommand.Strict));
         return CheckCore(new(input.AttemptId, options["--request-sha256"], options["--cpu-input-sha256"],
             input.SnapshotSha256, input.ExpectationSha256, options["--step-bus-plan"]), plan, input,
             options["--host-profile-sha256"], capturePin, pair.Plan.ExpectedSha256,
-            options["--memory-observation"], options["--memory-observation-sha256"], token,
-            pair, options["--receipt-sha256"]);
+            options[key], options[key + "-sha256"], token, pair, options["--receipt-sha256"], native);
     }
 
-    private static object CheckCore(Context host, LiveCpuStepBusArtifacts plan, CpuWindowCapturedInput input,
+    private static Summary CheckCore(Context host, LiveCpuStepBusArtifacts plan, CpuWindowCapturedInput input,
         string hostPin, string capturePin, string expectedPin, string observationPath, string observationPin,
-        CancellationToken token, ClockedParityResult? pair = null, string? receiptPin = null)
+        CancellationToken token, ClockedParityResult? pair = null, string? receiptPin = null, bool native = false)
     {
         static void Require(bool condition, string reason)
         {
@@ -79,6 +91,16 @@ internal static class LiveCpuStepMemoryObservation
         if (pair is null)
             observed = JsonSerializer.Deserialize<Observation>(bytes, Strict) ??
                 throw new InvalidDataException("Missing memory observation.");
+        else if (native)
+        {
+            var envelope = JsonSerializer.Deserialize<NativeEnvelope>(bytes, ClockedParityCommand.Strict) ??
+                throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Missing paired native memory envelope.");
+            Require(envelope.Schema == "circuitweave.live-step-native-memory/v1" &&
+                envelope.ReceiptSha256 == receiptPin && envelope.NativeRtlSha256 == pair.Plan.NativeRtlSha256 &&
+                envelope.NativeInvocationSha256 == pair.Native.ToolInvocationSha256,
+                "Paired native receipt, RTL or invocation differs.");
+            observed = envelope.Observation;
+        }
         else
         {
             var envelope = JsonSerializer.Deserialize<CirctEnvelope>(bytes, ClockedParityCommand.Strict) ??
@@ -120,10 +142,11 @@ internal static class LiveCpuStepMemoryObservation
 
         void MatchEvent(int edge, string kind, ushort address, byte data)
         {
-            Require(eventIndex < observed.Events.Length, "Missing accepted memory event.");
+            Require(eventIndex < observed.Events.Length, $"Missing accepted {kind} at rising edge {edge}.");
             var actual = observed.Events[eventIndex++];
             Require(actual is not null && actual.RisingEdge == edge && actual.Kind == kind &&
-                actual.Address == address && actual.Data == data, "Accepted memory event differs.");
+                actual.Address == address && actual.Data == data,
+                $"Accepted {kind} at rising edge {edge} differs at event index {eventIndex - 1}.");
         }
 
         for (int edge = 0; edge < plan.EdgeCount; edge++)
@@ -299,11 +322,6 @@ internal static class LiveCpuStepMemoryObservation
             pending.Count == 0 && eventIndex == observed.Events.Length && finalImage == observed.FinalImageSha256,
             "Memory event count, reset boundary or final image differs.");
         token.ThrowIfCancellationRequested();
-        return new
-        {
-            memoryContract = "Matched", memoryObservationSha256 = observationPin,
-            initialImageSha256 = observed.InitialImageSha256, finalImageSha256 = finalImage,
-            reads, writes
-        };
+        return new("Matched", observationPin, observed.InitialImageSha256, finalImage, reads, writes);
     }
 }

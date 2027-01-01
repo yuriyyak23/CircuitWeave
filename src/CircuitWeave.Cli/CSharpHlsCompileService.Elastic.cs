@@ -39,7 +39,7 @@ public sealed partial class CSharpHlsCompileService
         publication = "NotRun", verification = "NotRun"
     });
 
-    private static bool ValidElasticOptions(Dictionary<string, string> options, out int stages)
+    private static bool ValidElasticOptions(Dictionary<string, string> options, bool hasOwnedSchedule, out int stages)
     {
         string count = options["--elastic-stages"];
         string module = options["--elastic-module"];
@@ -50,7 +50,7 @@ public sealed partial class CSharpHlsCompileService
             options.GetValueOrDefault("--architecture", "fixed") == "fixed" &&
             options.GetValueOrDefault("--stop-after") == "rtl" &&
             options.GetValueOrDefault("--clocked-rtl") == "CandidateOnly" &&
-            options.ContainsKey("--schedule") && options.ContainsKey("--schedule-sha256") &&
+            options.ContainsKey("--schedule") != hasOwnedSchedule && options.ContainsKey("--schedule-sha256") &&
             !options.ContainsKey("--compare-forwarding") && !options.ContainsKey("--schedule-circt") &&
             !options.ContainsKey("--resume-schedule");
     }

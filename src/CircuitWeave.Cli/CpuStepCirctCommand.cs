@@ -41,8 +41,15 @@ internal static class CpuStepCirctCommand
                 files = [.. files, "--expected", "--host-profile", "--receipt"];
             else if (reopen && args.Contains("--expected", StringComparer.Ordinal))
                 files = [.. files, "--expected"];
-            bool withMemory = replay && args.Contains("--memory-observation", StringComparer.Ordinal);
+            var optionNames = args.Where((_, i) => i >= 2 && i % 2 == 0).ToHashSet(StringComparer.Ordinal);
+            bool withMemory = replay && (optionNames.Contains("--memory-observation") ||
+                optionNames.Contains("--memory-observation-sha256"));
+            bool withNativeMemory = replay && (optionNames.Contains("--native-memory-observation") ||
+                optionNames.Contains("--native-memory-observation-sha256"));
+            if (withNativeMemory && !withMemory)
+                throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Paired RAM comparison requires both observations.");
             if (withMemory) files = [.. files, "--memory-observation"];
+            if (withNativeMemory) files = [.. files, "--native-memory-observation"];
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, required);
             string profile = options["--step-bus-plan"];
             if (reopen && (profile is "parity-reset" or "reset-stale-fetch" or "store-stall" or "early-high-response" or "reset-before-store" or "reset-after-store") && !options.ContainsKey("--expected"))
@@ -123,6 +130,17 @@ internal static class CpuStepCirctCommand
                         var memory = LiveCpuStepMemoryObservation.CheckCirct(observed, plan, input, options, token);
                         report["schema"] = "circuitweave.live-step-parity-replay/v2";
                         report["circtMemoryObservation"] = JsonSerializer.SerializeToNode(memory, JsonSerializerOptions.Web);
+                        if (withNativeMemory)
+                        {
+                            var native = LiveCpuStepMemoryObservation.CheckPairedNative(observed, plan, input, options, token);
+                            if ((native.InitialImageSha256, native.FinalImageSha256, native.Reads, native.Writes) !=
+                                (memory.InitialImageSha256, memory.FinalImageSha256, memory.Reads, memory.Writes))
+                                throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Native and CIRCT RAM outcomes differ.");
+                            report["schema"] = "circuitweave.live-step-parity-replay/v3";
+                            report["nativeMemoryObservation"] = JsonSerializer.SerializeToNode(native, JsonSerializerOptions.Web);
+                            report["memoryParity"] = "Matched";
+                            report["memoryParityScope"] = "accepted-events-and-image-hash";
+                        }
                     }
                     Console.WriteLine(report.ToJsonString(JsonSerializerOptions.Web));
                     return 0;

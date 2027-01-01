@@ -31,20 +31,23 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
 
     /// <summary>Recompute the exact inert artifacts produced for a validated clocked pair.</summary>
     public static (string HarnessSha256, string DriverSha256) ClockedPairArtifactDigests(
-        string moduleName, ExternalSimulationScenario scenario)
+        string moduleName, ExternalSimulationScenario scenario) => ClockedPairArtifactDigests(moduleName, scenario, false);
+
+    public static (string HarnessSha256, string DriverSha256) ClockedPairArtifactDigests(
+        string moduleName, ExternalSimulationScenario scenario, bool vcd)
     {
         ArgumentNullException.ThrowIfNull(scenario);
         if (scenario.ClockedPair is null)
             throw new InvalidDataException("CWEXT03-PLAN: Missing clocked pair contract.");
         try
         {
-            ValidateScenario(scenario, moduleName, []);
+            ValidateScenario(scenario, moduleName, vcd ? ["vcd"] : []);
         }
         catch (SimulationRefusal refusal)
         {
             throw new InvalidDataException(refusal.Code + ": " + refusal.Message, refusal);
         }
-        string harness = BuildHarness(moduleName, scenario, false);
+        string harness = BuildHarness(moduleName, scenario, vcd);
         if (Encoding.UTF8.GetByteCount(harness) > 16_777_216)
             throw new InvalidDataException("CWEXT03-HARNESS-SIZE: Harness exceeds profile budget.");
         return (ExternalSimulationDigests.Text(harness), ExternalSimulationDigests.Text(CocotbScenarioDriver.Source));
@@ -338,7 +341,8 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             topModule is null || topModule.Length > 128 ||
             !Identifier.IsMatch(topModule))
             throw new SimulationRefusal("CWEXT03-REQUEST", "Unsupported scenario.");
-        if (((cpu || paired) && (!scenario.Clocked || waveforms.Count != 0)) ||
+        if (((cpu || paired) && !scenario.Clocked) ||
+            ((cpu || pair?.PreEdgeHandshake == true) && waveforms.Count != 0) ||
             waveforms.Count > 1 ||
             (waveforms.Count == 1 &&
              waveforms[0] != "vcd"))
@@ -577,19 +581,13 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
         HashGeneratedFile(path, 4_194_304);
         string data = File.ReadAllText(path);
         int end = data.IndexOf("$enddefinitions $end", StringComparison.Ordinal);
-        ExternalSimulationPort output = scenario.Ports.Single(p => p.Direction == ExternalSimulationDirection.Output);
         string variables = end < 0 ? "" : data[..end];
-        string varPattern = @"(?m)^\$var\s+\S+\s+([0-9]+)\s+(\S+)\s+" +
-            Regex.Escape(output.Name) + @"(?:\s+\S+)?\s+\$end\r?$";
-        Match declared = Regex.Match(variables, varPattern, RegexOptions.CultureInvariant);
         bool hasTimescale = Regex.IsMatch(variables,
             @"\$timescale\s+[0-9]+\s*(?:s|ms|us|ns|ps|fs)\s+\$end",
             RegexOptions.CultureInvariant);
         bool hasScope = variables.Contains("$scope module cw_ext03_tb $end",
             StringComparison.Ordinal);
-        if (end < 0 || !hasTimescale || !hasScope || !declared.Success ||
-            !int.TryParse(declared.Groups[1].Value, out int size) ||
-            size != output.Width || end + "$enddefinitions $end".Length >= data.Length)
+        if (end < 0 || !hasTimescale || !hasScope || end + "$enddefinitions $end".Length >= data.Length)
             throw new SimulationRefusal("CWEXT03-WAVEFORM",
                 "VCD declarations missing output, timescale or completed header.");
         string body = data[(end + "$enddefinitions $end".Length)..];
@@ -608,13 +606,46 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                     "VCD timestamps overflow or go backwards.");
             previous = current;
         }
-        string symbol = Regex.Escape(declared.Groups[2].Value);
-        if (!Regex.IsMatch(body,
+        var topVariables = new Dictionary<string, (int Width, string Symbol)>(StringComparer.Ordinal);
+        var scopes = new Stack<string>();
+        foreach (string line in variables.Split('\n'))
+        {
+            string trimmed = line.Trim();
+            if (trimmed.StartsWith("$scope ", StringComparison.Ordinal))
+            {
+                string[] scope = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (scope.Length != 4 || scope[^1] != "$end")
+                    throw new SimulationRefusal("CWEXT03-WAVEFORM", "Malformed VCD scope.");
+                scopes.Push(scope[2]);
+            }
+            else if (trimmed == "$upscope $end")
+            {
+                if (!scopes.TryPop(out _))
+                    throw new SimulationRefusal("CWEXT03-WAVEFORM", "Unbalanced VCD scope.");
+            }
+            else if (scopes.Count == 1 && scopes.Peek() == "cw_ext03_tb" &&
+                trimmed.StartsWith("$var ", StringComparison.Ordinal))
+            {
+                string[] declaration = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (declaration.Length is not (6 or 7) || declaration[^1] != "$end" ||
+                    !int.TryParse(declaration[2], NumberStyles.None, CultureInfo.InvariantCulture, out int width) ||
+                    !topVariables.TryAdd(declaration[4], (width, declaration[3])))
+                    throw new SimulationRefusal("CWEXT03-WAVEFORM", "Malformed or duplicate VCD declaration.");
+            }
+        }
+        if (scopes.Count != 0)
+            throw new SimulationRefusal("CWEXT03-WAVEFORM", "Unbalanced VCD scope.");
+        foreach (var output in scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Output))
+        {
+            if (!topVariables.TryGetValue(output.Name, out var signal) || signal.Width != output.Width)
+                throw new SimulationRefusal("CWEXT03-WAVEFORM", "VCD top-level output declaration differs.");
+            string symbol = Regex.Escape(signal.Symbol);
+            if (!Regex.IsMatch(body,
                 @"(?m)^(?:[01xXzZ]" + symbol +
                 @"|[bB][01xXzZ]+\s+" + symbol + @")\r?$",
                 RegexOptions.CultureInvariant))
-            throw new SimulationRefusal("CWEXT03-WAVEFORM",
-                "VCD output has no recorded value.");
+                throw new SimulationRefusal("CWEXT03-WAVEFORM", "VCD output has no recorded value.");
+        }
     }
 
     private sealed class SimulationRefusal(string code, string message) : Exception(message)

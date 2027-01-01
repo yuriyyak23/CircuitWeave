@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Verification.External.Simulation;
@@ -29,6 +30,7 @@ internal static partial class CpuWindowInspectCommand
         {
             if (i + 1 >= args.Length ||
                 (!required.Contains(args[i], StringComparer.Ordinal) && args[i] != "--include-calendar" &&
+                    !(!compare && args[i] == "--include-retirement-state") &&
                     !(compare && sourceInputs.Contains(args[i], StringComparer.Ordinal))) ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
                 throw new InvalidDataException("Expected one value per CPU checkpoint option.");
@@ -36,13 +38,14 @@ internal static partial class CpuWindowInspectCommand
         bool includeCalendar = options.TryGetValue("--include-calendar", out var calendarOption);
         if (includeCalendar && calendarOption != "true")
             throw new InvalidDataException("Expected --include-calendar true.");
+        bool includeState = IncludeRetirementState(options);
         if (required.Any(key => !options.ContainsKey(key)) ||
             !ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--pins-sha256"]))
             throw new InvalidDataException("Expected stage root, pins file and two lowercase SHA-256 pins.");
         string? change = options.GetValueOrDefault("--change");
         bool compilationAxis = change is "source" or "reference" or "options";
-        bool physicalAxis = change is "target-clock" or "target-fu-budget";
+        bool physicalAxis = CpuWindowPhysicalAxes.IsPhysicalAxis(change);
         if (compare && (!ExternalSimulationDigests.IsSha256(options["--baseline-manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--baseline-pins-sha256"]) ||
             change is not ("target" or "compilation") && !compilationAxis && !physicalAxis ||
@@ -135,7 +138,21 @@ internal static partial class CpuWindowInspectCommand
                 physicalPpa = "NotRun",
                 qualification = "NotRun"
             };
-            string json = JsonSerializer.Serialize(report);
+            string json;
+            if (includeState)
+            {
+                var detailed = JsonSerializer.SerializeToNode(report)!.AsObject();
+                detailed["schemaVersion"] = "cw.cpu-window-inspection/v3";
+                detailed["retirementState"] = JsonSerializer.SerializeToNode(new
+                {
+                    origin = "cold-hwir-replay",
+                    memoryScope = "replayed-memory-model",
+                    dedicated = DescribeRetirementState(snapshot.Observations, token),
+                    shared = DescribeRetirementState(snapshot.SharedObservations, token)
+                });
+                json = detailed.ToJsonString();
+            }
+            else json = JsonSerializer.Serialize(report);
             CpuWindowCheckpointStore.Recheck(store, address, token);
             token.ThrowIfCancellationRequested();
             Console.WriteLine(json);
@@ -205,7 +222,7 @@ internal static partial class CpuWindowInspectCommand
         var a = before.Handle.Pins;
         var b = after.Handle.Pins;
         var changed = prior.InvalidatedBy(current);
-        if (change is "target" or "target-clock" or "target-fu-budget")
+        if (change == "target" || CpuWindowPhysicalAxes.IsPhysicalAxis(change))
         {
             // Both readers have already matched every BIR and both hardware traces
             // to their independent expectation. Compare architectural time, not enabled edges.
@@ -311,9 +328,41 @@ internal static partial class CpuWindowInspectCommand
         return options;
     }
 
+    private static bool IncludeRetirementState(IReadOnlyDictionary<string, string> options)
+    {
+        if (!options.TryGetValue("--include-retirement-state", out var value)) return false;
+        if (value != "true") throw new InvalidDataException("Expected --include-retirement-state true.");
+        return true;
+    }
+
+    private static object[] DescribeRetirementState(IEnumerable<CpuWindowFrame> frames, CancellationToken token)
+        => frames.Select(frame =>
+        {
+            token.ThrowIfCancellationRequested();
+            return (object)new
+            {
+                ordinal = frame.Ordinal,
+                opcode = frame.Reads[0].Value,
+                pc = frame.ProgramCounter,
+                nextPc = frame.NextPc,
+                accumulator = frame.Accumulator,
+                nextAccumulator = frame.NextAccumulator ?? frame.Accumulator,
+                architecturalCycles = frame.Cycles,
+                reads = frame.Reads,
+                write = frame.Write,
+                initialImageSha256 = frame.InitialImageSha256,
+                resultImageSha256 = frame.ResultImageSha256,
+                canonicalBirSha256 = frame.CanonicalBirSha256,
+                effectMapSha256 = frame.EffectMapSha256
+            };
+        }).ToArray();
+
     internal static async Task<int> RunRtlAsync(string[] args)
     {
-        var options = CaptureOptions(args, "--rtl-capture");
+        bool hasStateOption = args.Where((_, i) => i >= 2 && i % 2 == 0)
+            .Contains("--include-retirement-state", StringComparer.Ordinal);
+        var options = PinnedFileOptions(args, true, ["--rtl-capture"], hasStateOption ? ["--include-retirement-state"] : []);
+        bool includeState = IncludeRetirementState(options);
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -368,7 +417,25 @@ internal static partial class CpuWindowInspectCommand
                 qualification = "NotRun",
                 physicalPpa = "NotRun"
             };
-            Console.WriteLine(JsonSerializer.Serialize(report));
+            if (includeState)
+            {
+                var detailed = JsonSerializer.SerializeToNode(report)!.AsObject();
+                detailed["schemaVersion"] = observation.MissingHighResponseProbe
+                    ? "cw.cpu-window-rtl-fault-inspection/v2" : "cw.cpu-window-rtl-inspection/v2";
+                detailed["rtlCaptureSha256"] = options["--rtl-capture-sha256"];
+                detailed["retirementState"] = JsonSerializer.SerializeToNode(new
+                {
+                    origin = "captured-rtl-replay",
+                    memoryScope = "replayed-memory-model",
+                    dedicatedRtlSha256 = expected.Dedicated.RtlSha256,
+                    sharedRtlSha256 = expected.Shared.RtlSha256,
+                    dedicated = DescribeRetirementState(observation.Dedicated.Retirements, token),
+                    shared = DescribeRetirementState(observation.Shared.Retirements, token)
+                });
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(detailed.ToJsonString());
+            }
+            else Console.WriteLine(JsonSerializer.Serialize(report));
             return observation.BothMatched || observation.BothFaultResponsesVerified ? 0 : 2;
         }
         catch (VerificationRefusal refusal)

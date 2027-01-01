@@ -11,7 +11,7 @@ internal static class GuardedRamCirctParityCommand
 {
     internal sealed record Prepared(GuardedRamRtlInspectCommand.HostProfile Host,
         IReadOnlyDictionary<string, ExternalSimulationRequest> Requests, string ObservationScope = "return-valid",
-        string? ProbeTimingSha256 = null);
+        string? ProbeTimingSha256 = null, GuardedRamRtlInspectCommand.Prepared? NativeProbe = null);
 
     internal static Prepared PrepareProbe(IReadOnlyDictionary<string, string> options, CancellationToken token)
     {
@@ -34,7 +34,13 @@ internal static class GuardedRamCirctParityCommand
         };
         if (requests.Values.Select(r => r.WorkingDirectory).Distinct(StringComparer.Ordinal).Count() != requests.Count)
             throw new InvalidDataException("Expected four distinct guarded RAM simulation workspaces.");
-        return new(native.Host, requests, native.ObservationScope, timingPin);
+        if (options.TryGetValue("--probe-vcd", out string? vcd))
+        {
+            if (vcd != "true") throw new InvalidDataException("Expected --probe-vcd true.");
+            foreach (string name in requests.Keys.ToArray())
+                requests[name] = requests[name] with { RequestedWaveformFormats = ["vcd"] };
+        }
+        return new(native.Host, requests, native.ObservationScope, timingPin, native);
 
         static ExternalSimulationRequest PrepareSide(ExternalSimulationRequest request,
             GuardedRamCirctProbeCommand.Side candidate, GuardedRamCirctProbeExport.Side exported)
@@ -151,9 +157,20 @@ internal static class GuardedRamCirctParityCommand
             if (probe) files = [.. files, "--probe", "--request"];
             if (probe && (args.Contains("--probe-timing", StringComparer.Ordinal) ||
                 args.Contains("--probe-timing-sha256", StringComparer.Ordinal))) files = [.. files, "--probe-timing"];
+            bool inspectBank = probe && inspect && (args.Contains("--bank-observation", StringComparer.Ordinal) ||
+                args.Contains("--bank-observation-sha256", StringComparer.Ordinal));
+            if (inspectBank) files = [.. files, "--bank-observation"];
             string[] sides = ["shared", "separate", "shared-circt", "separate-circt"];
+            bool inspectWaveforms = probe && inspect && (args.Contains("--bank-waveform-map", StringComparer.Ordinal) ||
+                args.Contains("--bank-waveform-map-sha256", StringComparer.Ordinal));
+            if (inspectWaveforms) files = [.. files, "--bank-waveform-map", .. sides.Select(side => "--" + side + "-vcd")];
             if (inspect) files = [.. files, .. sides.Select(side => "--" + side + "-capture")];
-            var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, probe ? ["--clocked-firtool", "--workspace"] : []);
+            string[] switches = probe ? ["--clocked-firtool", "--workspace"] : [];
+            if (probe && args.Where((_, i) => i >= 2 && i % 2 == 0).Contains("--probe-vcd", StringComparer.Ordinal))
+                switches = [.. switches, "--probe-vcd"];
+            var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, switches);
+            if (inspectWaveforms && (!options.TryGetValue("--probe-vcd", out var vcd) || vcd != "true"))
+                throw new InvalidDataException("Bank waveform inspection requires --probe-vcd true.");
             var prepared = probe ? PrepareProbe(options, token) :
                 Prepare(options["--plan"], options["--plan-sha256"], options["--vectors"], options["--vectors-sha256"],
                 options["--host-profile"], options["--host-profile-sha256"], options["--report"], options["--report-sha256"],
@@ -182,6 +199,27 @@ internal static class GuardedRamCirctParityCommand
                     matchedEdges = matched, prepared.ObservationScope, observation = "Matched",
                     publication = "NotRun", qualification = "NotRun"
                 };
+                if (inspectBank)
+                {
+                    string pin = options["--bank-observation-sha256"];
+                    var matchedBankEdges = GuardedRamBankObservation.Verify(options["--bank-observation"], pin,
+                        options["--plan-sha256"], prepared.NativeProbe!, prepared.Requests, captures, capturePins, token);
+                    var enriched = JsonSerializer.SerializeToNode(response, JsonSerializerOptions.Web)!.AsObject();
+                    enriched["bankObservationSha256"] = pin;
+                    enriched["bankObservation"] = "Matched";
+                    enriched["matchedBankEdges"] = JsonSerializer.SerializeToNode(matchedBankEdges);
+                    response = enriched;
+                }
+                if (inspectWaveforms)
+                {
+                    var matchedEdges = GuardedRamBankVcd.Verify(options, prepared.NativeProbe!, prepared.Requests,
+                        captures, token);
+                    var enriched = JsonSerializer.SerializeToNode(response, JsonSerializerOptions.Web)!.AsObject();
+                    enriched["bankWaveformMapSha256"] = options["--bank-waveform-map-sha256"];
+                    enriched["bankWaveformObservation"] = "Matched";
+                    enriched["matchedBankWaveformEdges"] = JsonSerializer.SerializeToNode(matchedEdges);
+                    response = enriched;
+                }
             }
             else
                 response = new

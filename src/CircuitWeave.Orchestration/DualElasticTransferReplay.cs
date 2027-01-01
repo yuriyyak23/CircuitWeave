@@ -27,32 +27,48 @@ public static class DualElasticTransferReplay
 
     public static DualElasticReplayResult Replay(ElasticHandshakePlan plan,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
-        CancellationToken token = default) => ReplayCore(plan, workers, edges, null, token);
+        CancellationToken token = default) => ReplayCore(plan, plan, workers, edges, null, token);
+
+    /// <summary>Replay workers with independent core and output stage counts on a shared port contract.</summary>
+    public static DualElasticReplayResult Replay(ElasticHandshakePlan first, ElasticHandshakePlan second,
+        ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
+        CancellationToken token = default) => ReplayCore(first, second, workers, edges, null, token);
 
     public static DualElasticReplayResult Replay(ElasticHandshakePlan plan,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
         Action<int, DualElasticPostEdge> observePostEdge, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(observePostEdge);
-        return ReplayCore(plan, workers, edges, observePostEdge, token);
+        return ReplayCore(plan, plan, workers, edges, observePostEdge, token);
     }
 
-    private static DualElasticReplayResult ReplayCore(ElasticHandshakePlan plan,
+    public static DualElasticReplayResult Replay(ElasticHandshakePlan first, ElasticHandshakePlan second,
+        ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
+        Action<int, DualElasticPostEdge> observePostEdge, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(observePostEdge);
+        return ReplayCore(first, second, workers, edges, observePostEdge, token);
+    }
+
+    private static DualElasticReplayResult ReplayCore(ElasticHandshakePlan first, ElasticHandshakePlan second,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
         Action<int, DualElasticPostEdge>? observePostEdge, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
         token.ThrowIfCancellationRequested();
-        if (workers.IsDefault || workers.Length != 2 || edges.IsDefaultOrEmpty || edges.Length > 65_536 ||
-            edges[0] is not { Reset: true } || plan.ValidStages.IsDefaultOrEmpty ||
-            plan.ValidStages.Length > 64 || plan.OutputStages is < 0 or > 16)
+        ElasticHandshakePlan[] plans = [first, second];
+        if (!first.Ports.SequenceEqual(second.Ports) ||
+            workers.IsDefault || workers.Length != 2 || edges.IsDefaultOrEmpty || edges.Length > 65_536 ||
+            edges[0] is not { Reset: true } || plans.Any(plan => plan.ValidStages.IsDefaultOrEmpty ||
+                plan.ValidStages.Length > 64 || plan.OutputStages is < 0 or > 16))
             throw new InvalidDataException("Expected two workers and a bounded trace beginning with reset.");
 
-        int[] inputWidths = plan.Ports.Where(p => p.Direction == HwPortDirection.Input &&
+        int[] inputWidths = first.Ports.Where(p => p.Direction == HwPortDirection.Input &&
                 p.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) &&
                 p.Name is not (HwClockedProfiles.ValidInput or "out_ready"))
             .Select(p => p.Type.Width).ToArray();
-        int[] outputWidths = plan.Ports.Where(p => p.Direction == HwPortDirection.Output &&
+        int[] outputWidths = first.Ports.Where(p => p.Direction == HwPortDirection.Output &&
                 p.Name is not (HwClockedProfiles.ValidOutput or "in_ready"))
             .Select(p => p.Type.Width).ToArray();
         static void Shape(ElasticTransferTuple? tuple, int[] widths)
@@ -85,9 +101,9 @@ public static class DualElasticTransferReplay
         var ready = new bool[2][];
         for (int w = 0; w < 2; w++)
         {
-            core[w] = new Transaction?[plan.ValidStages.Length];
-            slots[w] = new Transaction?[plan.OutputStages];
-            ready[w] = new bool[plan.OutputStages];
+            core[w] = new Transaction?[plans[w].ValidStages.Length];
+            slots[w] = new Transaction?[plans[w].OutputStages];
+            ready[w] = new bool[plans[w].OutputStages];
         }
         var accepted = new int[2];
         var retired = new int[2];
@@ -99,6 +115,25 @@ public static class DualElasticTransferReplay
         Transaction? shared = null;
         int preferred = 0;
         int contendedGrants = 0, sharedStallEdges = 0, resetEdges = 0;
+        // Walk from oldest to newest, including the shared slot. Equal payloads
+        // must never hide an ordinal gap, duplication or reordering.
+        void CheckConservation(int edge)
+        {
+            for (int w = 0; w < 2; w++)
+            {
+                int next = retired[w] + dropped[w];
+                void Visit(Transaction? item)
+                {
+                    if (item is { } tx && (tx.Worker != w || tx.Ordinal != next++))
+                        throw new InvalidDataException($"FG-08/09-CONSERVATION: Worker {w} order differs at edge {edge}.");
+                }
+                if (shared?.Worker == w) Visit(shared);
+                for (int i = slots[w].Length - 1; i >= 0; i--) Visit(slots[w][i]);
+                for (int i = core[w].Length - 1; i >= 0; i--) Visit(core[w][i]);
+                if (next != accepted[w])
+                    throw new InvalidDataException($"FG-08/09-CONSERVATION: Worker {w} occupancy differs at edge {edge}.");
+            }
+        }
         static Transaction? Tail(Transaction?[] coreStages, Transaction?[] outputSlots) =>
             outputSlots.Length == 0 ? coreStages[^1] : outputSlots[^1];
         static int Grant(Transaction? currentShared, bool outputReady, int preferredWorker,
@@ -136,6 +171,7 @@ public static class DualElasticTransferReplay
                     Array.Clear(slots[w]);
                     stalled[w] = null;
                 }
+                CheckConservation(edge);
                 observePostEdge?.Invoke(edge, new DualElasticPostEdge(false, null, null, false, false));
                 continue;
             }
@@ -200,6 +236,7 @@ public static class DualElasticTransferReplay
                     core[w][0] = incoming[w];
                 }
             }
+            CheckConservation(edge);
             if (observePostEdge is not null)
             {
                 for (int w = 0; w < 2; w++) tail[w] = Tail(core[w], slots[w]);

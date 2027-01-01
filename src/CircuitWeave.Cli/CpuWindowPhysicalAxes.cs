@@ -13,6 +13,9 @@ internal static class CpuWindowPhysicalAxes
     private static VerificationRefusal Refuse(string reason) =>
         new("FG-CPU-WINDOW-TARGET", reason);
 
+    internal static bool IsPhysicalAxis(string? axis) =>
+        axis is "target-clock" or "target-fu-budget" or "target-fu-capacity" or "target-fu-ii";
+
     private static ScheduleProblemInput FirstProblem(CpuWindowPlan plan) =>
         !plan.Schedules.IsDefaultOrEmpty && plan.Schedules[0] is { } first
             ? first.Problem : throw Refuse("Missing initial schedule.");
@@ -69,9 +72,11 @@ internal static class CpuWindowPhysicalAxes
     internal static object Compare(string axis, CpuWindowCheckpointSnapshot before,
         CpuWindowCheckpointSnapshot after, CancellationToken token)
     {
-        if (axis is not ("target-clock" or "target-fu-budget"))
+        if (!IsPhysicalAxis(axis))
             throw Refuse("Unknown physical axis.");
 
+        bool capacityAxis = axis is "target-fu-budget" or "target-fu-capacity";
+        bool issueIntervalAxis = axis is "target-fu-budget" or "target-fu-ii";
         bool anyFuChange = false;
         object CompareSide(string side, CpuWindowPlan a, CpuWindowPlan b)
         {
@@ -95,9 +100,12 @@ internal static class CpuWindowPhysicalAxes
                 var newResource = newResources[i];
                 if (oldResource.Id != newResource.Id)
                     throw Refuse("Resource identity changed.");
-                if (oldResource.Capacity != newResource.Capacity || oldResource.IssueIntervalCycles != newResource.IssueIntervalCycles)
+                bool capacityChanged = oldResource.Capacity != newResource.Capacity;
+                bool intervalChanged = oldResource.IssueIntervalCycles != newResource.IssueIntervalCycles;
+                if (capacityChanged || intervalChanged)
                 {
-                    if (axis != "target-fu-budget" || memoryIds.Contains(oldResource.Id) ||
+                    if ((capacityChanged && !capacityAxis) || (intervalChanged && !issueIntervalAxis) ||
+                        memoryIds.Contains(oldResource.Id) ||
                         oldResource.Capacity < 1 || newResource.Capacity < 1 ||
                         oldResource.IssueIntervalCycles is < 1 or > 32 || newResource.IssueIntervalCycles is < 1 or > 32)
                         throw Refuse("A resource outside the selected axis changed.");
@@ -126,9 +134,18 @@ internal static class CpuWindowPhysicalAxes
                 var normalized = y.Problem with
                 {
                     ClockPeriodPicoseconds = axis == "target-clock" ? x.Problem.ClockPeriodPicoseconds : y.Problem.ClockPeriodPicoseconds,
-                    Resources = axis == "target-fu-budget"
-                        ? y.Problem.Resources.Select(r => memoryIds.Contains(r.Id) ? r :
-                            x.Problem.Resources.Single(old => old.Id == r.Id)).ToImmutableArray()
+                    Resources = capacityAxis || issueIntervalAxis
+                        ? y.Problem.Resources.Select(r =>
+                        {
+                            if (memoryIds.Contains(r.Id)) return r;
+                            var old = x.Problem.Resources.FirstOrDefault(resource => resource.Id == r.Id)
+                                ?? throw Refuse($"Unknown resource {r.Id} in {side} frame {i}.");
+                            return r with
+                            {
+                                Capacity = capacityAxis ? old.Capacity : r.Capacity,
+                                IssueIntervalCycles = issueIntervalAxis ? old.IssueIntervalCycles : r.IssueIntervalCycles
+                            };
+                        }).ToImmutableArray()
                         : y.Problem.Resources
                 };
                 if (x.Problem.ComputeDigest(token) != normalized.ComputeDigest(token) ||
@@ -152,7 +169,7 @@ internal static class CpuWindowPhysicalAxes
 
         var dedicated = CompareSide("dedicated", before.Dedicated.Plan, after.Dedicated.Plan);
         var shared = CompareSide("shared", before.Shared.Plan, after.Shared.Plan);
-        if (axis == "target-fu-budget" && !anyFuChange)
+        if ((capacityAxis || issueIntervalAxis) && !anyFuChange)
             throw Refuse("The selected FU budget must change in at least one variant.");
         return new
         {
