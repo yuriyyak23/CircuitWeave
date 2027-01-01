@@ -20,8 +20,8 @@ internal static partial class OwnedConstantLookup
         IOperation operand = row;
         while (operand.Parent is IParenthesizedOperation group) operand = group;
         return operand.Parent is IArrayElementReferenceOperation read && ReferenceEquals(read.ArrayReference, operand) ||
-            operand.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, operand) ||
-            operand.Parent is IPropertyReferenceOperation longProperty && IsLongLengthReceiver(longProperty, operand) ||
+            operand.Parent is IPropertyReferenceOperation property &&
+                (IsLengthReceiver(property, operand) || IsLongLengthReceiver(property, operand)) ||
             operand.Parent is IInvocationOperation call &&
                 (IsDimensionReceiver(call, operand) || IsLongDimensionReceiver(call, operand));
     }

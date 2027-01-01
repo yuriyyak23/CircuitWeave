@@ -762,7 +762,7 @@ public static class Program
                   pipeline inspect-cpu-step-circt --request <absolute-json> --request-sha256 <external-pin> --cpu-input <absolute-json> --cpu-input-sha256 <external-pin> --step-bus-plan <profile> --export <absolute-json> --export-sha256 <pin> --producer-image-sha256 <pin> --producer-source-snapshot-sha256 <pin> [--expected <absolute-json> --expected-sha256 <pin>]
                       parity-reset, reset-stale-fetch, store-stall, early-high-response, reset-before-store and reset-after-store require both expectation options. Other profiles support export inspection without parity coverage.
                   pipeline reopen-cpu-step-parity <inspect-cpu-step-circt inputs including --expected and its pin> --host-profile <absolute-json> --host-profile-sha256 <pin> --receipt <absolute-json> --receipt-sha256 <pin> [--memory-observation <absolute-json> --memory-observation-sha256 <pin>]
-                      RAM observation profiles for both readers: sta-nop, busy-start, parity-reset, store-stall, post-store-response, reset-before-store, reset-after-store.
+                      Both RAM readers accept the preview-cpu-step profiles below. Log accepted requests only, never injected response bytes.
                       CIRCT requires a live-step-circt-memory/v1 envelope. Native uses live-cpu-step-memory-observation/v1.
                       Step bus profiles are listed under preview-cpu-step. Export requires Linux and the qualified firtool path pinned in the request.
                   pipeline prepare-cpu-expectations --runtime-state <absolute-json> --runtime-state-sha256 <external-pin> --step-trace <absolute-json> --step-trace-sha256 <external-pin> --artifact-pins <absolute-json> --artifact-pins-sha256 <external-pin>

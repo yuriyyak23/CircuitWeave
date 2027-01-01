@@ -139,7 +139,7 @@ internal static class RomHwirExpansion
                     index = scaled;
                 }
                 string basis = Fresh();
-                expanded.Add(new HwConstantNode(basis, word, rom.Words[0], rom.Origin));
+                expanded.Add(new HwConstantNode(basis, word, plan.AddressMaskBits ?? rom.Words[0], rom.Origin));
                 string data = full && word == rom.ResultType ? rom.Id : Fresh();
                 expanded.Add(new HwOperationNode(data, opcode, [basis, index], word, Origin: rom.Origin));
                 if (word != rom.ResultType)

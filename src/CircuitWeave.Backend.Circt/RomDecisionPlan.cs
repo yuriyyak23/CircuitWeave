@@ -15,6 +15,7 @@ internal sealed class RomDecisionPlan
     internal IReadOnlyList<Step> Steps => steps;
     internal int Root { get; private set; }
     internal string? AddressOpcode { get; private set; }
+    internal string? AddressMaskBits { get; private set; }
     internal int AddressCost { get; private set; }
     internal ulong? AddressMultiplier { get; private set; }
     internal int NodeCount => steps.Count + tests.Sum(test => test > 0 ? 2 : 3)
@@ -86,7 +87,7 @@ internal sealed class RomDecisionPlan
             if (candidate.NodeCount < best.NodeCount) best = candidate;
         }
 
-        // A width-preserving add, subtract or XOR may encode the entire image.
+        // A single width-preserving operation may encode the entire image.
         // Prove the relation for every entry, never by sampling a prefix.
         // Count the literal, operation, conversions, and optional zero guard.
         int cost = 2 + (addressWidth == resultWidth ? 0 : 1) + (signedResult ? 1 : 0) + (full ? 0 : 4);
@@ -94,18 +95,35 @@ internal sealed class RomDecisionPlan
         {
             ulong mask = ulong.MaxValue >> (64 - resultWidth);
             ulong basis = Convert.ToUInt64(words[0], 2);
-            bool add = true, subtract = true, xor = true;
-            for (int i = 1; i < words.Length && (add || subtract || xor); i++)
+            bool add = true, subtract = true, xor = true, orMatches = true;
+            ulong retainedBits = basis;
+            for (int i = 1; i < words.Length; i++)
             {
                 ulong expected = Convert.ToUInt64(words[i], 2);
                 add &= (unchecked(basis + (ulong)i) & mask) == expected;
                 subtract &= (unchecked(basis - (ulong)i) & mask) == expected;
                 xor &= ((basis ^ (ulong)i) & mask) == expected;
+                orMatches &= ((basis | (ulong)i) & mask) == expected;
+                retainedBits |= expected;
             }
-            if (add || subtract || xor)
+            if (add || subtract || xor || orMatches)
             {
-                best.AddressOpcode = add ? "add" : subtract ? "sub" : "xor";
+                best.AddressOpcode = add ? "add" : subtract ? "sub" : xor ? "xor" : "or";
                 best.AddressCost = cost;
+            }
+            else if (basis == 0)
+            {
+                // Every retained bit appears in at least one word. Unobserved bits
+                // can be zero because the original unsigned address guards OOB.
+                bool matches = true;
+                for (int i = 1; i < words.Length && matches; i++)
+                    matches = (retainedBits & (ulong)i) == Convert.ToUInt64(words[i], 2);
+                if (matches)
+                {
+                    best.AddressOpcode = "and";
+                    best.AddressMaskBits = Convert.ToString(checked((long)retainedBits), 2).PadLeft(resultWidth, '0');
+                    best.AddressCost = cost;
+                }
             }
         }
 

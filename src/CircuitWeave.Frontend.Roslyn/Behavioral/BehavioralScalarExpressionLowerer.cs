@@ -1568,11 +1568,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private string LowerRowProperty(IOperation property,
         OwnedConstantLookup.JaggedRows rows, BehavioralScalarType type)
     {
-        string row = LowerCoordinate(rows.Index, type);
+        // The bounded selector remains Int32 even when the projected length is Int64.
+        BehavioralScalarType addressType = new("int", 32, true, false);
+        string row = LowerCoordinate(rows.Index, addressType);
         int minimum = OwnedConstantLookup.RowValue(property, rows.MinimumLength);
         if (minimum == OwnedConstantLookup.RowValue(property, rows.MaximumLength))
             return emit(BehavioralOpcode.Constant, [], type, property, minimum, null, null);
-        return EmitLookup(row, type, rows.Index, type, property, rows.First, rows.Last,
+        return EmitLookup(row, addressType, rows.Index, type, property, rows.First, rows.Last,
             i => OwnedConstantLookup.RowValue(property, rows.Lengths[i]), _ => property);
     }
 

@@ -61,7 +61,11 @@ internal static class LiveCpuStepMemoryObservation
         static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         bool storeReset = host.Profile is "reset-before-store" or "reset-after-store";
         bool fetchReset = host.Profile is "parity-reset" or "store-stall";
-        Require(storeReset || fetchReset || host.Profile is "sta-nop" or "busy-start" or "post-store-response",
+        bool staleFetch = host.Profile == "reset-stale-fetch";
+        bool faultProbe = host.Profile is "missing-fetch-response" or "unsupported-opcode" or
+            "unsolicited-response" or "early-high-response" or "late-high-response";
+        Require(storeReset || fetchReset || staleFetch || faultProbe ||
+            host.Profile is "sta-nop" or "busy-start" or "post-store-response",
             "Unsupported memory observation profile.");
         byte[] bytes = CpuWindowInspectCommand.ReadPinnedJson(observationPath, observationPin, 1024 * 1024, token);
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = Strict.MaxDepth });
@@ -107,6 +111,7 @@ internal static class LiveCpuStepMemoryObservation
         int eventIndex = 0, reads = 0, writes = 0, resets = 0;
         int slot = 0, retired = 0, frameReads = 0, heldStores = 0;
         bool committed = false;
+        bool faultSeen = false, retried = false, staleIgnored = false;
         string version = observed.InitialImageSha256;
         string Bit(IReadOnlyDictionary<string, string> map, string port) =>
             map.TryGetValue(port, out string? value) ? value : throw new InvalidDataException("Missing bus port " + port);
@@ -143,6 +148,26 @@ internal static class LiveCpuStepMemoryObservation
             if (reset)
             {
                 resets++;
+                if (faultProbe)
+                {
+                    Require(edge == plan.EdgeCount - 2 && retried && !enable && !request &&
+                        Bit(prior, "fault") == "1" && Bit(high.ExpectedOutputs, "fault") == "0",
+                        "Expected disabled reset after the fault retry.");
+                    // Pending responses belong to the cancelled instruction, never to its restart.
+                    pending.Clear();
+                    continue;
+                }
+                if (staleFetch)
+                {
+                    Require(retired == 0 && reads == 1 && writes == 0 && !write &&
+                        (resets == 1
+                            ? enable && !request && latency > 0 && pending.Count == 1 && pending.ContainsKey(slot)
+                            : !enable && request && staleIgnored && pending.Count == 0),
+                        "Fetch cancellation or retry differs from the memory calendar.");
+                    // Reset suppresses CPU delivery. Keep the external byte until the next enabled slot.
+                    frameReads = 0;
+                    continue;
+                }
                 Require(pending.Count == 0 && retired == 0, "Reset interrupted an unexpected memory transaction.");
                 if (fetchReset)
                     Require(eventIndex == 0 && !write && (resets == 1 ? enable && !request : !enable && request),
@@ -192,7 +217,59 @@ internal static class LiveCpuStepMemoryObservation
                 }
             }
             bool due = pending.Remove(slot++, out byte response);
-            if (afterStore)
+            bool valid = Bit(high.Inputs, "response_valid") == "1";
+            ulong busData = Number(high.Inputs, "read_data");
+            if (faultProbe && edge >= plan.EdgeCount - 4)
+            {
+                var q = high.ExpectedOutputs;
+                bool start = Bit(high.Inputs, "start") == "1";
+                Require(!write && !committed && Bit(q, "write") == "0" && Bit(q, "retired") == "0",
+                    "A response probe wrote memory or retired.");
+                if (edge == plan.EdgeCount - 1)
+                {
+                    Require(retried && resets == 1 && !request && start && !valid && !due &&
+                        Bit(q, "fault") == "0" && Bit(q, "request") == "1" &&
+                        Number(q, "address") == input.Frames[0].ProgramCounter && Number(q, "ordinal") == 0,
+                        "Expected an unaccepted fetch at the reset PC.");
+                    continue;
+                }
+                Require(Bit(q, "fault") == "1" && Bit(q, "request") == "0" &&
+                    Number(q, "pc") == frame.ProgramCounter && Number(q, "ordinal") == (ulong)retired,
+                    "Response fault changed architectural state.");
+                if (!faultSeen)
+                {
+                    Require(edge == plan.EdgeCount - 4 && !start && frameReads > 0 && (host.Profile switch
+                    {
+                        "missing-fetch-response" => frameReads == 1 && due && !valid && busData == response,
+                        "unsupported-opcode" => frameReads == 1 && due && valid && busData == 0xff &&
+                            response == frame.Reads[0].Value,
+                        "unsolicited-response" => !due && valid && busData == 0,
+                        "early-high-response" => frameReads == 3 && !due && valid && latency > 0 &&
+                            pending.TryGetValue(slot, out byte next) && busData == next && next == frame.Reads[2].Value,
+                        "late-high-response" => frameReads == 3 && due && !valid && busData == response,
+                        _ => false
+                    }), "Injected response differs from the selected fault profile.");
+                    faultSeen = true;
+                }
+                else
+                {
+                    bool highRetry = host.Profile is "early-high-response" or "late-high-response";
+                    Require(edge == plan.EdgeCount - 3 && !request && start && valid == highRetry &&
+                        (highRetry ? busData == frame.Reads[2].Value : busData == 0) &&
+                        (host.Profile != "early-high-response" || due && response == busData),
+                        "Expected a sticky fault on the immediate retry.");
+                    retried = true;
+                }
+                continue;
+            }
+            if (staleFetch && resets == 1 && !staleIgnored)
+            {
+                Require(!request && due && valid && busData == response &&
+                    Bit(high.ExpectedOutputs, "request") == "0" && Bit(high.ExpectedOutputs, "fault") == "0" &&
+                    Bit(high.ExpectedOutputs, "retired") == "0", "Stale fetch was not ignored after reset.");
+                staleIgnored = true;
+            }
+            else if (afterStore)
                 Require(!due && frameReads == 3 && Bit(high.Inputs, "response_valid") == "1" &&
                     Number(high.Inputs, "read_data") == frame.Reads[2].Value,
                     "Expected the unsolicited high byte after the accepted store.");
@@ -215,8 +292,9 @@ internal static class LiveCpuStepMemoryObservation
             }
         }
         string finalImage = Hash(image);
-        Require(resets == (storeReset ? 1 : fetchReset ? 2 : 0) &&
-            (storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) : retired == input.Frames.Length) &&
+        Require(resets == (storeReset || faultProbe ? 1 : fetchReset || staleFetch ? 2 : 0) &&
+            (faultProbe ? retried && finalImage == version :
+                storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) : retired == input.Frames.Length) &&
             (host.Profile != "store-stall" || heldStores >= 3) &&
             pending.Count == 0 && eventIndex == observed.Events.Length && finalImage == observed.FinalImageSha256,
             "Memory event count, reset boundary or final image differs.");

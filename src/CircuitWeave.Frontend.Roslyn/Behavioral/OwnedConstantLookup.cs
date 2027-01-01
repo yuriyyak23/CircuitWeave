@@ -96,7 +96,7 @@ internal static partial class OwnedConstantLookup
         if (source is IArrayElementReferenceOperation row) source = Unwrap(row.ArrayReference);
         if (source is IArrayCreationOperation fresh)
             return rowQuery
-                ? !longQuery && TryRowQuery(call, null, token, out _)
+                ? TryRowQuery(call, null, token, out _)
                 : IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _);
         if (source is not ILocalReferenceOperation local ||
             call.SemanticModel is not { } model ||
@@ -105,8 +105,8 @@ internal static partial class OwnedConstantLookup
             model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation variable ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local))
             return false;
-        if (longQuery) return !rowQuery && (TryLocalBoundedZeroArray(variable, owner, token, out _, out _) ||
-            TryLocalTable(variable, owner, token, out _));
+        if (longQuery && !rowQuery) return TryLocalBoundedZeroArray(variable, owner, token, out _, out _) ||
+            TryLocalTable(variable, owner, token, out _);
         if (!rowQuery && TryBoundedArrayQuery(call, out _, out _) &&
             TryLocalBoundedZeroArray(variable, owner, token, out _, out _))
             return true;
