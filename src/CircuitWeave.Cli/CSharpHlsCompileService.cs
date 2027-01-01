@@ -192,7 +192,7 @@ public sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--ram-circt-mlir-report" or "--ram-circt-mlir-report-sha256" or "--ram-pair-check-plan" or "--ram-pair-check-plan-sha256" or "--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-pair-vectors" or "--ram-pair-vectors-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--clocked-firtool" or "--expected-hwir-sha256" or "--expected-mlir-sha256" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-core-pair-plan" or "--elastic-core-pair-plan-sha256" or "--elastic-core-pair-host" or "--elastic-core-pair-host-sha256" or "--elastic-core-native-capture" or "--elastic-core-native-capture-sha256" or "--elastic-core-circt-capture" or "--elastic-core-circt-capture-sha256" or "--elastic-core-pair-expectations" or "--elastic-core-pair-expectations-sha256" or "--elastic-core-prepare-pair" or "--elastic-core-check-sv" or "--elastic-core-check-sv-sha256" or "--elastic-core-check-report" or "--elastic-core-check-report-sha256" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-lineage" or "--dual-elastic-check-lineage" or "--dual-elastic-check-lineage-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -345,6 +345,12 @@ public sealed partial class CSharpHlsCompileService
         bool persistentElastic = format == "elastic-v2";
         bool dualElastic = format == "elastic-dual-v1";
         bool elasticCirctCore = format == "elastic-core-circt-mlir-v1";
+        bool checkElasticCore = optional.ContainsKey("--elastic-core-check-report");
+        if (checkElasticCore != optional.ContainsKey("--elastic-core-check-report-sha256") ||
+            checkElasticCore && (!elasticCirctCore ||
+                !Path.IsPathFullyQualified(optional["--elastic-core-check-report"]) ||
+                !Digest(optional["--elastic-core-check-report-sha256"])))
+            return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Expected a pinned core MLIR report.", true);
         bool elastic = dualElastic || persistentElastic || elasticCirctCore || format == "elastic-v1";
         bool fixedPointMul = format == "fixed-point-mul-v1";
         int fixedFraction = 0;
@@ -385,12 +391,39 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Guarded RAM CIRCT SV requires Linux, an absolute firtool and a pinned absolute MLIR report.", true);
         bool clockedMlir = format == "clocked-mlir-v1" || clockedExport;
         string[] exportKeys = ["--clocked-firtool", "--expected-hwir-sha256", "--expected-mlir-sha256"];
+        bool elasticCoreSv = elasticCirctCore && exportKeys.Any(optional.ContainsKey);
+        bool checkElasticSv = optional.ContainsKey("--elastic-core-check-sv");
+        if (optional.TryGetValue("--elastic-core-prepare-pair", out string? prepareElasticPair) &&
+            (prepareElasticPair != "true" || !elasticCoreSv || !checkElasticSv))
+            return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Wrapper pair requires a pinned core SV receipt.", true);
+        bool elasticPairExpectations = optional.ContainsKey("--elastic-core-pair-expectations");
+        if (elasticPairExpectations != optional.ContainsKey("--elastic-core-pair-expectations-sha256") ||
+            elasticPairExpectations && (prepareElasticPair != "true" || !elasticCoreSv || !checkElasticSv ||
+                !Path.IsPathFullyQualified(optional["--elastic-core-pair-expectations"]) ||
+                !Digest(optional["--elastic-core-pair-expectations-sha256"])))
+            return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Expected independently pinned wrapper pair expectations.", true);
+        string[] pairCaptureKeys = ["--elastic-core-pair-plan", "--elastic-core-pair-host",
+            "--elastic-core-native-capture", "--elastic-core-circt-capture"];
+        bool inspectElasticPair = pairCaptureKeys.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
+        if (inspectElasticPair && (!elasticPairExpectations || pairCaptureKeys.Any(key =>
+            !Path.IsPathFullyQualified(optional.GetValueOrDefault(key) ?? "") ||
+            !Digest(optional.GetValueOrDefault(key + "-sha256")))))
+            return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Expected the pinned paired plan, host and both captures.", true);
+        if (checkElasticSv != optional.ContainsKey("--elastic-core-check-sv-sha256") ||
+            checkElasticSv && (!elasticCoreSv || !Path.IsPathFullyQualified(optional["--elastic-core-check-sv"]) ||
+                !Digest(optional["--elastic-core-check-sv-sha256"])) ||
+            elasticCoreSv && (!checkElasticCore || !exportKeys.All(optional.ContainsKey) ||
+                !checkElasticSv && !OperatingSystem.IsLinux() ||
+                !ClockedParityObservation.CanonicalLinuxPath(optional["--clocked-firtool"]) ||
+                optional["--clocked-firtool"] == "/" ||
+                !Digest(optional["--expected-hwir-sha256"]) || !Digest(optional["--expected-mlir-sha256"])))
+            return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Expected a pinned core SV export or inspection scope.", true);
         if (clockedExport
             ? optional.GetValueOrDefault("--stop-after") != "rtl" ||
               !OperatingSystem.IsLinux() || !exportKeys.All(optional.ContainsKey) ||
               !Path.IsPathFullyQualified(optional["--clocked-firtool"]) ||
               !Digest(optional["--expected-hwir-sha256"]) || !Digest(optional["--expected-mlir-sha256"])
-            : exportKeys.Any(key => optional.ContainsKey(key) && !(guardedRamCirctSv && key == "--clocked-firtool")))
+            : !elasticCoreSv && exportKeys.Any(key => optional.ContainsKey(key) && !(guardedRamCirctSv && key == "--clocked-firtool")))
             return new(CompilerOutcome.Refused, "Clocked SV export requires Linux, RTL stop, absolute firtool and both HWIR/MLIR pins.", true);
         bool transitionStage = format == "transition-stage-v1" || clockedMlir;
         bool foldedPublication = format == "ram-folded-publication-v1";
@@ -494,8 +527,18 @@ public sealed partial class CSharpHlsCompileService
             persistentElastic && !optional.ContainsKey("--stage-store"))
             return new(CompilerOutcome.Refused, "Elastic v2 requires a stage store and at most one explicit replay pin.", true);
         string[] dualInputs = ["--dual-elastic-export", "--dual-elastic-expectations", "--dual-elastic-trace"];
-        bool inspectDual = dualInputs.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
-        if (inspectDual && (!dualElastic || dualInputs.Any(key =>
+        bool dualLineage = optional.TryGetValue("--dual-elastic-lineage", out string? lineageOption);
+        bool checkDualLineage = optional.ContainsKey("--dual-elastic-check-lineage");
+        if (checkDualLineage != optional.ContainsKey("--dual-elastic-check-lineage-sha256") ||
+            dualLineage && (lineageOption != "true" || !dualElastic || checkDualLineage ||
+                !Path.IsPathFullyQualified(optional.GetValueOrDefault("--dual-elastic-export") ?? "") ||
+                !Digest(optional.GetValueOrDefault("--dual-elastic-export-sha256")) ||
+                dualInputs.Skip(1).Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"))) ||
+            checkDualLineage && (!dualElastic || !Path.IsPathFullyQualified(optional["--dual-elastic-check-lineage"]) ||
+                !Digest(optional["--dual-elastic-check-lineage-sha256"])))
+            return new(CompilerOutcome.Refused, "FG08-DUAL-LINEAGE: Expected a pinned export or lineage inspection.", true);
+        bool inspectDual = !dualLineage && dualInputs.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
+        if (checkDualLineage && !inspectDual || inspectDual && (!dualElastic || dualInputs.Any(key =>
             !optional.ContainsKey(key) || !Digest(optional.GetValueOrDefault(key + "-sha256")))))
             return new(CompilerOutcome.Refused, "Dual elastic inspection requires all three independently pinned artifacts.", true);
         bool dualVectors = optional.ContainsKey("--dual-elastic-vectors") || optional.ContainsKey("--dual-elastic-vectors-sha256");
@@ -1479,12 +1522,15 @@ public sealed partial class CSharpHlsCompileService
                     if (dualElastic)
                         return await DualElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
                             graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,
-                            producerSourceSnapshotSha256, _token, inspectDual ? optional : null).ConfigureAwait(false);
+                            producerSourceSnapshotSha256, _token, inspectDual || dualLineage ? optional : null).ConfigureAwait(false);
                     if (elastic)
                         return await ElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
                             graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,
                             producerSourceSnapshotSha256, persistentElastic ? checkpointStore : null,
-                            elasticPin?.ToLowerInvariant(), _token, elasticTracePath, elasticTraceSha256, elasticCirctCore).ConfigureAwait(false);
+                            elasticPin?.ToLowerInvariant(), _token, elasticTracePath, elasticTraceSha256, elasticCirctCore, optional.GetValueOrDefault("--elastic-core-check-report"),
+                            optional.GetValueOrDefault("--elastic-core-check-report-sha256"),
+                            elasticCoreSv ? optional : null, elasticCoreSv ? request.Toolchain : null,
+                            elasticCoreSv ? inputSpec.Workspace : null).ConfigureAwait(false);
                     var report = new
                     {
                         schema = "circuitweave.compiler-stage-result/v1",

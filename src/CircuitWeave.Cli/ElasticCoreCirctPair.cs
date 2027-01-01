@@ -1,0 +1,87 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CircuitWeave.Contracts;
+using CircuitWeave.Orchestration;
+
+namespace CircuitWeave.Cli;
+
+/// <summary>Pairs the same validated handshake wrapper with two pinned core implementations.</summary>
+internal static class ElasticCoreCirctPair
+{
+    internal static string Build(ElasticHandshakePlan plan, byte[] nativeCore, byte[] nativeWrapper,
+        string checkedSvReceipt, string reportSha256, string svReceiptSha256, Guid originalInvocation,
+        string handshakeSha256, CancellationToken token, IReadOnlyDictionary<string, string> options)
+    {
+        token.ThrowIfCancellationRequested();
+        // The caller has already reopened the audited core receipt against the
+        // exact source, schedule, MLIR and native wrapper.
+        var receipt = JsonSerializer.Deserialize<JsonElement>(checkedSvReceipt, ClockedParityCommand.Strict);
+        string circtText = receipt.GetProperty("systemVerilogText").GetString()!;
+        string circtCoreSha = receipt.GetProperty("systemVerilogSha256").GetString()!;
+        var utf8 = new UTF8Encoding(false, true);
+        byte[] circtCore = utf8.GetBytes(circtText);
+
+        if (Sha(nativeCore) != plan.RtlSha256 || Sha(nativeWrapper) != plan.WrapperSha256 ||
+            Sha(circtCore) != circtCoreSha || receipt.GetProperty("top").GetString() != plan.CoreModule ||
+            receipt.GetProperty("wrapperSha256").GetString() != plan.WrapperSha256 ||
+            plan.CoreModule == plan.WrapperModule)
+            throw Refuse("Core and wrapper identities differ.");
+
+        // Wrap emits this exact provenance line. Change only the digest,
+        // keeping all declarations, connections and sequential logic identical.
+        string wrapper = utf8.GetString(nativeWrapper);
+        const string prefix = "// Candidate only. Global stall preserves all pipeline stages.\n// core-rtl-sha256: ";
+        string expected = prefix + plan.RtlSha256 + "\n";
+        if (!wrapper.StartsWith(expected, StringComparison.Ordinal) ||
+            wrapper.IndexOf("// core-rtl-sha256:", prefix.Length, StringComparison.Ordinal) >= 0)
+            throw Refuse("Native wrapper provenance marker differs.");
+        byte[] circtWrapper = utf8.GetBytes(prefix + circtCoreSha + "\n" + wrapper[expected.Length..]);
+
+        const int limit = CSharpHlsProducerReceiptContractV1.MaximumBytes - 2;
+        long total = (long)nativeCore.Length + nativeWrapper.Length + circtCore.Length + circtWrapper.Length + 2;
+        if (total > limit * 3L / 4)
+            throw Refuse("Combined wrapper pair exceeds the response budget.");
+
+        byte[] native = [.. nativeCore, (byte)'\n', .. nativeWrapper];
+        byte[] circt = [.. circtCore, (byte)'\n', .. circtWrapper];
+        var payload = new
+        {
+            schema = "circuitweave.elastic-core-circt-wrapper-pair/v1", status = "CandidateOnly",
+            reportSha256, svReceiptSha256, originalInvocation, currentInvocation = plan.Invocation,
+            plan.RequestSha256, plan.SnapshotSha256, plan.HwirSha256, plan.CanonicalHwirDigest,
+            plan.ArchitectureSha256, handshakeSha256, top = plan.WrapperModule, coreTop = plan.CoreModule,
+            plan.Ports, plan.OutputStages, plan.MaximumInflight, unstalledEdges = plan.LatencyEnabledEdges,
+            native = new { coreRtlSha256 = plan.RtlSha256, wrapperSha256 = plan.WrapperSha256,
+                rtlSha256 = Sha(native), rtlBytes = native },
+            circt = new { coreRtlSha256 = circtCoreSha, wrapperSha256 = Sha(circtWrapper),
+                rtlSha256 = Sha(circt), rtlBytes = circt },
+            rtlSimulation = "NotRun", publication = "NotRun"
+        };
+        using var buffer = new BoundedCaptureStream(limit, token);
+        if (options.TryGetValue("--elastic-core-pair-expectations", out string? expectationPath))
+        {
+            string expectationPin = options["--elastic-core-pair-expectations-sha256"];
+            var prepared = ElasticCoreCirctScenario.Prepare(plan, originalInvocation, reportSha256,
+                svReceiptSha256, expectationPath, expectationPin, token);
+            var document = JsonSerializer.SerializeToNode(payload, JsonSerializerOptions.Web)!.AsObject();
+            document["schema"] = "circuitweave.elastic-core-circt-ext03-plan/v1";
+            document["expectationsSha256"] = expectationPin;
+            document["scenario"] = JsonSerializer.SerializeToNode(prepared.Scenario, JsonSerializerOptions.Web);
+            document["planSha256"] = prepared.PlanSha256;
+            document["clockSha256"] = prepared.ClockSha256;
+            document["harnessSha256"] = prepared.HarnessSha256;
+            document["driverSha256"] = prepared.DriverSha256;
+            document["transfers"] = JsonSerializer.SerializeToNode(prepared.Transfers, JsonSerializerOptions.Web);
+            JsonSerializer.Serialize(buffer, document, JsonSerializerOptions.Web);
+        }
+        else
+            JsonSerializer.Serialize(buffer, payload, JsonSerializerOptions.Web);
+        token.ThrowIfCancellationRequested();
+        return utf8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+    }
+
+    private static string Sha(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+    private static InvalidDataException Refuse(string reason) => new("FG14-ELASTIC-CIRCT-PAIR: " + reason);
+}

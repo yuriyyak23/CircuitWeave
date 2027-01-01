@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
+using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Contracts;
 
@@ -57,7 +59,10 @@ public sealed partial class CSharpHlsCompileService
         CompilationResult<HardwareVariantResult> core, string module, int stages,
         string semanticId, string birId, string scheduleInputSha256, string producerImageSha256,
         string producerSourceSnapshotSha256, CompilerStageStore? store, string? replay, CancellationToken token,
-        string? transferTracePath = null, string? transferTraceSha256 = null, bool includeCirctCore = false)
+        string? transferTracePath = null, string? transferTraceSha256 = null, bool includeCirctCore = false,
+        string? coreReportPath = null, string? coreReportSha256 = null,
+        IReadOnlyDictionary<string, string>? circtSvOptions = null, CSharpHlsToolchainV1? circtToolchain = null,
+        string? circtWorkspace = null)
     {
         bool inspectTransfers = transferTracePath is not null || transferTraceSha256 is not null;
         if (inspectTransfers && (transferTracePath is null || transferTraceSha256 is null ||
@@ -132,7 +137,9 @@ public sealed partial class CSharpHlsCompileService
         {
             var candidate = core.Profile.Candidate!;
             var design = candidate.OpenDesign();
-            if (design.FixedPipeline is null)
+            var validation = new FailClosedHardwareIrValidator().Validate(design.Design, token);
+            if (!validation.Accepted || validation.Validated is not { FixedPipeline: not null } checkedDesign ||
+                checkedDesign.CanonicalDigest != design.CanonicalDigest)
                 throw new InvalidDataException("FG14-ELASTIC-CIRCT: Expected a validated fixed pipeline with explicit valid.");
             var backend = new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>());
             HardwareMlirModule mlir = new CirctMlirLowerer().LowerToMlir(design, backend, token);
@@ -159,6 +166,47 @@ public sealed partial class CSharpHlsCompileService
                 coreCirctSv = "NotRun", rtlSimulation = "NotRun", publication = "NotRun"
             }, JsonSerializerOptions.Web);
             token.ThrowIfCancellationRequested();
+            if (coreReportPath is not null)
+            {
+                var previous = CpuWindowInspectCommand.ReadPinnedJson(coreReportPath, coreReportSha256!, limit, token);
+                var oldReport = JsonSerializer.Deserialize<JsonElement>(previous, ClockedParityCommand.Strict);
+                var currentReport = JsonSerializer.Deserialize<JsonElement>(buffer.GetBuffer()
+                    .AsSpan(0, checked((int)buffer.Length)), ClockedParityCommand.Strict);
+                Guid originalInvocation = oldReport.GetProperty("invocation").GetGuid();
+                byte[] originalHandshake = oldReport.GetProperty("handshakeBase64").GetBytesFromBase64();
+                if (!plan.MatchesCheckpoint(originalInvocation, originalHandshake) ||
+                    oldReport.GetProperty("handshakeSha256").GetString() != Sha(originalHandshake))
+                    throw new InvalidDataException("FG14-ELASTIC-CIRCT: Original handshake checkpoint differs.");
+                var normalized = JsonObject.Create(oldReport)!;
+                normalized["invocation"] = core.Invocation;
+                normalized["handshakeBase64"] = Convert.ToBase64String(checkpoint);
+                normalized["handshakeSha256"] = Sha(checkpoint);
+                if (!JsonNode.DeepEquals(normalized, JsonObject.Create(currentReport)))
+                    throw new InvalidDataException("FG14-ELASTIC-CIRCT: Replayed core or wrapper differs from the pinned report.");
+                if (circtSvOptions is not null)
+                {
+                    string sv = await ElasticCoreCirctSv.RunAsync(design, mlir, plan, originalInvocation,
+                        coreReportSha256!, Sha(originalHandshake), scheduleInputSha256, circtToolchain!,
+                        circtWorkspace!, circtSvOptions, token).ConfigureAwait(false);
+                    if (circtSvOptions.ContainsKey("--elastic-core-prepare-pair"))
+                        sv = ElasticCoreCirctPair.Build(plan, coreBytes, wrapperBytes, sv, coreReportSha256!,
+                            circtSvOptions["--elastic-core-check-sv-sha256"], originalInvocation,
+                            Sha(originalHandshake), token, circtSvOptions);
+                    if (circtSvOptions.ContainsKey("--elastic-core-pair-plan"))
+                        sv = ElasticCoreCirctCapture.Inspect(sv, circtSvOptions, token);
+                    return new(CompilerOutcome.CandidateOnly, sv);
+                }
+                token.ThrowIfCancellationRequested();
+                return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+                {
+                    schema = "circuitweave.elastic-core-circt-mlir-replay/v1", status = "CandidateOnly",
+                    reportSha256 = coreReportSha256, originalInvocation, currentInvocation = core.Invocation,
+                    core.RequestSha256, core.SnapshotSha256, scheduleInputSha256,
+                    coreHwirSha256 = core.HwirSha256, coreRtlSha256 = plan.RtlSha256,
+                    plan.WrapperSha256, coreMlirSha256 = mlir.ContentDigest,
+                    replay = "Matched", coreCirctSv = "NotRun", rtlSimulation = "NotRun", publication = "NotRun"
+                }, JsonSerializerOptions.Web));
+            }
             return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length)));
         }
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new

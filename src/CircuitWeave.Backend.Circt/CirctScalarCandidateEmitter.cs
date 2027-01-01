@@ -93,10 +93,19 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
             expectedProbeMlirSha256 ?? throw new ArgumentNullException(nameof(expectedProbeMlirSha256)),
             cancellationToken, (bank, cells));
 
+    /// <summary>Export the pinned fixed-pipeline core for an elastic candidate.</summary>
+    public Task<CirctScalarCandidateArtifacts> EmitFixedPipelineCandidateAsync(
+        HwValidatedDesign design, string workspace, string expectedHwirSha256, string expectedMlirSha256,
+        CancellationToken cancellationToken = default) =>
+        EmitCoreAsync(design, workspace, "firtool", null,
+            expectedHwirSha256 ?? throw new ArgumentNullException(nameof(expectedHwirSha256)),
+            expectedMlirSha256 ?? throw new ArgumentNullException(nameof(expectedMlirSha256)),
+            cancellationToken, fixedPipeline: true);
+
     private async Task<CirctScalarCandidateArtifacts> EmitCoreAsync(
         HwValidatedDesign design, string workspace, string circtToolId,
         IReadOnlyDictionary<string, string>? environment, string? expectedHwirSha256, string? expectedMlirSha256,
-        CancellationToken cancellationToken, (int Bank, int Cells)? probe = null)
+        CancellationToken cancellationToken, (int Bank, int Cells)? probe = null, bool fixedPipeline = false)
     {
         bool clocked = expectedHwirSha256 is not null;
         ArgumentNullException.ThrowIfNull(bridge);
@@ -117,7 +126,18 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
 
         // Revalidated semantic HWIR is the only accepted input, never arbitrary MLIR.
         ArgumentNullException.ThrowIfNull(design);
-        if (clocked && design.Design.Toolchain.HardwareLanguageProfile is not
+        string profile = design.Design.Toolchain.HardwareLanguageProfile;
+        if (fixedPipeline && (!clocked || probe is not null ||
+            profile != CircuitWeave.Contracts.HwClockedProfiles.FixedPipeline))
+            throw new CirctScalarCandidateException("HWC0710", "Expected a validated fixed-pipeline export profile.");
+        if (fixedPipeline)
+        {
+            HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(design.Design, cancellationToken);
+            if (!validation.Accepted || validation.Validated?.FixedPipeline is null ||
+                validation.Validated.CanonicalDigest != design.CanonicalDigest)
+                throw new CirctScalarCandidateException("HWC0710", "Fixed-pipeline metadata differs from validated HWIR.");
+        }
+        if (clocked && !fixedPipeline && profile is not
             ("hwp-clocked-sync-enable-v1" or CircuitWeave.Contracts.HwClockedProfiles.PerRegisterReset or CircuitWeave.Contracts.HwClockedProfiles.TransactionFsm))
             throw new CirctScalarCandidateException("HWC0710", "Unsupported clocked export profile.");
         var options = new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>());

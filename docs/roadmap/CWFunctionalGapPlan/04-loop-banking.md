@@ -52,3 +52,9 @@ SourceReviewed. Независимые входы и oracle предоставл
 `--result-format ram-guarded-pair-write-probe-plan-v1` выбирает один полный банк с 1–16 байтами и добавляет наблюдение записей к return-valid. Схема плана `circuitweave.ram-guarded-pair-write-probe-plan/v1` закрепляет банк, число ячеек и HWIR обеих сторон. Холодный reader восстанавливает native SV и wrapper из проверенного canonical HWIR и сравнивает точные байты. Поля `cw_write_N` содержат по ячейкам данные, бит события и бит дублирования. Лишнее событие, дублирование, неверные адрес или данные и запись при reset/hold отклоняются, включая запись прежнего значения.
 
 Тот же `CaptureGuardedRamRtlAsync` на Linux и `inspect-guarded-ram-rtl` используют закреплённые план, vectors и Host profile для обеих схем. Сверка событий опирается на независимый порядок записей выбранного банка. SourceReviewed, внешнее RTL-исполнение и обмен NotRun. [Очередь](../../TEST_TODO.md#t36rw54--guarded-ram-write-probe-v1)
+
+## T18 · FG-07 · ограниченное вычитание индексов и длины Copy
+
+`csharp-hls produce` в транзакционном RAM-профиле использует доказательство диапазона для динамических аргументов `Array.Copy`. Для встроенного вычитания одинаковых Int32/UInt32 требуются известные границы с 0 <= rightLower <= rightUpper <= leftLower <= leftUpper <= 16. Checked допускается с существующим доказательством promoted arithmetic. Верхняя граница равна leftUpper - rightLower. Проверки глубины и бюджета анализа сохраняются.
+
+Например, для `((x & 7) + 8) - (y & 7)` длина не превышает 15. При пересекающихся диапазонах без дополнительного доказательства сохраняется отказ. Границы backing и порядок snapshot-чтений перед записями проверяются отдельно. SourceReviewed, Release BuildConfirmed 3350/0, приёмка NotRun. [Очередь](../../TEST_TODO.md#t18--bounded-copy-range-subtraction).

@@ -24,16 +24,11 @@ public sealed partial class CSharpHlsCompileService
         RespectNullableAnnotations = true
     };
 
-    private static CSharpHlsCompileResponse InspectDualElastic(byte[] current, ElasticHandshakePlan plan,
-        DualElasticCandidate dual, IReadOnlyDictionary<string, string> options, CancellationToken token)
+    private static (byte[] Bytes, JsonElement Export, Guid Invocation) OpenDualElasticExport(byte[] current,
+        ElasticHandshakePlan plan, IReadOnlyDictionary<string, string> options, CancellationToken token)
     {
-        const int observationLimit = 16 * 1024 * 1024;
-        byte[] Read(string key, int limit) =>
-            CpuWindowInspectCommand.ReadPinnedJson(options[key], options[key + "-sha256"], limit, token);
-        string exportPin = options["--dual-elastic-export-sha256"];
-        string expectationsPin = options["--dual-elastic-expectations-sha256"];
-        string tracePin = options["--dual-elastic-trace-sha256"];
-        byte[] originalBytes = Read("--dual-elastic-export", CSharpHlsProducerReceiptContractV1.MaximumBytes - 2);
+        byte[] originalBytes = CpuWindowInspectCommand.ReadPinnedJson(options["--dual-elastic-export"],
+            options["--dual-elastic-export-sha256"], CSharpHlsProducerReceiptContractV1.MaximumBytes - 2, token);
 
         // All of the original fields must match a fresh emission. Only the
         // invocation and its embedded sidecar can vary across the two runs.
@@ -51,7 +46,24 @@ public sealed partial class CSharpHlsCompileService
         comparison["handshakeBase64"] = Convert.ToBase64String(sidecar);
         if (!JsonNode.DeepEquals(comparison, JsonNode.Parse(originalBytes)))
             throw new InvalidDataException("Dual elastic export differs from the fresh pinned emission.");
+        return (originalBytes, original, invocation);
+    }
 
+    private static CSharpHlsCompileResponse InspectDualElastic(byte[] current, ElasticHandshakePlan plan,
+        DualElasticCandidate dual, IReadOnlyDictionary<string, string> options, CancellationToken token)
+    {
+        const int observationLimit = 16 * 1024 * 1024;
+        byte[] Read(string key, int limit) =>
+            CpuWindowInspectCommand.ReadPinnedJson(options[key], options[key + "-sha256"], limit, token);
+        string exportPin = options["--dual-elastic-export-sha256"];
+        var (originalBytes, original, invocation) = OpenDualElasticExport(current, plan, options, token);
+        if (options.ContainsKey("--dual-elastic-lineage"))
+            return new(CompilerOutcome.CandidateOnly, DualElasticLineage.Build(original, dual, exportPin, token));
+        if (options.TryGetValue("--dual-elastic-check-lineage", out string? lineagePath))
+            DualElasticLineage.Require(original, dual, exportPin, lineagePath, options["--dual-elastic-check-lineage-sha256"], token);
+
+        string expectationsPin = options["--dual-elastic-expectations-sha256"];
+        string tracePin = options["--dual-elastic-trace-sha256"];
         byte[] expectationsBytes = Read("--dual-elastic-expectations", observationLimit);
         byte[] traceBytes = Read("--dual-elastic-trace", observationLimit);
         var expected = JsonSerializer.Deserialize<DualExpectations>(expectationsBytes, DualReplayOptions) ??

@@ -18,6 +18,8 @@ internal static class CpuLiveStepInspectCommand
     private const int MaximumHostBytes = 8 * 1024;
     private const int MaximumCaptureBytes = 16 * 1024 * 1024;
     private const int MaximumExpectedBytes = 8 * 1024 * 1024;
+    // At most 8191 samples, each with 23 input/output port values and their property names.
+    private const int MaximumExpectedTokens = 8191 * 64 + 4096;
     private const string CaptureSchema = "circuitweave.live-cpu-step-rtl-capture/v1";
 
     private sealed record Receipt(string Schema, string HostProfileSha256, ExternalSimulationObservation Observation);
@@ -68,7 +70,7 @@ internal static class CpuLiveStepInspectCommand
             if (expectedPin is not null)
             {
                 var expected = Decode<Expectations>(CpuWindowInspectCommand.ReadPinnedJson(
-                    options["--expected"], expectedPin, MaximumExpectedBytes, token), token);
+                    options["--expected"], expectedPin, MaximumExpectedBytes, token), token, MaximumExpectedTokens);
                 var scenario = JsonSerializer.SerializeToElement(plan.Scenario, Strict);
                 if (expected.Schema != "circuitweave.live-cpu-step-native-expectations/v1" ||
                     expected.AttemptId != host.AttemptId || expected.RequestSha256 != requestPin ||
@@ -153,13 +155,13 @@ internal static class CpuLiveStepInspectCommand
         return bytes;
     }
 
-    private static T Decode<T>(byte[] bytes, CancellationToken token)
+    private static T Decode<T>(byte[] bytes, CancellationToken token, int maximumTokens = 160_000)
     {
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = Strict.MaxDepth });
         int tokens = 0;
         while (reader.Read())
         {
-            if (++tokens > 160_000)
+            if (++tokens > maximumTokens)
                 throw new InvalidDataException("JSON exceeds the token budget.");
             if ((tokens & 1023) == 0) token.ThrowIfCancellationRequested();
         }

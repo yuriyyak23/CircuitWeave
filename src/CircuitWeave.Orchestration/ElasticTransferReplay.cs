@@ -20,13 +20,31 @@ public sealed record ElasticTransferInputs(Guid Invocation, string WrapperSha256
 /// <summary>Observed transfers, synchronous-reset losses, and sampled rising edges.</summary>
 public sealed record ElasticTransferReplayResult(int Accepted, int Retired, int Dropped, int Edges);
 
+/// <summary>Handshake and valid payload after a rising edge, with the same reset and out-ready inputs.</summary>
+public sealed record ElasticTransferPostEdge(bool InReady, bool OutValid, ElasticTransferTuple? Output);
+
+/// <summary>Transfer counts and ordered post-edge observations.</summary>
+public sealed record ElasticTransferReplayWithPostEdges(ElasticTransferReplayResult Transfers,
+    ImmutableArray<ElasticTransferPostEdge> PostEdges);
+
 internal static class ElasticTransferReplay
 {
     internal static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
         CancellationToken token) => Replay(plan, input, plan.Invocation, token);
 
     internal static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
-        Guid expectedInvocation, CancellationToken token)
+        Guid expectedInvocation, CancellationToken token) => Replay(plan, input, expectedInvocation, null, token);
+
+    internal static ElasticTransferReplayWithPostEdges ReplayWithPostEdges(ElasticHandshakePlan plan,
+        ElasticTransferInputs input, CancellationToken token)
+    {
+        var postEdges = ImmutableArray.CreateBuilder<ElasticTransferPostEdge>();
+        var result = Replay(plan, input, plan.Invocation, postEdges, token);
+        return new(result, postEdges.ToImmutable());
+    }
+
+    private static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
+        Guid expectedInvocation, ImmutableArray<ElasticTransferPostEdge>.Builder? postEdges, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(input);
         token.ThrowIfCancellationRequested();
@@ -67,6 +85,7 @@ internal static class ElasticTransferReplay
                 Array.Clear(core);
                 Array.Clear(slots);
                 stalledInput = null;
+                postEdges?.Add(new(false, false, null));
                 continue;
             }
 
@@ -114,6 +133,18 @@ internal static class ElasticTransferReplay
             {
                 for (int stage = core.Length - 1; stage > 0; stage--) core[stage] = core[stage - 1];
                 core[0] = incoming;
+            }
+
+            if (postEdges is not null)
+            {
+                // Combinational ready is recomputed from the new occupancy while inputs remain held.
+                bool postReady = row.OutReady;
+                for (int slot = slots.Length - 1; slot >= 0; slot--)
+                    postReady |= slots[slot] is null;
+                postReady |= core[^1] is null;
+                int? postTail = slots.Length == 0 ? core[^1] : slots[^1];
+                postEdges.Add(new(postReady, postTail.HasValue,
+                    postTail is int postOrdinal ? input.ExpectedOutputs[postOrdinal] : null));
             }
         }
 

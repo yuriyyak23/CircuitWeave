@@ -96,6 +96,10 @@ public sealed class ElasticHandshakePlan
     public ElasticTransferReplayResult ReplayTransfers(ElasticTransferInputs input, CancellationToken token = default) =>
         ElasticTransferReplay.Replay(this, input, token);
 
+    /// <summary>Replay transfers and derive post-edge handshake and valid payload from occupancy.</summary>
+    public ElasticTransferReplayWithPostEdges ReplayTransfersWithPostEdges(ElasticTransferInputs input,
+        CancellationToken token = default) => ElasticTransferReplay.ReplayWithPostEdges(this, input, token);
+
     public bool RegisteredOutput => OutputStages != 0;
     public int LatencyEnabledEdges => ValidStages.Length + OutputStages;
     public int MaximumInflight => LatencyEnabledEdges;

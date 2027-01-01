@@ -93,3 +93,10 @@ The scalar behavioral profile admits direct calls to a static local function dec
 The ordinary `csharp-hls produce` path and independent `pipeline qualified-candidate` consumer use the same source-owned closure. No credentials or external capture are required for source admission. Project graph and general delegate dispatch remain outside this profile.
 
 SourceReviewed, Release CLI BuildConfirmed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Queue](../../TEST_TODO.md#fg-15--direct-static-local-helper).
+FG-15. Прямые вызовы между статическими локальными функциями одного верхнего блока используют точный символ и достижимый ациклический граф (32 метода, 16384 операции). Циклы, захваты, escape и вложенная локальная область получают отказ. Штатные produce и независимый closure используют общий resolver. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-15--static-local-sibling-graph).
+
+## FG-15 · Static local sibling graph
+
+A top-level static local helper may directly call another top-level static local helper of the same ordinary method. The resolver requires exact symbols and the same lexical owner and source tree. The owned declaration check follows reachable local targets, rejects cycles and escaping method groups, and bounds the graph to 32 methods and 16,384 operations. Existing immediate delegate and ordinary helper paths remain available. Scalar argument substitution preserves source evaluation order and binds by ordinal.
+
+The ordinary `csharp-hls produce` and independent `pipeline qualified-candidate` consumers share this source-owned profile. SourceReviewed, Release CLI BuildConfirmed (2,195 warnings, 0 errors). Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Queue](../../TEST_TODO.md#fg-15--static-local-sibling-graph).

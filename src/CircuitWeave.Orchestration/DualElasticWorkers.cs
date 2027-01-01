@@ -1,12 +1,25 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Orchestration;
 
+public sealed record DualElasticPortConnection(HwPortContract Child, string TargetSignal);
+public sealed record DualElasticInstanceMap(int Ordinal, int Tag, string InstanceName, string InstancePath,
+    string CoreInstancePath, string WorkerModule, string CoreModule,
+    ImmutableArray<DualElasticPortConnection> Connections);
+public sealed record DualElasticTopology(string TopModule, string FullSignal, string PreferenceSignal,
+    string TagSignal, string AcceptSignal, ImmutableArray<string> SlotSignals,
+    ImmutableArray<string> GrantSignals, ImmutableArray<DualElasticInstanceMap> Instances);
+
 /// <summary>Candidate top containing two independent elastic workers and one shared output slot.</summary>
-public sealed record DualElasticCandidate(string SystemVerilog, string Sha256, ImmutableArray<HwPortContract> Ports);
+public sealed record DualElasticCandidate(string SystemVerilog, string Sha256, ImmutableArray<HwPortContract> Ports)
+{
+    [JsonIgnore]
+    public DualElasticTopology? Topology { get; init; }
+}
 
 /// <summary>Wrap an issued elastic worker with a bounded two-way round-robin output arbiter.</summary>
 public static class DualElasticWorkers
@@ -80,6 +93,11 @@ public static class DualElasticWorkers
         string full = prefix + "full", prefer = prefix + "prefer", tag = prefix + "tag";
         string accept = prefix + "accept";
         string N(string s) => prefix + s;
+        var grants = ImmutableArray.Create(N("grant0"), N("grant1"));
+        var valids = ImmutableArray.Create(N("valid0"), N("valid1"));
+        var slots = outputs.Select((_, i) => N($"slot{i}")).ToImmutableArray();
+        var data = Enumerable.Range(0, 2).Select(w => outputs.Select((_, i) => N($"data{w}_{i}"))
+            .ToImmutableArray()).ToImmutableArray();
         var text = new StringBuilder();
         void Line(string s) => text.Append(s).Append('\n');
         Line("// Candidate only. Two independent workers share one registered output slot.");
@@ -89,39 +107,47 @@ public static class DualElasticWorkers
         Line($"  logic {full}, {prefer}, {tag}, {accept};");
         for (int w = 0; w < 2; w++)
         {
-            Line($"  logic {N($"valid{w}")}, {N($"grant{w}")};");
+            Line($"  logic {valids[w]}, {grants[w]};");
             foreach (var (p, i) in outputs.Select((p, i) => (p, i)))
-                Line($"  logic {Type(p.Type)}{N($"data{w}_{i}")};");
+                Line($"  logic {Type(p.Type)}{data[w][i]};");
         }
         Line($"  assign {accept} = (!{full} || out_ready) && !{Name(reset.Name)};");
-        Line($"  assign {N("grant0")} = {accept} && {N("valid0")} && (!{N("valid1")} || !{prefer});");
-        Line($"  assign {N("grant1")} = {accept} && {N("valid1")} && (!{N("valid0")} || {prefer});");
+        Line($"  assign {grants[0]} = {accept} && {valids[0]} && (!{valids[1]} || !{prefer});");
+        Line($"  assign {grants[1]} = {accept} && {valids[1]} && (!{valids[0]} || {prefer});");
         Line($"  assign out_valid = {full} && !{Name(reset.Name)};");
         Line($"  assign out_worker = {tag};");
         foreach (var (p, i) in outputs.Select((p, i) => (p, i)))
-            Line($"  logic {Type(p.Type)}{N($"slot{i}")};\n  assign {Name(p.Name)}= {N($"slot{i}")};");
+            Line($"  logic {Type(p.Type)}{slots[i]};\n  assign {Name(p.Name)}= {slots[i]};");
+        var instances = ImmutableArray.CreateBuilder<DualElasticInstanceMap>();
         for (int w = 0; w < 2; w++)
         {
             token.ThrowIfCancellationRequested();
-            var connections = new List<string> { $".{Name(clock.Name)}({Name(clock.Name)})", $".{Name(reset.Name)}({Name(reset.Name)})" };
-            connections.AddRange(inputs.Select(p => $".{Name(p.Name)}({Name($"w{w}_{p.Name}")})"));
-            connections.Add($".\\in_ready ({Name($"w{w}_in_ready")})");
-            connections.Add($".\\out_ready ({N($"grant{w}")})");
-            connections.Add($".\\out_valid ({N($"valid{w}")})");
-            connections.AddRange(outputs.Select((p, i) => $".{Name(p.Name)}({N($"data{w}_{i}")})"));
-            Line($"  {Name(plan.WrapperModule)}{N($"worker{w}")} ({string.Join(", ", connections)});");
+            var connections = ImmutableArray.CreateBuilder<DualElasticPortConnection>();
+            connections.Add(new(clock, clock.Name));
+            connections.Add(new(reset, reset.Name));
+            connections.AddRange(inputs.Select(p => new DualElasticPortConnection(p, $"w{w}_{p.Name}")));
+            connections.Add(new(ports.Single(p => p.Name == "in_ready"), $"w{w}_in_ready"));
+            connections.Add(new(ports.Single(p => p.Name == "out_ready"), grants[w]));
+            connections.Add(new(ports.Single(p => p.Name == "out_valid"), valids[w]));
+            connections.AddRange(outputs.Select((p, i) => new DualElasticPortConnection(p, data[w][i])));
+            string instanceName = N($"worker{w}");
+            string path = topModule + "/" + instanceName;
+            instances.Add(new(w, w, instanceName, path, path + "/core_instance", plan.WrapperModule,
+                plan.CoreModule, connections.ToImmutable()));
+            Line($"  {Name(plan.WrapperModule)}{instanceName} ({string.Join(", ", connections.Select(c =>
+                $".{Name(c.Child.Name)}({(c.TargetSignal.StartsWith(prefix, StringComparison.Ordinal) ? c.TargetSignal : Name(c.TargetSignal))})"))});");
         }
         Line($"  always_ff @(posedge {Name(clock.Name)}) begin");
         Line($"    if ({Name(reset.Name)}) begin");
         Line($"      {full} <= 1'b0; {prefer} <= 1'b0; {tag} <= 1'b0;");
-        for (int i = 0; i < outputs.Length; i++) Line($"      {N($"slot{i}")} <= '0;");
+        for (int i = 0; i < outputs.Length; i++) Line($"      {slots[i]} <= '0;");
         Line($"    end else if ({accept}) begin");
-        Line($"      {full} <= {N("grant0")} || {N("grant1")};");
+        Line($"      {full} <= {grants[0]} || {grants[1]};");
         for (int w = 0; w < 2; w++)
         {
-            Line($"      if ({N($"grant{w}")}) begin");
+            Line($"      if ({grants[w]}) begin");
             Line($"        {tag} <= 1'b{w}; {prefer} <= 1'b{1 - w};");
-            for (int i = 0; i < outputs.Length; i++) Line($"        {N($"slot{i}")} <= {N($"data{w}_{i}")};");
+            for (int i = 0; i < outputs.Length; i++) Line($"        {slots[i]} <= {data[w][i]};");
             Line("      end");
         }
         Line("    end");
@@ -129,6 +155,8 @@ public static class DualElasticWorkers
         Line("endmodule");
         token.ThrowIfCancellationRequested();
         string sv = text.ToString();
-        return new(sv, Hash(sv), topPorts.ToImmutable());
+        var topology = new DualElasticTopology(topModule, full, prefer, tag, accept,
+            slots, grants, instances.ToImmutable());
+        return new(sv, Hash(sv), topPorts.ToImmutable()) { Topology = topology };
     }
 }

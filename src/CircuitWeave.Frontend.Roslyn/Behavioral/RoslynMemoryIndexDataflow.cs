@@ -1625,6 +1625,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
                 if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
                         Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
+                        OperatorKind: BinaryOperatorKind.Subtract } subtraction &&
+                    (!subtraction.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(subtraction)) &&
+                    SymbolEqualityComparer.Default.Equals(subtraction.LeftOperand.Type, subtraction.Type) &&
+                    SymbolEqualityComparer.Default.Equals(subtraction.RightOperand.Type, subtraction.Type) &&
+                    Bound(subtraction.LeftOperand) is int leftUpper &&
+                    Bound(subtraction.RightOperand) is int rightUpper &&
+                    LowerBound(subtraction.LeftOperand, depth + 1, frame, frameLower) is int leftLower &&
+                    LowerBound(subtraction.RightOperand, depth + 1, frame, frameLower) is int rightLower &&
+                    0 <= rightLower && rightLower <= rightUpper && rightUpper <= leftLower &&
+                    leftLower <= leftUpper && leftUpper <= 16)
+                    // Both operands are nonnegative and ordered, so subtraction
+                    // cannot wrap. Analyze operands at their original evaluation sites.
+                    return leftUpper - rightLower;
+
+                if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                        Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
                         OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Multiply or BinaryOperatorKind.And } binary &&
                     (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedPromotedArithmetic(binary)) &&
                     SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) &&
