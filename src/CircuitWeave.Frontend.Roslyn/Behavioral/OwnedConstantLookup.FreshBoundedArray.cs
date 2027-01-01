@@ -6,12 +6,42 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal static partial class OwnedConstantLookup
 {
-    internal static bool TryFreshBoundedLength(IPropertyReferenceOperation property,
-        CancellationToken token, out IOperation extent)
+    internal enum BoundedArrayQuery { Length, Rank, LowerBound, UpperBound }
+
+    internal static bool TryBoundedArrayQuery(IOperation operation, out IOperation receiver,
+        out BoundedArrayQuery query)
+    {
+        receiver = null!;
+        query = default;
+        switch (operation)
+        {
+            case IPropertyReferenceOperation { Instance: { } source } property
+                when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
+                    IsLengthReceiver(property, source):
+                receiver = Unwrap(source);
+                query = property.Property.Name == "Rank" ? BoundedArrayQuery.Rank : BoundedArrayQuery.Length;
+                return true;
+            case IInvocationOperation { Instance: { } source } invocation
+                when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
+                    IsDimensionReceiver(invocation, source):
+                receiver = Unwrap(source);
+                query = invocation.TargetMethod.Name switch
+                {
+                    "GetLowerBound" => BoundedArrayQuery.LowerBound,
+                    "GetUpperBound" => BoundedArrayQuery.UpperBound,
+                    _ => BoundedArrayQuery.Length
+                };
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    internal static bool TryFreshBoundedQuery(IOperation operation,
+        CancellationToken token, out IOperation extent, out BoundedArrayQuery query)
     {
         extent = null!;
-        return property.Property.Name == "Length" &&
-            property.Instance is { } receiver && IsLengthReceiver(property, receiver) &&
+        return TryBoundedArrayQuery(operation, out var receiver, out query) &&
             TryFreshBoundedExtent(receiver, token, out extent, out _);
     }
 
@@ -37,7 +67,7 @@ internal static partial class OwnedConstantLookup
             Unwrap(initializer) is not IArrayCreationOperation fresh ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, fresh.Type) ||
             !TryFreshBoundedExtent(fresh, token, out _, out int minimum) ||
-            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false, allowDimensionQueries: false))
+            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false))
             return false;
         creation = fresh;
         minimumLength = minimum;

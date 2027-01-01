@@ -407,10 +407,9 @@ public sealed class RoslynScalarEffectPreflight
                     Behavioral.OwnedConstantLookup.TryLocalTable(table, method, cancellationToken, out var creation) &&
                     tables.TryAdd(table.Symbol, creation):
                     return;
-                case IPropertyReferenceOperation localZeroLength when requireBehavioralCfg &&
-                    localZeroLength.Property.Name == "Length" && localZeroLength.Instance is { } localZeroReceiver &&
-                    Behavioral.OwnedConstantLookup.IsLengthReceiver(localZeroLength, localZeroReceiver) &&
-                    Behavioral.OwnedConstantLookup.Unwrap(localZeroReceiver) is ILocalReferenceOperation localZeroArray &&
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryBoundedArrayQuery(operation, out var localZeroReceiver, out _) &&
+                    localZeroReceiver is ILocalReferenceOperation localZeroArray &&
                     boundedZeroArrays.ContainsKey(localZeroArray.Local):
                     return;
                 case IArrayElementReferenceOperation localZeroRead when requireBehavioralCfg &&
@@ -420,9 +419,9 @@ public sealed class RoslynScalarEffectPreflight
                         cancellationToken):
                     foreach (IOperation index in localZeroRead.Indices) Visit(index);
                     return;
-                case IPropertyReferenceOperation freshLength when requireBehavioralCfg &&
-                    Behavioral.OwnedConstantLookup.TryFreshBoundedLength(freshLength, cancellationToken,
-                        out IOperation freshExtent):
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryFreshBoundedQuery(operation, cancellationToken,
+                        out IOperation freshExtent, out _):
                     Visit(freshExtent);
                     return;
                 case IArrayElementReferenceOperation freshRead when requireBehavioralCfg &&

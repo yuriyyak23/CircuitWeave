@@ -70,21 +70,26 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
-            case IPropertyReferenceOperation localZeroLength when loadMemory is null &&
-                localZeroLength.Property.Name == "Length" && localZeroLength.Instance is { } localZeroReceiver &&
-                OwnedConstantLookup.IsLengthReceiver(localZeroLength, localZeroReceiver) &&
-                OwnedConstantLookup.Unwrap(localZeroReceiver) is ILocalReferenceOperation localZeroArray &&
-                BoundedZeroArrays is { } zeroArrays && zeroArrays.TryGetValue(localZeroArray.Local, out var zeroLengthBinding):
-                return zeroLengthBinding.Extent;
+            case IPropertyReferenceOperation or IInvocationOperation
+                when loadMemory is null &&
+                    OwnedConstantLookup.TryBoundedArrayQuery(operation, out var localZeroShapeReceiver,
+                        out var localZeroShapeQuery) &&
+                    localZeroShapeReceiver is ILocalReferenceOperation localZeroShapeArray &&
+                    BoundedZeroArrays is { } localZeroShapeArrays &&
+                    localZeroShapeArrays.TryGetValue(localZeroShapeArray.Local, out var localZeroShapeBinding):
+                return LowerBoundedArrayQuery(localZeroShapeQuery, localZeroShapeBinding.Extent, operation, type);
+            case IPropertyReferenceOperation or IInvocationOperation
+                when loadMemory is null &&
+                    OwnedConstantLookup.TryFreshBoundedQuery(operation, cancellationToken,
+                        out IOperation freshZeroShapeExtent, out var freshZeroShapeQuery):
+                string freshZeroShapeValue = Lower(freshZeroShapeExtent);
+                return LowerBoundedArrayQuery(freshZeroShapeQuery, freshZeroShapeValue, operation, type);
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
                 OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
                 BoundedZeroArrays is { } zeroReadArrays && zeroReadArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
                 OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken):
                 _ = Lower(localZeroRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, localZeroRead, BigInteger.Zero, null, null);
-            case IPropertyReferenceOperation freshLength when loadMemory is null &&
-                OwnedConstantLookup.TryFreshBoundedLength(freshLength, cancellationToken, out IOperation freshLengthExtent):
-                return Lower(freshLengthExtent);
             case IArrayElementReferenceOperation freshRead when loadMemory is null &&
                 OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken, out IOperation freshExtent):
                 _ = Lower(freshExtent);
@@ -330,6 +335,20 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 throw new BehavioralExpressionRefusalException($"Unsupported operation kind {operation.Kind}.");
         }
     }
+
+    private string LowerBoundedArrayQuery(OwnedConstantLookup.BoundedArrayQuery query, string extent,
+        IOperation source, BehavioralScalarType type) => query switch
+    {
+        OwnedConstantLookup.BoundedArrayQuery.Length => extent,
+        OwnedConstantLookup.BoundedArrayQuery.Rank => emit(BehavioralOpcode.Constant, [], type, source,
+            BigInteger.One, null, null),
+        OwnedConstantLookup.BoundedArrayQuery.LowerBound => emit(BehavioralOpcode.Constant, [], type, source,
+            BigInteger.Zero, null, null),
+        OwnedConstantLookup.BoundedArrayQuery.UpperBound => emit(BehavioralOpcode.Subtract,
+            [extent, emit(BehavioralOpcode.Constant, [], type, source, BigInteger.One, null, null)],
+            type, source, null, null, null),
+        _ => throw new BehavioralExpressionRefusalException("Unsupported bounded array shape query.")
+    };
 
     internal static bool SupportsScalarSwitch(ISwitchExpressionOperation selection)
     {

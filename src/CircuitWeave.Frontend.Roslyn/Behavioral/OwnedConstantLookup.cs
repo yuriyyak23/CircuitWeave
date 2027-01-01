@@ -81,14 +81,19 @@ internal static partial class OwnedConstantLookup
         bool rowQuery = source is IArrayElementReferenceOperation;
         if (source is IArrayElementReferenceOperation row) source = Unwrap(row.ArrayReference);
         if (source is IArrayCreationOperation fresh)
-            return rowQuery ? TryRowQuery(call, null, token, out _) : IsTable(fresh);
-        return source is ILocalReferenceOperation local &&
-            call.SemanticModel is { } model &&
-            model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is IMethodSymbol owner &&
-            local.Local.DeclaringSyntaxReferences is [var site] && site.SyntaxTree == model.SyntaxTree &&
-            model.GetOperation(site.GetSyntax(token), token) is IVariableDeclaratorOperation variable &&
-            SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local) &&
-            TryLocalTable(variable, owner, token, out var table) &&
+            return rowQuery ? TryRowQuery(call, null, token, out _) :
+                IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _);
+        if (source is not ILocalReferenceOperation local ||
+            call.SemanticModel is not { } model ||
+            model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is not IMethodSymbol owner ||
+            local.Local.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != model.SyntaxTree ||
+            model.GetOperation(site.GetSyntax(token), token) is not IVariableDeclaratorOperation variable ||
+            !SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local))
+            return false;
+        if (!rowQuery && TryBoundedArrayQuery(call, out _, out _) &&
+            TryLocalBoundedZeroArray(variable, owner, token, out _, out _))
+            return true;
+        return TryLocalTable(variable, owner, token, out var table) &&
             (!rowQuery || TryRowQuery(call,
                 new Dictionary<ILocalSymbol, IArrayCreationOperation>(SymbolEqualityComparer.Default)
                     { [local.Local] = table }, token, out _));
