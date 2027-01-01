@@ -28,6 +28,15 @@ internal static partial class OwnedConstantLookup
         if (!SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, array))
             return false;
 
+        if (!HasOnlyLocalArrayReads(variable, owner, token, jagged, allowDimensionQueries: true))
+            return false;
+        creation = fresh;
+        return true;
+    }
+
+    private static bool HasOnlyLocalArrayReads(IVariableDeclaratorOperation variable, IMethodSymbol owner,
+        CancellationToken token, bool jagged, bool allowDimensionQueries)
+    {
         IBlockOperation? block = null;
         for (IOperation? current = variable; current is not null; current = current.Parent)
         {
@@ -40,9 +49,7 @@ internal static partial class OwnedConstantLookup
         if (block is null) return false;
 
         int remaining = 65_536;
-        if (!Visit(block, 0)) return false;
-        creation = fresh;
-        return true;
+        return Visit(block, 0);
 
         bool Visit(IOperation operation, int depth)
         {
@@ -76,9 +83,10 @@ internal static partial class OwnedConstantLookup
         {
             IOperation receiver = reference;
             while (receiver.Parent is IParenthesizedOperation) receiver = receiver.Parent;
-            if (receiver.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, receiver))
+            if (receiver.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, receiver) &&
+                (allowDimensionQueries || property.Property.Name == "Length"))
                 return true;
-            if (receiver.Parent is IInvocationOperation call) return IsDimensionReceiver(call, receiver);
+            if (receiver.Parent is IInvocationOperation call) return allowDimensionQueries && IsDimensionReceiver(call, receiver);
             if (receiver.Parent is not IArrayElementReferenceOperation row ||
                 !ReferenceEquals(row.ArrayReference, receiver)) return false;
             if (isJagged)

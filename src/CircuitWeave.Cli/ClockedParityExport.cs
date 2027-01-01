@@ -31,6 +31,13 @@ internal static class ClockedParityExport
                 Text(export, "circtExecutableSha256") == CirctScalarCandidateEmitter.QualifiedExecutableSha256,
                 "Unsupported export profile or tool identity.");
 
+            Require(Digest(export, "requestSha256") == Digest(export, "inputRequestSha256"),
+                "Export request pin differs from the admitted input.");
+            Require(Digest(export, "snapshotSha256") == Digest(export, "inputSnapshotSha256"),
+                "Export snapshot pin differs from the admitted input.");
+            _ = Digest(export, "producerImageSha256");
+            _ = Digest(export, "producerSourceSnapshotSha256");
+
             byte[] hwir = Bytes(export, "hwirBytes", MaximumArtifactBytes);
             byte[] native = Bytes(export, "nativeRtlBytes", MaximumArtifactBytes);
             byte[] circt = Bytes(export, "circtRtlBytes", MaximumCirctBytes);
@@ -119,10 +126,7 @@ internal static class ClockedParityExport
             string rebuiltNative = new ClockedRegisterSystemVerilogEmitter().Emit(validated);
             Require(Encoding.UTF8.GetBytes(rebuiltNative.ReplaceLineEndings("\n")).AsSpan().SequenceEqual(native), "Recomputed native SV differs.");
             string circtText = new UTF8Encoding(false, true).GetString(circt);
-            Require(!circtText.Contains('\0') &&
-                Regex.Matches(circtText, @"(?m)^[ \t]*module[ \t]+([a-zA-Z_][a-zA-Z0-9_$]*)[ \t]*\(").Count == 1 &&
-                Regex.IsMatch(circtText, @"(?m)^[ \t]*module[ \t]+" + Regex.Escape(original.Name) + @"[ \t]*\(") &&
-                Regex.Matches(circtText, @"(?m)^[ \t]*endmodule\b").Count == 1,
+            Require(CirctScalarCandidateEmitter.HasExpectedClockedModule(circtText, original.Name),
                 "CIRCT SV module differs.");
             return validated;
         }

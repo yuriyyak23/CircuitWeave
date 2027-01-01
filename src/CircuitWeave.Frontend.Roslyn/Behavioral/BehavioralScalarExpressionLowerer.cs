@@ -31,6 +31,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private HashSet<ILocalSymbol>? declaredLocals;
     private Dictionary<ILocalSymbol, IArrayCreationOperation>? localTables;
     private IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? Tables => localTables ?? constantTables;
+    private Dictionary<ILocalSymbol, (string Extent, int MinimumLength)>? localBoundedZeroArrays;
+    private IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? BoundedZeroArrays =>
+        localBoundedZeroArrays ?? boundedZeroArrays;
 
     private static readonly BehavioralScalarType BooleanType = new("bool", 1, false, true);
 
@@ -71,11 +74,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 localZeroLength.Property.Name == "Length" && localZeroLength.Instance is { } localZeroReceiver &&
                 OwnedConstantLookup.IsLengthReceiver(localZeroLength, localZeroReceiver) &&
                 OwnedConstantLookup.Unwrap(localZeroReceiver) is ILocalReferenceOperation localZeroArray &&
-                boundedZeroArrays is not null && boundedZeroArrays.TryGetValue(localZeroArray.Local, out var zeroLengthBinding):
+                BoundedZeroArrays is { } zeroArrays && zeroArrays.TryGetValue(localZeroArray.Local, out var zeroLengthBinding):
                 return zeroLengthBinding.Extent;
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
                 OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
-                boundedZeroArrays is not null && boundedZeroArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
+                BoundedZeroArrays is { } zeroReadArrays && zeroReadArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
                 OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken):
                 _ = Lower(localZeroRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, localZeroRead, BigInteger.Zero, null, null);
@@ -724,6 +727,17 @@ internal sealed class BehavioralScalarExpressionLowerer(
         declaredLocals ??= new(SymbolEqualityComparer.Default);
         if (symbol.Type is IArrayTypeSymbol)
         {
+            if (loadMemory is null && OwnedConstantLookup.TryLocalBoundedZeroArray(variable, owner, cancellationToken,
+                out var bounded, out int minimumLength))
+            {
+                if (!declaredLocals.Add(symbol))
+                    throw new BehavioralExpressionRefusalException("Expected one bounded array declaration.");
+                string extent = Lower(bounded.DimensionSizes[0]);
+                localBoundedZeroArrays ??= boundedZeroArrays is null ? new(SymbolEqualityComparer.Default) :
+                    new(boundedZeroArrays, SymbolEqualityComparer.Default);
+                localBoundedZeroArrays.Add(symbol, (extent, minimumLength));
+                return;
+            }
             if (!OwnedConstantLookup.TryLocalTable(variable, owner, cancellationToken, out var creation) ||
                 !declaredLocals.Add(symbol))
                 throw new BehavioralExpressionRefusalException("A local table requires one nonescaping constant array initializer.");
@@ -1323,7 +1337,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
             activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
-            sourceScalarBody: sourceScalarBody, boundedZeroArrays: boundedZeroArrays);
+            sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)

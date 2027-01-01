@@ -37,10 +37,6 @@ internal static class ClockedParityCommand
         Guid invocation = export.GetProperty("invocation").GetGuid();
         if (invocation == Guid.Empty)
             throw new InvalidDataException("Missing clocked export invocation.");
-        foreach (string field in new[] { "requestSha256", "snapshotSha256", "inputRequestSha256",
-            "inputSnapshotSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
-            if (!ExternalSimulationDigests.IsSha256(export.GetProperty(field).GetString() ?? ""))
-                throw new InvalidDataException("Missing export identity field " + field);
 
         var design = ClockedParityExport.Open(export);
         var module = design.Design.Modules.Single();

@@ -12,7 +12,7 @@ public sealed record FixedPointReplayRow(bool Reset, bool Enable, bool InValid, 
 public sealed record FixedPointReplayResult(int Accepted, int Retired, int Dropped, int ResetEdges,
     int StallEdges, int Edges);
 
-/// <summary>Replays the pinned HWIR and an independent floor-wrap Q-format model.</summary>
+/// <summary>Replays pinned HWIR and an independent Q-format arithmetic model.</summary>
 public static class FixedPointPipelineReplay
 {
     private static InvalidDataException Refuse(string reason) => new("FG10-FIXED-REPLAY: " + reason);
@@ -32,8 +32,10 @@ public static class FixedPointPipelineReplay
     {
         ArgumentNullException.ThrowIfNull(rows);
         token.ThrowIfCancellationRequested();
-        bool signed = profile == "signed16-floor-wrap";
-        if ((!signed && profile != "unsigned16-floor-wrap") || fraction < 1 || fraction > (signed ? 15 : 16) ||
+        bool signed = profile is FixedPointMultiplyProfiles.SignedFloorWrap or
+            FixedPointMultiplyProfiles.SignedTowardZeroWrap;
+        bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
+        if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             hwir.Length is < 1 or > 8 * 1024 * 1024 || expectedSha256 is not { Length: 64 } ||
             !expectedSha256.All(char.IsAsciiHexDigitLower) || rows.Count is < 1 or > 65_536 ||
             rows[0] is not { Reset: true } || string.IsNullOrEmpty(leftPort) || string.IsNullOrEmpty(rightPort) ||
@@ -82,8 +84,9 @@ public static class FixedPointPipelineReplay
                 r.Reset is not { Kind: HwResetKind.Synchronous, Polarity: HwResetPolarity.ActiveHigh } rr || rr.Signal != reset.Name ||
                 r.Type.FourState || r.Type.Width is < 1 or > 64) ||
             module.Nodes.Any(n => n is not (HwRegisterNode or HwOutputDriveNode or HwConstantNode or HwOperationNode)) ||
-            module.Nodes.OfType<HwOperationNode>().Any(op => op.Opcode is not
-                ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") ||
+            module.Nodes.OfType<HwOperationNode>().Any(op =>
+                (op.Opcode is not ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") &&
+                    !(towardZero && (op.Opcode is "add" or "and"))) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
                 op.ResultType.Width is < 1 or > 64))
             throw Refuse("Unsupported register, output or scalar operation.");
@@ -117,9 +120,13 @@ public static class FixedPointPipelineReplay
 
         var expected = new ushort?[pipeline.ValidStages.Length];
         int accepted = 0, retired = 0, dropped = 0, resetsSeen = 0, stalls = 0;
-        ushort Multiply(ushort a, ushort b) => signed
-            ? unchecked((ushort)(((long)(short)a * (short)b) >> fraction))
-            : unchecked((ushort)(((ulong)a * b) >> fraction));
+        ushort Multiply(ushort a, ushort b)
+        {
+            if (!signed) return unchecked((ushort)(((ulong)a * b) >> fraction));
+            int product = (int)(short)a * (short)b;
+            if (towardZero) return unchecked((ushort)(short)(product / (1 << fraction)));
+            return unchecked((ushort)(short)(product >> fraction));
+        }
 
         for (int edge = 0; edge < rows.Count; edge++)
         {

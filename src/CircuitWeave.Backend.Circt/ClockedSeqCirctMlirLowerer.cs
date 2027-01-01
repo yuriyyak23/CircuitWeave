@@ -10,6 +10,8 @@ namespace CircuitWeave.Backend.Circt;
 /// <summary>Candidate MLIR for synchronous registers with typed next-state logic.</summary>
 internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
 {
+    private const int MaximumNodes = 512;
+
     public HardwareMlirModule LowerToMlir(HwValidatedDesign candidate, HardwareBackendOptions options,
         CancellationToken cancellationToken = default)
     {
@@ -18,7 +20,7 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         if (options.BackendId != "circt-cli" || candidate.Design.Modules.Count != 1)
             throw Refusal("Expected one clocked module and explicit circt-cli backend.");
         HwModule original = candidate.Design.Modules.Single();
-        if (original.Ports.Count is < 4 or > 64 || original.Nodes.Count is < 2 or > 512 || original.Instances.Count != 0)
+        if (original.Ports.Count is < 4 or > 64 || original.Nodes.Count is < 2 or > MaximumNodes || original.Instances.Count != 0)
             throw Refusal("Clocked module exceeds interface or graph limits.");
         // The native SV emitter and CIRCT must preserve the same unescaped names.
         if (!ScalarCirctMlirLowerer.SafeName(original.Name) ||
@@ -30,7 +32,9 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         HwValidationResult check = new FailClosedHardwareIrValidator().Validate(serializer.Deserialize(bytes), cancellationToken);
         if (!check.Accepted || check.Validated is null || check.Validated.CanonicalDigest != candidate.CanonicalDigest)
             throw Refusal("Invalid or changed HWIR identity.");
-        HwModule module = check.Validated.Design.Modules.Single();
+        // Keep canonical HWIR as the source identity. Expand only the private emission view.
+        HwModule module = RomHwirExpansion.Expand(check.Validated.Design.Modules.Single(),
+            MaximumNodes, "HWC0710", cancellationToken);
         var registers = module.Nodes.OfType<HwRegisterNode>().OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
         var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
         if (registers.Length is < 1 or > 17 || drives.Length != registers.Length ||

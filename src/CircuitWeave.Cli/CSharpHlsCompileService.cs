@@ -356,11 +356,10 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Independent vectors require the numeric profile and a raw SHA pin.", true);
         if (fixedPointMul != optional.ContainsKey("--fixed-point-profile") ||
             fixedPointMul != optional.ContainsKey("--fixed-point-fraction") ||
-            fixedPointMul && (fixedProfile is not ("signed16-floor-wrap" or "unsigned16-floor-wrap") ||
-                !int.TryParse(fractionText, System.Globalization.NumberStyles.None,
+            fixedPointMul && (!int.TryParse(fractionText, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out fixedFraction) ||
                 fractionText != fixedFraction.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
-                fixedFraction < 1 || fixedFraction > (fixedProfile == "signed16-floor-wrap" ? 15 : 16) ||
+                !FixedPointMultiplyProfiles.IsSupported(fixedProfile, fixedFraction) ||
                 optional.GetValueOrDefault("--architecture") != "fixed" ||
                 optional.GetValueOrDefault("--stop-after") != "rtl" ||
                 optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
@@ -370,7 +369,7 @@ public sealed partial class CSharpHlsCompileService
                     "--schedule" or "--schedule-sha256" or "--producer-image-sha256" or
                     "--producer-source-snapshot-sha256" or "--snapshot-input" or "--source-display-root" or
                     "--capture-receipt" or "--capture-receipt-sha256"))))
-            return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Expected a pinned fixed schedule and explicit 16-bit floor-wrap scale.", true);
+            return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Expected a pinned fixed schedule and supported 16-bit fixed-point scale.", true);
         bool scalarMapping = format is "scalar-mapping-v3" or "scalar-mapping-v4";
         bool stageV2 = scalarMapping || format == "scalar-stage-v2";
         bool clockedAuditedExport = format == "clocked-circt-sv-v2";

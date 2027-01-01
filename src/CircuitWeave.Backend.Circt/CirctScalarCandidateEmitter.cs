@@ -43,6 +43,27 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
     public const string QualifiedCirctOptExecutableSha256 =
         "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e";
 
+    /// <summary>Checks the clocked CIRCT SystemVerilog output shape.</summary>
+    public static bool HasExpectedClockedModule(string systemVerilogText, string moduleName) =>
+        HasExpectedModule(systemVerilogText, moduleName, true, out _, out _);
+
+    private static bool HasExpectedModule(string text, string moduleName, bool clocked,
+        out int headerCount, out int endingCount)
+    {
+        MatchCollection headers = Regex.Matches(text,
+            @"(?m)^[ \t]*module[ \t]+([a-zA-Z_][a-zA-Z0-9_$]*)[ \t]*\(",
+            RegexOptions.CultureInvariant);
+        MatchCollection endings = Regex.Matches(text, @"(?m)^[ \t]*endmodule\b",
+            RegexOptions.CultureInvariant);
+        headerCount = headers.Count;
+        endingCount = endings.Count;
+        if (headerCount != 1 || endingCount != 1 || headers[0].Groups[1].Value != moduleName)
+            return false;
+        return !clocked || (endings[0].Index > headers[0].Index &&
+            !text.Contains('\0') && !text.Contains('\uFFFD') &&
+            Regex.Matches(text, @"(?m)^[ \t]*module\b", RegexOptions.CultureInvariant).Count == 1);
+    }
+
     /// <summary>Reconstructs the clocked success audit from external pins without starting a tool.</summary>
     public static string ReplayClockedAudit(bool version, string executable, string workspace,
         string mlirSha256, string stdoutSha256, string stderrSha256) =>
@@ -194,18 +215,11 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
             // The bridge's result is untrusted until successful/complete. Reject
             // extra modules and partial output even with exit code zero.
             string sv = result.StandardOutput;
-            MatchCollection headers = Regex.Matches(sv,
-                @"(?m)^[ \t]*module[ \t]+([a-zA-Z_][a-zA-Z0-9_$]*)[ \t]*\(",
-                RegexOptions.CultureInvariant);
-            MatchCollection endings = Regex.Matches(sv, @"(?m)^[ \t]*endmodule\b",
-                RegexOptions.CultureInvariant);
-            if (!result.Succeeded || headers.Count != 1 || endings.Count != 1 ||
-                headers[0].Groups[1].Value != module.Name ||
-                clocked && (endings[0].Index <= headers[0].Index || sv.Contains('\0') || sv.Contains('\uFFFD') ||
-                    Regex.Matches(sv, @"(?m)^[ \t]*module\b", RegexOptions.CultureInvariant).Count != 1))
+            bool validModule = HasExpectedModule(sv, module.Name, clocked, out int headerCount, out int endingCount);
+            if (!result.Succeeded || !validModule)
                 throw new CirctScalarCandidateException("HWC0707",
                     $"CIRCT did not emit exactly one complete {module.Name} candidate (exit {result.ExitCode}, " +
-                    $"truncated {result.OutputTruncated}, modules {headers.Count}, ends {endings.Count}). " +
+                    $"truncated {result.OutputTruncated}, modules {headerCount}, ends {endingCount}). " +
                     result.StandardError[..Math.Min(result.StandardError.Length, 4096)]);
 
             string digest = Convert.ToHexString(SHA256.HashData(
