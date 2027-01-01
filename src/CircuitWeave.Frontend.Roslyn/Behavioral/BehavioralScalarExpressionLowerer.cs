@@ -24,7 +24,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Func<IArrayElementReferenceOperation, string>? loadMemory = null,
     Func<IOperation, string?>? effectExpression = null,
     bool sourceScalarBody = false,
-    IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? boundedZeroArrays = null)
+    IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? boundedZeroArrays = null,
+    SemanticModel? sourceModel = null)
 {
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
@@ -1367,7 +1368,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
             activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
-            sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays);
+            sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays, sourceModel: sourceModel);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)
@@ -1659,12 +1660,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
         // A newly created static method group can be invoked in the same expression
         // without storing a delegate or extending its lifetime. Resolve the exact
         // method symbol, then lower its scalar body through the ordinary helper path.
-        if (ImmediateStaticDelegate.TryResolve(invocation, out IMethodSymbol target))
+        if (ImmediateStaticDelegate.TryResolve(invocation, out IMethodSymbol target, sourceModel))
             return LowerOwnedCall(target, invocation.Arguments, invocation.Type, sameStateReceiver: false,
                 delegateInvoke: invocation.TargetMethod);
 
         if (invocation.TargetMethod.MethodKind == MethodKind.LocalFunction &&
-            !ImmediateStaticDelegate.TryResolveDirectLocal(invocation, out _))
+            !ImmediateStaticDelegate.TryResolveDirectLocal(invocation, out _, sourceModel))
             throw new BehavioralExpressionRefusalException("A local helper requires an exact capture-free static target.");
 
         return LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,

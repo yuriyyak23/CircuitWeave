@@ -946,7 +946,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
-                    constantTables: tables, boundedZeroArrays: boundedArrays);
+                    constantTables: tables, boundedZeroArrays: boundedArrays, sourceModel: semanticModel);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
                 bool HasIncomingRangeProof(IOperation update, ImmutableArray<IOperation> operations, int updatePosition)
                 {

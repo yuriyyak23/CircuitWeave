@@ -9,7 +9,8 @@ namespace CircuitWeave.Frontend.Roslyn;
 internal static class ImmediateStaticDelegate
 {
     // Direct calls share the same closed, capture-free top-level local profile.
-    internal static bool TryResolveDirectLocal(IInvocationOperation invocation, out IMethodSymbol target)
+    internal static bool TryResolveDirectLocal(IInvocationOperation invocation, out IMethodSymbol target,
+        SemanticModel? sourceModel = null)
     {
         target = null!;
         if (invocation.Instance is not null || invocation.TargetMethod is not
@@ -19,7 +20,7 @@ internal static class ImmediateStaticDelegate
             method.DeclaringSyntaxReferences[0].GetSyntax() is not LocalFunctionStatementSyntax
                 { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } syntax ||
             syntax.SyntaxTree != invocation.Syntax.SyntaxTree || !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
-            invocation.SemanticModel is not { } model ||
+            ResolveLocalModel(invocation, method, sourceModel, immediate: false) is not { } model ||
             !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax), method) ||
             method.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } owner ||
             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null ||
@@ -37,7 +38,8 @@ internal static class ImmediateStaticDelegate
         return true;
     }
 
-    internal static bool TryResolve(IInvocationOperation invocation, out IMethodSymbol target)
+    internal static bool TryResolve(IInvocationOperation invocation, out IMethodSymbol target,
+        SemanticModel? sourceModel = null)
     {
         target = null!;
         IOperation? receiver = invocation.Instance;
@@ -64,7 +66,8 @@ internal static class ImmediateStaticDelegate
         {
             if (method.DeclaringSyntaxReferences[0].GetSyntax() is not LocalFunctionStatementSyntax localSyntax ||
                 localSyntax.SyntaxTree != invocation.Syntax.SyntaxTree ||
-                !localSyntax.Modifiers.Any(SyntaxKind.StaticKeyword) || invocation.SemanticModel is not { } semanticModel ||
+                !localSyntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
+                ResolveLocalModel(invocation, method, sourceModel, immediate: true) is not { } semanticModel ||
                 semanticModel.GetDeclaredSymbol(localSyntax) is not { } localSymbol ||
                 !SymbolEqualityComparer.Default.Equals(localSymbol, method) ||
                 method.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } containingMethod ||
@@ -88,6 +91,20 @@ internal static class ImmediateStaticDelegate
 
         target = method;
         return true;
+    }
+
+    private static SemanticModel? ResolveLocalModel(IInvocationOperation invocation, IMethodSymbol method,
+        SemanticModel? sourceModel, bool immediate)
+    {
+        if (invocation.SemanticModel is { } knownModel) return knownModel;
+        // A CFG operation need not carry its semantic model. Rebind the exact
+        // invocation syntax before using the CFG owner's model for local scope.
+        if (sourceModel is null || sourceModel.SyntaxTree != invocation.Syntax.SyntaxTree ||
+            sourceModel.GetOperation(invocation.Syntax) is not IInvocationOperation source ||
+            !SymbolEqualityComparer.Default.Equals(source.TargetMethod, invocation.TargetMethod))
+            return null;
+        bool resolved = immediate ? TryResolve(source, out var target) : TryResolveDirectLocal(source, out target);
+        return resolved && SymbolEqualityComparer.Default.Equals(target, method) ? sourceModel : null;
     }
 
     private static bool IsLocalCaller(IInvocationOperation invocation, SemanticModel model, IMethodSymbol owner)
