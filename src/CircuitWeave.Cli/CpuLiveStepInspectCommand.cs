@@ -52,8 +52,13 @@ internal static class CpuLiveStepInspectCommand
             var token = cancellation.Token;
             bool withExpected = args.Where((_, i) => i >= 2 && i % 2 == 0)
                 .Any(key => key is "--expected" or "--expected-sha256");
+            bool withMemory = args.Where((_, i) => i >= 2 && i % 2 == 0)
+                .Any(key => key is "--memory-observation" or "--memory-observation-sha256");
+            if (withMemory && !withExpected)
+                throw new InvalidDataException("Independent memory observations require independent controller expectations.");
             string[] files = ["--request", "--cpu-input", "--host-profile", "--rtl-capture"];
             if (withExpected) files = [.. files, "--expected"];
+            if (withMemory) files = [.. files, "--memory-observation"];
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, []);
             string requestPin = options["--request-sha256"];
             string inputPin = options["--cpu-input-sha256"];
@@ -104,6 +109,15 @@ internal static class CpuLiveStepInspectCommand
                 verified["schema"] = "circuitweave.live-cpu-step-rtl-inspection/v2";
                 verified["expectedSha256"] = expectedPin;
                 verified["independentObservation"] = "Matched";
+                if (withMemory)
+                {
+                    var input = CpuWindowRetainCommand.DecodeCpuInput(CpuWindowInspectCommand.ReadPinnedJson(
+                        options["--cpu-input"], inputPin, CpuWindowRetainCommand.MaximumCpuInputBytes, token));
+                    var memory = LiveCpuStepMemoryObservation.Check(host, plan, input, hostPin, capturePin,
+                        expectedPin, options["--memory-observation"], options["--memory-observation-sha256"], token);
+                    verified["schema"] = "circuitweave.live-cpu-step-rtl-inspection/v3";
+                    verified["memoryObservation"] = JsonSerializer.SerializeToNode(memory, JsonSerializerOptions.Web);
+                }
                 Console.WriteLine(verified.ToJsonString(JsonSerializerOptions.Web));
             }
             return 0;

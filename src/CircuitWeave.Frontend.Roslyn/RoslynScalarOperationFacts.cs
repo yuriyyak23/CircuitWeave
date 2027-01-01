@@ -79,6 +79,8 @@ internal static class RoslynScalarOperationFacts
             statements[3] is not IReturnOperation { ReturnedValue: IFieldReferenceOperation field } ||
             init.Elements.Length != 2 ||
             init.Type is not INamedTypeSymbol tupleType || !IsValueTuple2(tupleType) ||
+            !SymbolEqualityComparer.Default.Equals(tupleType.OriginalDefinition,
+                method.ReturnType.ContainingAssembly?.GetTypeByMetadataName("System.ValueTuple`2")) ||
             !IsSupportedTupleType(tupleType) ||
             !SymbolEqualityComparer.Default.Equals(originalDecl.Symbol.Type, tupleType) ||
             !SymbolEqualityComparer.Default.Equals(copyDecl.Symbol.Type, tupleType) ||
@@ -103,8 +105,8 @@ internal static class RoslynScalarOperationFacts
             !ParametersMatch(method.Parameters, firstType, secondType) ||
             !TupleElementMatches(init.Elements[0], firstType) ||
             !TupleElementMatches(init.Elements[1], secondType) ||
-            !TupleElementMatches(replacement.Elements[0], firstType) ||
-            !TupleElementMatches(replacement.Elements[1], secondType) ||
+            !ReplacementElementMatches(replacement.Elements[0], firstType) ||
+            !ReplacementElementMatches(replacement.Elements[1], secondType) ||
             !SymbolEqualityComparer.Default.Equals(assign.Value.Type, tupleType)) return false;
         shape = new(originalDecl.Symbol, copyDecl.Symbol, init, replacement, assign.Value, field);
         return true;
@@ -127,6 +129,20 @@ internal static class RoslynScalarOperationFacts
             operation is IParameterReferenceOperation parameter &&
             parameter.Parameter.RefKind == RefKind.None &&
             SymbolEqualityComparer.Default.Equals(parameter.Type, expectedType);
+
+        bool ReplacementElementMatches(IOperation operation, ITypeSymbol expectedType)
+        {
+            if (TupleElementMatches(operation, expectedType)) return true;
+            return operation is IFieldReferenceOperation
+                { Field.IsStatic: false, Instance: ILocalReferenceOperation local } field &&
+                local.Local.RefKind == RefKind.None &&
+                (SymbolEqualityComparer.Default.Equals(local.Local, originalDecl.Symbol) ||
+                 SymbolEqualityComparer.Default.Equals(local.Local, copyDecl.Symbol)) &&
+                SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, tupleType) &&
+                field.Field.Name is "Item1" or "Item2" &&
+                SymbolEqualityComparer.Default.Equals(field.Field.Type, expectedType) &&
+                SymbolEqualityComparer.Default.Equals(field.Type, expectedType);
+        }
 
         static bool TryGetTupleValue(IOperation value, out ITupleOperation? tuple)
         {

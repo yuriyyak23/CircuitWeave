@@ -66,9 +66,21 @@ internal static class ElasticCoreCirctPair
             var prepared = ElasticCoreCirctScenario.Prepare(plan, originalInvocation, reportSha256,
                 svReceiptSha256, expectationPath, expectationPin, token);
             var document = JsonSerializer.SerializeToNode(payload, JsonSerializerOptions.Web)!.AsObject();
-            document["schema"] = "circuitweave.elastic-core-circt-ext03-plan/v1";
+            bool compact = options.GetValueOrDefault("--elastic-core-compact-plan") == "true";
+            document["schema"] = compact ? "circuitweave.elastic-core-circt-ext03-plan/v2" :
+                "circuitweave.elastic-core-circt-ext03-plan/v1";
             document["expectationsSha256"] = expectationPin;
-            document["scenario"] = JsonSerializer.SerializeToNode(prepared.Scenario, JsonSerializerOptions.Web);
+            if (compact)
+            {
+                document["scenarioContract"] = JsonSerializer.SerializeToNode(new
+                {
+                    prepared.Scenario.Ports, prepared.Scenario.Clocked, prepared.Scenario.ClockContractText,
+                    prepared.Scenario.ClockedPair
+                }, JsonSerializerOptions.Web);
+                document["vectorCount"] = prepared.Scenario.Vectors.Count;
+            }
+            else
+                document["scenario"] = JsonSerializer.SerializeToNode(prepared.Scenario, JsonSerializerOptions.Web);
             document["planSha256"] = prepared.PlanSha256;
             document["clockSha256"] = prepared.ClockSha256;
             document["harnessSha256"] = prepared.HarnessSha256;

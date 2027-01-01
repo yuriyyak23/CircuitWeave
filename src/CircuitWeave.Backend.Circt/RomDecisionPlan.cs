@@ -133,6 +133,27 @@ internal sealed class RomDecisionPlan
                     best.AddressCost = scaledCost;
                 }
             }
+            // A descending modular stride uses the same scaled index and
+            // subtracts it from the basis. Prefer the existing addition on ties.
+            if (best.AddressCost != scaledCost)
+            {
+                ulong descending = unchecked(basis - Convert.ToUInt64(words[1], 2)) & mask;
+                if (descending > 1 && BitOperations.IsPow2(descending))
+                {
+                    bool matches = true;
+                    for (int i = 1; i < words.Length && matches; i++)
+                    {
+                        ulong expected = Convert.ToUInt64(words[i], 2);
+                        matches = (unchecked(basis - descending * (ulong)i) & mask) == expected;
+                    }
+                    if (matches)
+                    {
+                        best.AddressOpcode = "sub";
+                        best.AddressMultiplier = descending;
+                        best.AddressCost = scaledCost;
+                    }
+                }
+            }
         }
         return best;
     }

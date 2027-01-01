@@ -63,6 +63,8 @@ SourceReviewed, Release CLI BuildConfirmed. Реальный Host/Linux запу
 
 Пара `--elastic-core-pair-expectations <file> --elastic-core-pair-expectations-sha256 <pin>` добавляет независимые ожидания и EXT03 сценарий для обоих wrapper. Replay сверяет pre/post-edge valid, ready и действительные payload. `CaptureElasticCoreCirctPairAsync` принимает закреплённые план и Host profile, проверяет staged RTL и ожидания и возвращает два capture. Холодный импорт через `produce` сверяет повторно построенный план и восемь отдельных tool audits. SourceReviewed, Release CLI BuildConfirmed (954 предупреждения, 0 ошибок). Host/RTL и холодный обмен NotRun. [Очередь](../../TEST_TODO.md#fg-060914--elastic-core-circt-paired-ext03).
 
+`--elastic-core-compact-plan true` включает EXT03 v2. План хранит контракт портов и число векторов, а Host восстанавливает полный сценарий из независимо закреплённых ожиданий до сверки plan/clock/harness/driver pins. V1 остаётся доступным в прежнем формате. Лимит inline ответа 512 KiB, вход ожиданий до 8 MiB. SourceReviewed, Release CLI BuildConfirmed (6352 предупреждения, 0 ошибок). Фактический Host/RTL запуск NotRun. [Очередь](../../TEST_TODO.md#fg-060914--elastic-compact-ext03-plan-v2).
+
 ## FG-08/09 · Dual elastic instance lineage
 
 Для `elastic-dual-v1` передать `--dual-elastic-lineage true` и закреплённый `--dual-elastic-export <file> --dual-elastic-export-sha256 <sha>`. Отдельный отчёт `circuitweave.dual-elastic-instance-lineage/v1` связывает выданный top с двумя экземплярами worker, их ordinal/tag, путями до core и точными соединениями портов. Карта строится из тех же списков сигналов и соединений, что и SV. Общий slot, grant, tag и preference имеют собственные имена.

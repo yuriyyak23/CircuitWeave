@@ -35,7 +35,12 @@ public sealed partial class CSharpHlsCompileService
             scheduleInputSha256, producerImageSha256, producerSourceSnapshotSha256,
             profileSha256 = Sha(profileBytes), profile = admission, profileBase64 = profileBytes,
             operandWidth = 16, productWidth = 32, resultWidth = 16,
-            rounding = admission.Profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap ? "TowardZero" : "Floor",
+            rounding = admission.Profile switch
+            {
+                FixedPointMultiplyProfiles.SignedTowardZeroWrap => "TowardZero",
+                FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap => "NearestHalfUp",
+                _ => "Floor"
+            },
             overflow = "Wrap",
             result.Profile.Stages, physicalBindings = bindings, roots = bindings.Roots,
             hwirSha256 = candidate.HwirSha256, hwirBase64 = hwir,

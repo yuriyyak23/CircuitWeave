@@ -1525,8 +1525,21 @@ internal sealed class BoundedScalarOperationLowerer
                 Dictionary<ISymbol, string> tupleSecond = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default);
                 tupleSecond[tupleShape.Original] = second;
                 tupleSecond[tupleShape.Copy] = second;
-                string replacementFirst = Value(tupleShape.Reassignment.Elements[0], values, method);
-                string replacementSecond = Value(tupleShape.Reassignment.Elements[1], tupleSecond, method);
+                // Tuple assignment evaluates both lanes before changing the original.
+                // Each dictionary is a snapshot of one old scalar lane, including
+                // the independent value-copy binding.
+                string ReplacementLane(IOperation element)
+                {
+                    if (element is IFieldReferenceOperation { Instance: ILocalReferenceOperation local } field)
+                    {
+                        Dictionary<ISymbol, string> lane = field.Field.Name == "Item1" ? values : tupleSecond;
+                        if (lane.TryGetValue(local.Local, out string? previous)) return previous;
+                        throw new BoundedRoslynCandidateException("HWR0609", "Missing proven tuple lane snapshot.");
+                    }
+                    return Value(element, values, method);
+                }
+                string replacementFirst = ReplacementLane(tupleShape.Reassignment.Elements[0]);
+                string replacementSecond = ReplacementLane(tupleShape.Reassignment.Elements[1]);
                 values[tupleShape.Original] = replacementFirst;
                 tupleSecond[tupleShape.Original] = replacementSecond;
                 return tupleShape.ReturnedField.Field.Name == "Item1" ? values[tupleShape.Copy] : tupleSecond[tupleShape.Copy];

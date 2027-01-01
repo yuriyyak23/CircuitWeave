@@ -677,7 +677,8 @@ public sealed class RoslynScalarEffectPreflight
                     // A C# const is substituted by Roslyn as a compile-time value. The
                     // referenced metadata assembly is already byte-pinned by the input
                     // snapshot; admitting it does not create a runtime field read.
-                    if (tupleLocalCopy && ReferenceEquals(field, tupleShape!.ReturnedField)) break;
+                    if (tupleLocalCopy && (ReferenceEquals(field, tupleShape!.ReturnedField) ||
+                        tupleShape.Reassignment.Elements.Any(element => ReferenceEquals(element, field)))) break;
                     if (!field.Field.IsConst || !field.Field.IsStatic || !field.Field.HasConstantValue ||
                         field.Instance is not null || !Scalar(field.Type))
                         Error("HWR0407", "Only static compile-time scalar constants are supported.", operation);

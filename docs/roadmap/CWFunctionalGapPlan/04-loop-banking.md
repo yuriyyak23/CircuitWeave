@@ -58,3 +58,7 @@ SourceReviewed. Независимые входы и oracle предоставл
 `csharp-hls produce` в транзакционном RAM-профиле использует доказательство диапазона для динамических аргументов `Array.Copy`. Для встроенного вычитания одинаковых Int32/UInt32 требуются известные границы с 0 <= rightLower <= rightUpper <= leftLower <= leftUpper <= 16. Checked допускается с существующим доказательством promoted arithmetic. Верхняя граница равна leftUpper - rightLower. Проверки глубины и бюджета анализа сохраняются.
 
 Например, для `((x & 7) + 8) - (y & 7)` длина не превышает 15. При пересекающихся диапазонах без дополнительного доказательства сохраняется отказ. Границы backing и порядок snapshot-чтений перед записями проверяются отдельно. SourceReviewed, Release BuildConfirmed 3350/0, приёмка NotRun. [Очередь](../../TEST_TODO.md#t18--bounded-copy-range-subtraction).
+
+## FG-11 · descending ROM stride
+
+`RomDecisionPlan` рассматривает вычитание масштабированного индекса для ROM с отрицательным модульным шагом степени двойки. Кандидат принимается только после сравнения каждого слова по модулю ширины результата и при меньшей стоимости, чем текущий план. При равной стоимости сохраняется ранее выбранное сложение. Например, слова 32, 28, 24, 20 задают шаг −4. `RomHwirExpansion` использует существующие mul и sub в CIRCT scalar, clocked и hierarchical lowering. Семантика независимого native SV ROM emitter сохраняется. SourceReviewed, Release BuildConfirmed 6352/0, приёмка NotRun. [Очередь](../../TEST_TODO.md#fg-11--descending-rom-stride).

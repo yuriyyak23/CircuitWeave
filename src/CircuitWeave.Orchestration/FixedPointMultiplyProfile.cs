@@ -9,11 +9,11 @@ public sealed record FixedPointMultiplyAdmission
 {
     internal FixedPointMultiplyAdmission(string profile, int fraction, string symbol, string typedBodyDigest,
         string behavioralDigest, ImmutableArray<string> operationIds, string bir, string shiftCount,
-        (string SignCount, string BiasMask)? correction)
+        (string SignCount, string BiasMask)? correction, string? roundingBias)
     {
         Profile = profile; Fraction = fraction; ExactSymbol = symbol; TypedBodyDigest = typedBodyDigest;
         BehavioralDigest = behavioralDigest; OperationIds = operationIds; Bir = bir;
-        ShiftCount = shiftCount; Correction = correction;
+        ShiftCount = shiftCount; Correction = correction; RoundingBias = roundingBias;
     }
 
     public string Profile { get; }
@@ -26,6 +26,7 @@ public sealed record FixedPointMultiplyAdmission
     internal string Bir { get; }
     internal string ShiftCount { get; }
     internal (string SignCount, string BiasMask)? Correction { get; }
+    internal string? RoundingBias { get; }
 }
 
 /// <summary>Admission for exact typed scalar Q-format multiplication and its issued fixed pipeline.</summary>
@@ -38,7 +39,9 @@ public static class FixedPointMultiplyProfile
     {
         ArgumentNullException.ThrowIfNull(graph);
         token.ThrowIfCancellationRequested();
-        bool signed = profile != FixedPointMultiplyProfiles.UnsignedFloorWrap;
+        bool nearest = profile == FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap;
+        bool signed = profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
+            FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             graph.Roots.Length != 1 || graph.Sources.Length != 1 || graph.Sources[0] is not { Projection: { } p, Candidate: { } design } ||
@@ -49,7 +52,7 @@ public static class FixedPointMultiplyProfile
         string multiply = $"Multiply:{wide}({wide},{wide})";
         string shift = $"ShiftRight:{wide}({wide},int)";
         string truncate = $"Convert.Truncate:{narrow}({wide})";
-        if (p.Operations.Count != (towardZero ? 8 : 5) ||
+        if (p.Operations.Count != (towardZero ? 8 : nearest ? 6 : 5) ||
             p.Operations is not [var a, var b, var mul, .., var shr, var trunc] ||
             a.Signature != widen || b.Signature != widen || mul.Signature != multiply || shr.Signature != shift ||
             trunc.Signature != truncate || a.OperandValueIds is not [var av] || b.OperandValueIds is not [var bv] ||
@@ -62,6 +65,7 @@ public static class FixedPointMultiplyProfile
             throw Refuse("Expected two ordered widenings, multiply, constant shift and truncation in typed BIR.");
 
         (string SignCount, string BiasMask)? correction = null;
+        string? roundingBias = null;
         HashSet<string> inputsAndConstants = new([av, bv, constant], StringComparer.Ordinal);
         if (towardZero)
         {
@@ -79,6 +83,16 @@ public static class FixedPointMultiplyProfile
             inputsAndConstants.Add(signCount);
             inputsAndConstants.Add(biasMask);
         }
+        else if (nearest)
+        {
+            var sum = p.Operations[3];
+            if (sum.Signature != "Add:uint(uint,uint)" ||
+                sum.OperandValueIds is not [var product, var bias] ||
+                product != mul.ResultValueId || lhs != sum.ResultValueId)
+                throw Refuse("Expected unsigned half-up bias addition before the final shift.");
+            roundingBias = bias;
+            inputsAndConstants.Add(bias);
+        }
         else if (lhs != mul.ResultValueId)
             throw Refuse("Expected the product directly at the floor shift.");
         if (p.InputValueIds.Count != inputsAndConstants.Count || !inputsAndConstants.SetEquals(p.InputValueIds))
@@ -92,7 +106,7 @@ public static class FixedPointMultiplyProfile
             throw Refuse("Expected two 16-bit operands and one matching result.");
         string[] ids = p.Operations.Select(op => op.ResultValueId).ToArray();
         var admission = new FixedPointMultiplyAdmission(profile, fraction, p.ExactSymbol, p.TypedBodyDigest, p.BehavioralDigest,
-            [.. p.Operations.Select(op => op.OperationId)], graph.BirId, constant, correction);
+            [.. p.Operations.Select(op => op.OperationId)], graph.BirId, constant, correction, roundingBias);
         CheckLogic(module, ids, inputs.Select(port => port.Name).ToArray(), output.Name, admission, null, token);
         return admission;
     }
@@ -100,7 +114,8 @@ public static class FixedPointMultiplyProfile
     private static void CheckLogic(HwModule module, string[] ids, string[] inputs, string output,
         FixedPointMultiplyAdmission admission, FixedBindingReport? physical, CancellationToken token)
     {
-        bool signed = admission.Profile != FixedPointMultiplyProfiles.UnsignedFloorWrap;
+        bool signed = admission.Profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
+            FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
         var narrow = new HwBitVectorType(16, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
         var wide = new HwBitVectorType(32, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
         var unsigned = new HwBitVectorType(32);
@@ -138,10 +153,10 @@ public static class FixedPointMultiplyProfile
         if (Arg(a, 0) != inputs[0] || Arg(b, 0) != inputs[1] || Arg(mul, 0) != ids[0] || Arg(mul, 1) != ids[1] ||
             Arg(trunc, 0) != ids[^2]) throw Refuse("Multiply operands or result differ.");
 
-        void CheckConstant(string id, int expected)
+        void CheckConstant(string id, int expected, HwBitVectorType? expectedType = null)
         {
             if (!nodes.TryGetValue(id, out var node) ||
-                node is not HwConstantNode { Type: var type, BitPattern: var bits } || type != int32 ||
+                node is not HwConstantNode { Type: var type, BitPattern: var bits } || type != (expectedType ?? int32) ||
                 bits != Convert.ToString(expected, 2).PadLeft(32, '0'))
                 throw Refuse("Shift count or bias constant differs.");
         }
@@ -169,6 +184,15 @@ public static class FixedPointMultiplyProfile
                 throw Refuse("Signed division correction wiring differs.");
             CheckConstant(correction.BiasMask, (1 << admission.Fraction) - 1);
             dividend = ids[5];
+        }
+        if (admission.RoundingBias is { } roundingBias)
+        {
+            var sum = Op(ids[3], "add", unsigned, 2);
+            if (Arg(sum, 0) != dividend || Arg(sum, 1) != roundingBias)
+                throw Refuse("Unsigned rounding bias wiring differs.");
+            // 65535^2 + 2^15 <= UInt32.MaxValue for every supported fraction.
+            CheckConstant(roundingBias, 1 << (admission.Fraction - 1), unsigned);
+            dividend = ids[3];
         }
         CheckShift(ids[^2], dividend, admission.ShiftCount, admission.Fraction);
         if (module.Nodes.OfType<HwOutputDriveNode>().Where(d => d.OutputPort == output).ToArray() is not [var drive] ||

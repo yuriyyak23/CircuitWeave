@@ -28,7 +28,7 @@ public static class LiveCpuStepReplay
 
     public static bool SupportsBusProfile(string? profile) => profile is
         "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
-        or "reset-stale-fetch" or "store-stall" or "early-high-response";
+        or "reset-stale-fetch" or "store-stall" or "early-high-response" or "reset-before-store" or "reset-after-store";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -175,6 +175,29 @@ public static class LiveCpuStepReplay
         }
         static bool SameOutputs(IReadOnlyDictionary<string, ulong> left, IReadOnlyDictionary<string, ulong> right) =>
             left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out ulong value) && value == pair.Value);
+
+        void ProbeStoreReset(IReadOnlyDictionary<string, ulong> prior)
+        {
+            var probe = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                ["start"] = 1, ["response_valid"] = 1, ["read_data"] = byte.MaxValue
+            };
+            // Reset dominates both enabled and disabled edges. The memory consumer must
+            // suppress a write on the reset edge; the controller's Q is still visible before it.
+            var disabled = graph.Evaluate(prior, probe, enabled: false, reset: true, token);
+            Require(SameOutputs(disabled, resetState), "Disabled reset did not clear the pending store.");
+            var reset = Evaluate(probe, enabled: true, reset: true, prior);
+            Require(SameOutputs(reset, resetState), "Enabled reset did not clear the store state.");
+            probe["response_valid"] = probe["read_data"] = 0;
+            var restarted = Evaluate(probe, enabled: true, reset: false, reset);
+            Require(restarted["request"] == 1 && restarted["write"] == 0 && restarted["retired"] == 0 &&
+                restarted["fault"] == 0 && restarted["address"] == resetState["pc"] &&
+                restarted["pc"] == resetState["pc"] && restarted["accumulator"] == resetState["accumulator"] &&
+                restarted["ordinal"] == 0, "Step did not restart from its reset state.");
+            capturedProbe = true;
+            // The clean architectural replay continues from its own state and image.
+            recording = false;
+        }
 
         void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile,
             bool selected = true, byte? late = null, bool localOnly = false)
@@ -388,6 +411,23 @@ public static class LiveCpuStepReplay
                 }
                 inputs["response_valid"] = valid ? 1UL : 0UL;
                 inputs["read_data"] = data;
+                bool resetBeforeStore = profile == "reset-before-store" && !capturedProbe && acceptedWrite is not null;
+                bool resetAfterStore = profile == "reset-after-store" && !capturedProbe && write is not null;
+                if (resetBeforeStore)
+                {
+                    Require(!valid && responses.Count == 0 && write is null && state["request"] == 1 &&
+                        state["write"] == 1 && state["retired"] == 0 && reads.Count == 3,
+                        "Reset before store requires a pending unaccepted write.");
+                    ProbeStoreReset(state);
+                }
+                if (resetAfterStore)
+                {
+                    Require(!valid && responses.Count == 0 && write is { } committed &&
+                        image[committed.Address] == committed.Value && state["request"] == 0 &&
+                        state["write"] == 0 && state["retired"] == 0 && reads.Count == 3,
+                        "Reset after store requires one committed write before retirement.");
+                    ProbeStoreReset(state);
+                }
                 // While stalled the request remains visible, but memory samples it only
                 // on an enabled edge. Change both inputs without changing any Q.
                 bool stallStore = profile == "store-stall" && !capturedProbe && acceptedWrite is not null;

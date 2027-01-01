@@ -35,6 +35,7 @@ public static class FixedPointPipelineReplay
         bool signed = profile is FixedPointMultiplyProfiles.SignedFloorWrap or
             FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
+        bool nearest = profile == FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap;
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             hwir.Length is < 1 or > 8 * 1024 * 1024 || expectedSha256 is not { Length: 64 } ||
             !expectedSha256.All(char.IsAsciiHexDigitLower) || rows.Count is < 1 or > 65_536 ||
@@ -86,7 +87,7 @@ public static class FixedPointPipelineReplay
             module.Nodes.Any(n => n is not (HwRegisterNode or HwOutputDriveNode or HwConstantNode or HwOperationNode)) ||
             module.Nodes.OfType<HwOperationNode>().Any(op =>
                 (op.Opcode is not ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") &&
-                    !(towardZero && (op.Opcode is "add" or "and"))) ||
+                    !(towardZero && (op.Opcode is "add" or "and")) && !(nearest && op.Opcode == "add")) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
                 op.ResultType.Width is < 1 or > 64))
             throw Refuse("Unsupported register, output or scalar operation.");
@@ -122,7 +123,12 @@ public static class FixedPointPipelineReplay
         int accepted = 0, retired = 0, dropped = 0, resetsSeen = 0, stalls = 0;
         ushort Multiply(ushort a, ushort b)
         {
-            if (!signed) return unchecked((ushort)(((ulong)a * b) >> fraction));
+            if (!signed)
+            {
+                ulong unsignedProduct = (ulong)a * b;
+                if (nearest) unsignedProduct += 1UL << (fraction - 1);
+                return unchecked((ushort)(unsignedProduct >> fraction));
+            }
             int product = (int)(short)a * (short)b;
             if (towardZero) return unchecked((ushort)(short)(product / (1 << fraction)));
             return unchecked((ushort)(short)(product >> fraction));
