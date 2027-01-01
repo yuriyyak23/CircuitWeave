@@ -10,6 +10,10 @@ Closure проходит только достижимые local targets. Он �
 
 Статическая локальная функция A может непосредственно вызвать соседнюю B через делегат, например `((Func<int,int>)B)(x)`. Обе функции должны быть объявлены в верхнем блоке одного метода. Прямой вызов и вызов через делегат используют общую проверку символа вызывающей функции и дерева исходника. Сохранение делегата, рекурсия и захват переменных отклоняются. SourceReviewed, acceptance NotRun. [Immediate sibling delegate](../../TEST_TODO.md#fg-15--immediate-sibling-delegate)
 
+<a id="fg-15--cfg-static-local-source-model"></a>
+
+Для CFG-lowering builder передаёт validated source `SemanticModel` в scalar lowerer. Если CFG `IInvocationOperation` не содержит модели, immediate-delegate и direct-static-local resolvers повторно получают operation по точному source syntax, сравнивают target method с CFG target и только затем выполняют прежние owner/declaration checks. Подписи параметров, static/capture-free профиль, запреты escape и ref/out не меняются. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-15--cfg-static-local-source-model)
+
 SourceReviewed, Release CLI BuildConfirmed. Runtime, RTL и внешнее исполнение NotRun. Владелец CPU предоставляет pinned source request и независимые expectations; Host/Linux предоставляет approved tools и capture для внешней проверки.
 
 [Immediate delegate](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1) · [Capture review](../../TEST_TODO.md#fg-15--immediate-static-delegate-capture-review) · [Static local delegate](../../TEST_TODO.md#fg-15--immediate-static-local-delegate) · [Direct local helper](../../TEST_TODO.md#fg-15--direct-static-local-helper) · [Sibling graph](../../TEST_TODO.md#fg-15--static-local-sibling-graph)

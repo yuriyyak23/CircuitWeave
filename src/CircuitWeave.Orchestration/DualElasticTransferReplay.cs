@@ -18,7 +18,14 @@ public sealed record DualElasticPostEdge(bool OutValid, int? OutWorker, ElasticT
     bool Worker0InReady, bool Worker1InReady);
 
 public sealed record DualElasticReplayResult(ImmutableArray<int> Accepted, ImmutableArray<int> Retired,
-    ImmutableArray<int> Dropped, int Edges, int ContendedGrants, int SharedStallEdges, int ResetEdges);
+    ImmutableArray<int> Dropped, int Edges, int ContendedGrants, int SharedStallEdges, int ResetEdges)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<int> ContendedGrantsByWorker { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int ConsecutiveContendedAlternations { get; init; }
+}
 
 /// <summary>Replay independent worker pipelines and the shared registered round-robin slot.</summary>
 public static class DualElasticTransferReplay
@@ -115,6 +122,9 @@ public static class DualElasticTransferReplay
         Transaction? shared = null;
         int preferred = 0;
         int contendedGrants = 0, sharedStallEdges = 0, resetEdges = 0;
+        int[] contendedGrantsByWorker = [0, 0];
+        int previousContendedGrant = -1;
+        int consecutiveContendedAlternations = 0;
         // Walk from oldest to newest, including the shared slot. Equal payloads
         // must never hide an ordinal gap, duplication or reordering.
         void CheckConservation(int edge)
@@ -159,11 +169,17 @@ public static class DualElasticTransferReplay
             {
                 resetEdges++;
                 if (row.OutValid || row.Output is not null || row.OutWorker is not null ||
-                    row.Workers.Any(w => w.InReady || w.Input is not null))
-                    throw Refuse("Reset must mask ready and valid and omit payloads.");
+                    row.Workers.Any(w => w.InReady || (!w.InValid && w.Input is not null)))
+                    throw Refuse("Reset must mask input ready and output valid, and omit inactive payloads.");
+                // A producer can drive valid during reset without a transfer.
+                // Legacy reset rows omit the input tuple; a supplied tuple
+                // remains an observation of the external pins, never a queue entry.
+                foreach (var worker in row.Workers)
+                    if (worker.Input is not null) Shape(worker.Input, inputWidths);
                 if (shared is { } flushed) dropped[flushed.Worker]++;
                 shared = null;
                 preferred = 0;
+                previousContendedGrant = -1;
                 for (int w = 0; w < 2; w++)
                 {
                     dropped[w] += core[w].Count(t => t.HasValue) + slots[w].Count(t => t.HasValue);
@@ -190,7 +206,17 @@ public static class DualElasticTransferReplay
 
             for (int w = 0; w < 2; w++) tail[w] = Tail(core[w], slots[w]);
             int grant = Grant(shared, row.OutReady, preferred, tail);
-            if (grant >= 0 && tail[0].HasValue && tail[1].HasValue) contendedGrants++;
+            if (grant >= 0)
+            {
+                if (tail[0].HasValue && tail[1].HasValue)
+                {
+                    contendedGrants++;
+                    contendedGrantsByWorker[grant]++;
+                    if (previousContendedGrant == 1 - grant) consecutiveContendedAlternations++;
+                    previousContendedGrant = grant;
+                }
+                else previousContendedGrant = -1;
+            }
 
             for (int w = 0; w < 2; w++)
             {
@@ -256,6 +282,10 @@ public static class DualElasticTransferReplay
             if (stalled[w] is not null || accepted[w] != workers[w].AcceptedInputs.Length ||
                 accepted[w] != retired[w] + dropped[w])
                 throw new InvalidDataException("Dual elastic trace ended before consuming and draining all transactions.");
-        return new([.. accepted], [.. retired], [.. dropped], edges.Length, contendedGrants, sharedStallEdges, resetEdges);
+        return new([.. accepted], [.. retired], [.. dropped], edges.Length, contendedGrants, sharedStallEdges, resetEdges)
+        {
+            ContendedGrantsByWorker = [.. contendedGrantsByWorker],
+            ConsecutiveContendedAlternations = consecutiveContendedAlternations
+        };
     }
 }

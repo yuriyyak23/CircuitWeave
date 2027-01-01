@@ -33,7 +33,10 @@ public static class FixedPointPipelineReplay
         ArgumentNullException.ThrowIfNull(rows);
         token.ThrowIfCancellationRequested();
         bool signed = profile is FixedPointMultiplyProfiles.SignedFloorWrap or
-            FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
+            FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
+            FixedPointMultiplyProfiles.SignedCeilingWrap || FixedPointMultiplyProfiles.IsSaturating(profile);
+        bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);
+        bool ceiling = profile == FixedPointMultiplyProfiles.SignedCeilingWrap;
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool nearest = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
             FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
@@ -88,7 +91,9 @@ public static class FixedPointPipelineReplay
             module.Nodes.Any(n => n is not (HwRegisterNode or HwOutputDriveNode or HwConstantNode or HwOperationNode)) ||
             module.Nodes.OfType<HwOperationNode>().Any(op =>
                 (op.Opcode is not ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") &&
-                    !(towardZero && (op.Opcode is "add" or "and")) && !(nearest && op.Opcode == "add")) ||
+                    !(towardZero && (op.Opcode is "add" or "and")) && !((nearest || ceiling) && op.Opcode == "add") &&
+                    !(saturate && (op.Opcode is "eq" or "mux" ||
+                        profile == FixedPointMultiplyProfiles.SignedFloorSaturate && op.Opcode == "lt_signed"))) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
                 op.ResultType.Width is < 1 or > 64))
             throw Refuse("Unsupported register, output or scalar operation.");
@@ -135,10 +140,15 @@ public static class FixedPointPipelineReplay
                 if (2 * remainder >= divisor) quotient++;
                 if (2 * remainder < -divisor) quotient--;
             }
+            else if (ceiling)
+            {
+                if (remainder > 0) quotient++;
+            }
             else if (!towardZero && remainder < 0)
             {
                 quotient--;
             }
+            if (saturate) quotient = Math.Clamp(quotient, short.MinValue, short.MaxValue);
             return unchecked((ushort)quotient);
         }
 

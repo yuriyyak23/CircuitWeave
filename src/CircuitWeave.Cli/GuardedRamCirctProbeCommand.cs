@@ -98,7 +98,7 @@ internal static class GuardedRamCirctProbeCommand
                     ? ExternalSimulationDirection.Input : ExternalSimulationDirection.Output));
             if (!scenario.Ports.Take(inspected.Ports.Count).SequenceEqual(abi))
                 throw new InvalidDataException("Native write probe port order differs from the reopened physical side.");
-            var mlir = lowerer.LowerGuardedRamProbeToMlir(design, backend, bank, cells, token);
+            var mlir = lowerer.LowerGuardedRamProbeToMlir(design, backend, bank, cells, token, observed.StateProbe);
             string top = design.Design.Modules.Single().Name;
             var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(top, scenario);
             return new(design, top, inspected.Hwir, inspected.Rtl, native.Request.RtlSetDigest, inspected.MlirSha,
@@ -115,7 +115,7 @@ internal static class GuardedRamCirctProbeCommand
             planSha256 = Pin("--plan"), mlirReportSha256 = Pin("--report"), pairPinsSha256 = Pin("--pair-pins"),
             vectorsSha256 = Pin("--vectors"), hostProfileSha256 = Pin("--host-profile"),
             report.RequestSha256, report.SnapshotSha256, report.BirCheckpointSha256, report.BirSha256,
-            probeBank = bank, probeCells = cells, observationScope = "return-valid-write-probe",
+            probeBank = bank, probeCells = cells, observationScope = observed.ObservationScope,
             shared = shared,
             separate = separate,
             circtSv = "NotRun", rtlSimulation = "NotRun", publication = "NotRun"

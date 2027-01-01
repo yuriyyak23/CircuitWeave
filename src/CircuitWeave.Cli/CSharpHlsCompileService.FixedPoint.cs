@@ -39,10 +39,11 @@ public sealed partial class CSharpHlsCompileService
             {
                 FixedPointMultiplyProfiles.SignedTowardZeroWrap => "TowardZero",
                 FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap => "NearestTiesPositive",
+                FixedPointMultiplyProfiles.SignedCeilingWrap => "Ceiling",
                 FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap => "NearestHalfUp",
                 _ => "Floor"
             },
-            overflow = "Wrap",
+            overflow = FixedPointMultiplyProfiles.IsSaturating(admission.Profile) ? "Saturate" : "Wrap",
             result.Profile.Stages, physicalBindings = bindings, roots = bindings.Roots,
             hwirSha256 = candidate.HwirSha256, hwirBase64 = hwir,
             rtlSha256 = candidate.RtlSha256, rtlBase64 = rtl,

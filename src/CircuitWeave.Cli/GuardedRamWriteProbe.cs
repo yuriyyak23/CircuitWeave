@@ -7,9 +7,10 @@ namespace CircuitWeave.Cli;
 /// <summary>Samples the native register-bank write selection at the active edge.</summary>
 internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module, byte[] Rtl)
 {
+    internal byte[]? ResetBank { get; init; }
     internal static string PortName(int chunk) => "cw_write_" + chunk.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    internal static GuardedRamWriteProbe Create(HwModule original, byte[] native, int bank, int cells)
+    internal static GuardedRamWriteProbe Create(HwModule original, byte[] native, int bank, int cells, bool stateProbe = false)
     {
         const string wrapper = "cw_guarded_ram_probe";
         const string instance = "cw_probe_dut";
@@ -95,7 +96,15 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
             string sampled = name + "_sample";
             Require(names.Add(sampled) && !nodes.ContainsKey(sampled));
             sv.Append(FormattableString.Invariant($"  logic [{width - 1}:0] ")).Append(sampled).Append(";\n  assign ")
-                .Append(name).Append(" = ").Append(sampled).Append(";\n  always_ff @(posedge ")
+                .Append(name).Append(" = ");
+            if (stateProbe)
+            {
+                var fields = Enumerable.Range(0, width / 10).Reverse().Select(i =>
+                    FormattableString.Invariant($"{{{sampled}[{10 * i + 8} +: 2], {Ref($"cw_mem_{bank}_{6 * chunk + i}")}}}"));
+                sv.Append('{').AppendJoin(", ", fields).Append('}');
+            }
+            else sv.Append(sampled);
+            sv.Append(";\n  always_ff @(posedge ")
                 .Append(Id(clock!)).Append(") begin\n    if (").Append(Id(reset!)).Append(" || !")
                 .Append(Id(enable!)).Append(") ").Append(sampled).Append(" <= '0;\n    else begin\n");
             for (int i = 0; i < Math.Min(6, cells - 6 * chunk); i++)
@@ -117,6 +126,10 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
         native.CopyTo(rtl, 0);
         suffix.CopyTo(rtl, native.Length);
         var module = new HwModule(wrapper, wrapper, ports, [], []);
-        return new(bank, cells, module, rtl);
+        return new(bank, cells, module, rtl)
+        {
+            ResetBank = stateProbe ? Enumerable.Range(0, cells).Select(cell =>
+                Convert.ToByte(((HwRegisterNode)nodes[FormattableString.Invariant($"cw_mem_{bank}_{cell}")]).Reset!.Value, 2)).ToArray() : null
+        };
     }
 }

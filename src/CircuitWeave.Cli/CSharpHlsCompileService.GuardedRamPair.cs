@@ -26,7 +26,7 @@ public sealed partial class CSharpHlsCompileService
     private async Task<CSharpHlsCompileResponse> ReplayGuardedRamPairAsync(HardwareCompiler domain,
         HardwareMemoryBirRequest memory, CompilerStageStore store, string path, string pin,
         string requestSha256, string snapshotSha256, string? vectorsPath, string? vectorsPin, bool rtlPlan, bool writeProbe, bool circtMlir,
-        CSharpHlsRequestV2? exportRequest, string? exportWorkspace, IReadOnlyDictionary<string, string> cliOptions)
+        CSharpHlsRequestV2? exportRequest, string? exportWorkspace, IReadOnlyDictionary<string, string> cliOptions, bool stateProbe = false)
     {
         byte[] bytes = CpuWindowInspectCommand.ReadPinnedJson(path, pin, 32 * 1024, _token);
         Require((vectorsPath is null) == (vectorsPin is null), "Guarded trace requires a vectors file and its pin.");
@@ -73,7 +73,7 @@ public sealed partial class CSharpHlsCompileService
             Require(bank >= 0 && bank < allocation.Banks.Length && allocation.Banks[bank].Ordinal == bank &&
                 allocation.Banks[bank].Elements is >= 1 and <= 16,
                 "The selected write probe bank must contain 1..16 bytes.");
-            var probe = GuardedRamWriteProbe.Create(module, rtl, bank, allocation.Banks[bank].Elements);
+            var probe = GuardedRamWriteProbe.Create(module, rtl, bank, allocation.Banks[bank].Elements, stateProbe);
             Require(probe.Rtl.Length <= GuardedRamRtlInspectCommand.MaximumRtlBytes, "Probe RTL exceeds the EXT03 file budget.");
             return probe;
         }
@@ -180,14 +180,14 @@ public sealed partial class CSharpHlsCompileService
                 using var buffer = new BoundedCaptureStream(GuardedRamRtlInspectCommand.MaximumPlanBytes, _token);
                 JsonSerializer.Serialize(buffer, new
                 {
-                    schema = writeProbe ? "circuitweave.ram-guarded-pair-write-probe-plan/v1" :
+                    schema = stateProbe ? "circuitweave.ram-guarded-pair-write-probe-plan/v2" : writeProbe ? "circuitweave.ram-guarded-pair-write-probe-plan/v1" :
                         "circuitweave.ram-guarded-pair-rtl-plan/v1",
                     status = "CandidateOnly", probeBank, probeCells,
                     pinsSha256 = pin, vectorsSha256 = vectorsPin, pins.RequestSha256, pins.SnapshotSha256,
                     pins.BirCheckpointSha256, pins.BirSha256, evidence,
                     shared = new { pins = pins.Shared, shared.Invocation, hwirBytes = shared.ProbeHwir, simulation = shared.RtlPlan!.Describe() },
                     separate = new { pins = pins.Separate, separate.Invocation, hwirBytes = separate.ProbeHwir, simulation = separate.RtlPlan!.Describe() },
-                    observationScope = writeProbe ? "return-valid-write-probe" : "return-valid", rtlSimulation = "NotRun", publication = "NotRun"
+                    observationScope = stateProbe ? "return-valid-write-state-probe" : writeProbe ? "return-valid-write-probe" : "return-valid", rtlSimulation = "NotRun", publication = "NotRun"
                 }, new JsonSerializerOptions(JsonSerializerOptions.Web)
                 {
                     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull

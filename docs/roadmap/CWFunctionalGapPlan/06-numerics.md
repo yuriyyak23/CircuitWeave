@@ -33,7 +33,7 @@ SourceReviewed. Исторический Release CLI BuildConfirmed относи
 
 К штатному `fixed-point-mul-v1` добавить `--fixed-point-vectors <json> --fixed-point-vectors-sha256 <sha>`. Файл `cw.fixed-point-vectors/v1` связывает строки с request, snapshot, schedule input, profile, точными HWIR и RTL SHA. JSON ограничен 16 MiB и 1 100 000 tokens, число строк — 1..65 536.
 
-Replay холодно открывает canonical pinned HWIR и проверяет fixed-pipeline interface для всех пяти профилей: signed16/unsigned16 floor-wrap, signed toward-zero, unsigned nearest-half-up и signed nearest-ties-positive. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped. Stall удерживает состояние. Retired увеличивается по enabled post-edge valid. Независимый oracle для всех профилей вычисляет product как Int64, делит с остатком к нулю, затем отдельно применяет floor, toward-zero или nearest tie correction. Сначала сравнивается post-edge valid с моделью транзакций, затем результат HWIR с oracle, после чего pinned vector сравнивается с HWIR output. Поэтому несоответствие сообщает отдельную причину для valid/model, model result или pinned vector mismatch. Требуется полный drain и accepted = retired + dropped. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
+Replay холодно открывает canonical pinned HWIR и проверяет fixed-pipeline interface для всех восьми профилей: signed16/unsigned16 floor-wrap, signed toward-zero, unsigned nearest-half-up, signed nearest-ties-positive, signed ceiling, signed Q15 floor saturate и signed floor saturate. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped. Stall удерживает состояние. Retired увеличивается по enabled post-edge valid. Независимый oracle для всех профилей вычисляет product как Int64, делит с остатком к нулю, затем отдельно применяет floor, toward-zero, nearest tie correction, ceiling или clamp до Int16. Сначала сравнивается post-edge valid с моделью транзакций, затем результат HWIR с oracle, после чего pinned vector сравнивается с HWIR output. Поэтому несоответствие сообщает отдельную причину для valid/model, model result или pinned vector mismatch. Требуется полный drain и accepted = retired + dropped. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
 
 SourceReviewed, acceptance NotRun. Для проверки нужны pinned request, HWIR/SV, независимые vectors и schedule/target для штатного replay. Вектор обязан совпасть с HWIR, а HWIR — с независимой моделью. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-independent-oracle).
 
@@ -62,3 +62,27 @@ SourceReviewed, адресная проверка NotRun. Владелец kerne
 Профиль `signed16-nearest-ties-positive-wrap` принимает два Int16 и F=1…15. Умножение и прибавление константы `1 << (F - 1)` выполняются в Int32. Максимальная сумма 2³⁰ + 2¹⁴ помещается в Int32. Затем следуют арифметический сдвиг на F и unchecked сужение до Int16. При равном расстоянии выбирается большее целое, например −1,5 даёт −1.
 
 Независимый replay использует Int64 и деление с остатком. Для положительного остатка порог половины включён, для отрицательного требуется строгое превышение половины по модулю. Проверяются stall, reset и retirement. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Владелец kernel передаёт закреплённые request и CLR-векторы, владелец цели — расписание, Host/Linux — захват RTL. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-nearest-ties-positive-wrap)
+
+<a id="fg-10--signed16-ceiling-wrap"></a>
+
+## FG-10 · signed16 ceiling wrap
+
+`signed16-ceiling-wrap` принимает два Int16 и F=1…15. BIR расширяет операнды до Int32, вычисляет произведение, прибавляет `(1 << F) - 1`, выполняет арифметический сдвиг вправо на F и unchecked сужение до Int16. Максимальная сумма помещается в Int32. Admission сверяет типы, точный bias и порядок операций до и после размещения.
+
+Независимый Int64 oracle использует DivRem и увеличивает частное только при положительном остатке. Для отрицательного остатка частное, округлённое к нулю, уже равно ceiling. SourceReviewed, acceptance NotRun. Kernel owner предоставляет pinned request и независимые CLR-векторы, владелец цели — schedule, Host/Linux — RTL captures. Проверить отрицательные и положительные остатки, точное деление, wrap, stall и reset. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-ceiling-wrap)
+
+<a id="fg-10--signed-q15-floor-saturate"></a>
+
+## FG-10 · signed16 Q15 floor saturate
+
+Профиль `signed16-q15-floor-saturate` допускает только F=15. Семь typed операций включают два расширения Int16 до Int32, multiply, arithmetic shift, сравнение частного с 32768, select 32767 или частного и truncate до Int16. HWIR admission проверяет точные eq/mux, типы и связи. Единственная пара, требующая saturation, — (−32768, −32768). CLI сообщает `Saturate`.
+
+Независимый Int64 replay вычисляет floor через DivRem, затем ограничивает частное пределами Int16. SourceReviewed, acceptance NotRun. Kernel owner предоставляет pinned request и CLR-векторы, владелец цели — schedule, Host/Linux — RTL captures. Проверить исключительную пару, соседние значения, отрицательные остатки, stall и reset. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed-q15-floor-saturate)
+
+<a id="fg-10--signed16-floor-saturate"></a>
+
+## FG-10 · signed16 floor saturate
+
+`signed16-floor-saturate` допускает F=1…15. Девять typed операций расширяют оба Int16 до Int32, вычисляют произведение и арифметический сдвиг на F, затем выполняют signed comparison и select для нижней границы, signed comparison и select для верхней границы и truncate до Int16. Границы берутся из объявленных Int32 constants −32768 и 32767. HWIR проверяет типы и связи, сравнивая значения битов даже при разных ID констант. Специализированный Q15 профиль сохраняется отдельно. CLI сообщает `Saturate`.
+
+Независимый Int64 replay вычисляет floor через DivRem и ограничивает частное пределами Int16. SourceReviewed, BuildConfirmed, acceptance NotRun. Kernel owner предоставляет pinned request и CLR-векторы, владелец цели — schedule, Host/Linux — RTL captures. Проверить F=1…15, пределы clamp, отрицательные остатки, stall и reset. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-floor-saturate)

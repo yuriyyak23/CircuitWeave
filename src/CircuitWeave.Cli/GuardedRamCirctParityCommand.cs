@@ -199,6 +199,16 @@ internal static class GuardedRamCirctParityCommand
                     matchedEdges = matched, prepared.ObservationScope, observation = "Matched",
                     publication = "NotRun", qualification = "NotRun"
                 };
+                if (prepared.NativeProbe is { StateProbe: true } stateProbe)
+                {
+                    var state = prepared.Requests.ToDictionary(p => p.Key,
+                        p => GuardedRamCapturedState.Describe(stateProbe, p.Value, captures[p.Key], token),
+                        StringComparer.Ordinal);
+                    var enriched = JsonSerializer.SerializeToNode(response, JsonSerializerOptions.Web)!.AsObject();
+                    enriched["schema"] = "circuitweave.ram-guarded-circt-probe-parity-inspection/v2";
+                    enriched["capturedBankState"] = JsonSerializer.SerializeToNode(state, JsonSerializerOptions.Web);
+                    response = enriched;
+                }
                 if (inspectBank)
                 {
                     string pin = options["--bank-observation-sha256"];

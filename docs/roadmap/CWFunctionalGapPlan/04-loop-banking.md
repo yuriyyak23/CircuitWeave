@@ -87,6 +87,18 @@ Opt-in inspection принимает `--probe-vcd true`, `--bank-waveform-map <j
 
 Reader связывает каждый VCD pin с `waveformSha256` соответствующего capture и проверяет 1 ps timescale, все planned top-level inputs, clock и все framed captured outputs на каждом stimulus slot, включая low slot. Проверяются mapped 8-bit cell Q, удержание Q до rising edge и post-high bank state после фронта. Имена output signals могут иметь допустимые VCD aliases, но два разных Q cell paths не могут использовать один alias. Это проверяет waveform port transcript и физические cell samples вместе. External CIRCT map и intended pinned VCDs ещё нужны для acceptance. SourceReviewed, acceptance NotRun. Host/Linux предоставляет approved capture и mapping CIRCT Q paths; Core владеет cold reader и привязкой map/RTL/capture. Следующий результат — проверка на intended captures и mutation checks каждого map/path/waveform pin. [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [CLI](../../../src/CircuitWeave.Cli/GuardedRamCirctParityCommand.cs) · [Очередь](../../TEST_TODO.md#t36rw54--guarded-ram-vcd-port-reconciliation)
 
+<a id="t36rw54--public-state-probe-v2"></a>
+
+## T36/RW54 · FG-07/11/14 · public state probe v2
+
+`--result-format ram-guarded-pair-write-probe-plan-v2` выдаёт `circuitweave.ram-guarded-pair-write-probe-plan/v2` со scope `return-valid-write-state-probe`. Native и CIRCT используют существующие `cw_write_N` с 10 битами на ячейку. Биты [9:8] содержат зарегистрированные write-intent flags, [7:0] — фактический Q ячейки. Это сохраняет ширину probe и позволяет предъявить полный банк из 16 ячеек в пределах EXT03. План связывает reset image с исходными регистрами. Проверка сопоставляет независимые store events и полные bank snapshots на фронтах, включая удержание на low, reset и hold. Legacy v1 schema и bytes сохраняются.
+
+SourceReviewed, BuildConfirmed, acceptance NotRun. Host/Linux предоставляет четыре независимых native/CIRCT captures и mapped netlist для проверки физического sharing. Следующий результат — сверка intent и Q на reset, hold и store с pinned captures. [Очередь](../../TEST_TODO.md#t36rw54--public-state-probe-v2)
+
+<a id="t36rw54--public-state-capture-report-v2"></a>
+
+Для state probe `inspect-guarded-ram-rtl` и `inspect-guarded-ram-circt-probe-parity` добавляют `capturedBankState` в отчёты v2. Native отчёт содержит две стороны, CIRCT parity — четыре. После `ReplaySingle` проверенные stdout samples проецируются в per-side RTL и invocation SHA, `resetBank`, post-edge Q snapshots (base64) и write events с rising-edge index, cell и `postEdgeData`. Scope `registered-write-flags-and-post-edge-q` описывает зарегистрированные флаги и состояние после фронта. Независимые pre-edge write data относятся к отдельному v1 probe. SourceReviewed, BuildConfirmed, acceptance NotRun. Host/Linux предоставляет внешние captures и pins. [Projection](../../../src/CircuitWeave.Cli/GuardedRamCapturedState.cs) · [Очередь](../../TEST_TODO.md#t36rw54--public-state-capture-report-v2)
+
 ### FG-11 · Masked XOR ROM
 
 Для `basis ^ (index & selector)` планировщик вычисляет selector побитовым OR всех различий с первым словом и сверяет каждое слово. Две константы и две операции должны стоить меньше текущего решения с учётом преобразований и проверки адреса. Потребитель RomHwirExpansion сохраняет проверку исходного адреса. SourceReviewed, Release CLI BuildConfirmed. Владелец kernel предоставляет эталон, Host/Linux — независимые захваты. [Приёмка NotRun](../../TEST_TODO.md#fg-11--masked-xor-rom)

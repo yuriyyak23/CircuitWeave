@@ -16,10 +16,10 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         CancellationToken cancellationToken = default) => Lower(candidate, options, null, cancellationToken);
 
     internal HardwareMlirModule LowerGuardedRamProbeToMlir(HwValidatedDesign candidate, HardwareBackendOptions options,
-        int bank, int cells, CancellationToken token) => Lower(candidate, options, (bank, cells), token);
+        int bank, int cells, CancellationToken token, bool stateProbe = false) => Lower(candidate, options, (bank, cells), token, stateProbe);
 
     private HardwareMlirModule Lower(HwValidatedDesign candidate, HardwareBackendOptions options,
-        (int Bank, int Cells)? probe, CancellationToken cancellationToken)
+        (int Bank, int Cells)? probe, CancellationToken cancellationToken, bool stateProbe = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         static CirctScalarCandidateException Refusal(string reason) => new("HWC0710", reason);
@@ -319,6 +319,18 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
                         both = Emit($"comb.and bin {any}, {second} : i1");
                         any = Emit($"comb.or bin {any}, {second} : i1");
                     }
+                    if (stateProbe)
+                    {
+                        // Capture only the pre-edge intent flags. The byte is the
+                        // actual post-edge RAM register, including reset/hold.
+                        string stateFlags = Emit($"comb.concat {both}, {any} : i1, i1");
+                        string sampled = Fresh();
+                        string zeroFlags = Emit("hw.constant 0 : i2");
+                        state.Append(FormattableString.Invariant($"    {sampled} = seq.compreg.ce {stateFlags}, %{prefix}clock, {one} reset {clear}, {zeroFlags} : i2\n"));
+                        string cellId = FormattableString.Invariant($"cw_mem_{probe.Value.Bank}_{6 * chunk + i}");
+                        fields.Add(Emit($"comb.concat {sampled}, {values[cellId]} : i2, i8"));
+                        continue;
+                    }
                     string data = zeroByte;
                     for (int j = chain.Count - 1; j >= 0; j--)
                         data = Emit($"comb.mux bin {values[chain[j].Condition]}, {values[chain[j].WhenTrue]}, {data} : i8");
@@ -333,9 +345,13 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
                     packed = Emit(FormattableString.Invariant($"comb.concat {packed}, {field} : i{packedWidth}, i10"));
                     packedWidth += 10;
                 }
-                string zero = Emit(FormattableString.Invariant($"hw.constant 0 : i{packedWidth}"));
-                string sample = Fresh();
-                state.Append(FormattableString.Invariant($"    {sample} = seq.compreg.ce {packed}, %{prefix}clock, {one} reset {clear}, {zero} : i{packedWidth}\n"));
+                string sample = packed;
+                if (!stateProbe)
+                {
+                    string zero = Emit(FormattableString.Invariant($"hw.constant 0 : i{packedWidth}"));
+                    sample = Fresh();
+                    state.Append(FormattableString.Invariant($"    {sample} = seq.compreg.ce {packed}, %{prefix}clock, {one} reset {clear}, {zero} : i{packedWidth}\n"));
+                }
                 outputValueList.Add(sample);
                 outputTypeList.Add(FormattableString.Invariant($"i{packedWidth}"));
             }

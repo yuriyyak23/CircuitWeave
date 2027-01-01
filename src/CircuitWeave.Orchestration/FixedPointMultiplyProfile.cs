@@ -39,11 +39,13 @@ public static class FixedPointMultiplyProfile
     {
         ArgumentNullException.ThrowIfNull(graph);
         token.ThrowIfCancellationRequested();
-        bool nearest = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
-            FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
+        bool biasedRounding = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
+            FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or FixedPointMultiplyProfiles.SignedCeilingWrap;
         bool signed = profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
             FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
+        bool saturate = profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
+        bool clamp = profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             graph.Roots.Length != 1 || graph.Sources.Length != 1 || graph.Sources[0] is not { Projection: { } p, Candidate: { } design } ||
             design.Modules is not [var module])
@@ -53,21 +55,55 @@ public static class FixedPointMultiplyProfile
         string multiply = $"Multiply:{wide}({wide},{wide})";
         string shift = $"ShiftRight:{wide}({wide},int)";
         string truncate = $"Convert.Truncate:{narrow}({wide})";
-        if (p.Operations.Count != (towardZero ? 8 : nearest ? 6 : 5) ||
-            p.Operations is not [var a, var b, var mul, .., var shr, var trunc] ||
+        if (p.Operations.Count != (clamp ? 9 : saturate ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
+            throw Refuse("Unexpected fixed-point operation count.");
+        var shr = p.Operations[saturate || clamp ? 3 : p.Operations.Count - 2];
+        if (p.Operations is not [var a, var b, var mul, .., var trunc] ||
             a.Signature != widen || b.Signature != widen || mul.Signature != multiply || shr.Signature != shift ||
             trunc.Signature != truncate || a.OperandValueIds is not [var av] || b.OperandValueIds is not [var bv] ||
             av == bv || !p.InputArgumentOrdinals.TryGetValue(av, out int ai) || ai != 0 ||
             !p.InputArgumentOrdinals.TryGetValue(bv, out int bi) || bi != 1 || p.InputArgumentOrdinals.Count != 2 ||
             !mul.OperandValueIds.SequenceEqual(new[] { a.ResultValueId, b.ResultValueId }, StringComparer.Ordinal) ||
             shr.OperandValueIds is not [var lhs, var constant] ||
-            trunc.OperandValueIds is not [var shifted] || shifted != shr.ResultValueId ||
+            trunc.OperandValueIds is not [var shifted] ||
+            shifted != (saturate || clamp ? p.Operations[p.Operations.Count - 2].ResultValueId : shr.ResultValueId) ||
             p.ReturnValueIds is not [var returned] || returned != trunc.ResultValueId)
             throw Refuse("Expected two ordered widenings, multiply, constant shift and truncation in typed BIR.");
 
         (string SignCount, string BiasMask)? correction = null;
         string? roundingBias = null;
         HashSet<string> inputsAndConstants = new([av, bv, constant], StringComparer.Ordinal);
+        if (saturate)
+        {
+            var compare = p.Operations[4];
+            var select = p.Operations[5];
+            if (compare.Signature != "Equal:bool(int,int)" ||
+                compare.OperandValueIds is not [var value, var limit] || value != shr.ResultValueId ||
+                select.Signature != "Select:int(bool,int,int)" ||
+                select.OperandValueIds is not [var cond, var maximum, var ordinary] ||
+                cond != compare.ResultValueId || ordinary != shr.ResultValueId)
+                throw Refuse("Expected the Q15 overflow comparison and saturating select.");
+            inputsAndConstants.Add(limit);
+            inputsAndConstants.Add(maximum);
+        }
+        if (clamp)
+        {
+            string value = shr.ResultValueId;
+            foreach (int i in new[] { 4, 6 })
+            {
+                var compare = p.Operations[i];
+                var select = p.Operations[i + 1];
+                if (compare.Signature != (i == 4 ? "LessThan:bool(int,int)" : "GreaterThan:bool(int,int)") ||
+                    compare.OperandValueIds is not [var subject, var bound] || subject != value ||
+                    select.Signature != "Select:int(bool,int,int)" ||
+                    select.OperandValueIds is not [var condition, var selectedBound, var unchanged] ||
+                    condition != compare.ResultValueId || unchanged != value)
+                    throw Refuse("Expected a signed lower clamp followed by a signed upper clamp.");
+                inputsAndConstants.Add(bound);
+                inputsAndConstants.Add(selectedBound);
+                value = select.ResultValueId;
+            }
+        }
         if (towardZero)
         {
             var sign = p.Operations[3];
@@ -84,7 +120,7 @@ public static class FixedPointMultiplyProfile
             inputsAndConstants.Add(signCount);
             inputsAndConstants.Add(biasMask);
         }
-        else if (nearest)
+        else if (biasedRounding)
         {
             var sum = p.Operations[3];
             if (sum.Signature != $"Add:{wide}({wide},{wide})" ||
@@ -192,10 +228,39 @@ public static class FixedPointMultiplyProfile
             if (Arg(sum, 0) != dividend || Arg(sum, 1) != roundingBias)
                 throw Refuse("Rounding bias wiring differs.");
             // Signed maximum is 2^30 + 2^14. Unsigned maximum is 65535^2 + 2^15.
-            CheckConstant(roundingBias, 1 << (admission.Fraction - 1), wide);
+            int amount = admission.Profile == FixedPointMultiplyProfiles.SignedCeilingWrap
+                ? (1 << admission.Fraction) - 1 : 1 << (admission.Fraction - 1);
+            CheckConstant(roundingBias, amount, wide);
             dividend = ids[3];
         }
-        CheckShift(ids[^2], dividend, admission.ShiftCount, admission.Fraction);
+        bool saturate = admission.Profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
+        bool clamp = admission.Profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
+        CheckShift(ids[saturate || clamp ? 3 : ids.Length - 2], dividend, admission.ShiftCount, admission.Fraction);
+        if (saturate)
+        {
+            var compare = Op(ids[4], "eq", new HwBitVectorType(1), 2);
+            var select = Op(ids[5], "mux", wide, 3);
+            if (Arg(compare, 0) != ids[3] || Arg(select, 0) != ids[4] || Arg(select, 2) != ids[3])
+                throw Refuse("Q15 saturation wiring differs.");
+            CheckConstant(Arg(compare, 1), 32768);
+            CheckConstant(Arg(select, 1), short.MaxValue);
+        }
+        if (clamp)
+        {
+            string value = ids[3];
+            foreach (int i in new[] { 4, 6 })
+            {
+                var compare = Op(ids[i], "lt_signed", new HwBitVectorType(1), 2);
+                var select = Op(ids[i + 1], "mux", wide, 3);
+                string bound = Arg(compare, i == 4 ? 1 : 0);
+                if (Arg(compare, i == 4 ? 0 : 1) != value ||
+                    Arg(select, 0) != ids[i] || Arg(select, 2) != value)
+                    throw Refuse("Signed saturation comparison or select wiring differs.");
+                CheckConstant(bound, i == 4 ? short.MinValue : short.MaxValue);
+                CheckConstant(Arg(select, 1), i == 4 ? short.MinValue : short.MaxValue);
+                value = ids[i + 1];
+            }
+        }
         if (module.Nodes.OfType<HwOutputDriveNode>().Where(d => d.OutputPort == output).ToArray() is not [var drive] ||
             Root(drive.Value) != ids[^1])
             throw Refuse("Output wiring differs.");

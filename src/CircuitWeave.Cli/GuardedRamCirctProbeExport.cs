@@ -76,7 +76,7 @@ internal static class GuardedRamCirctProbeExport
             try
             {
                 result = await emitter.EmitGuardedRamProbeCandidateAsync(candidate.Design, work,
-                    candidate.HwirSha256, candidate.MlirSha256, probe.Bank, probe.Cells, token).ConfigureAwait(false);
+                    candidate.HwirSha256, candidate.MlirSha256, probe.Bank, probe.Cells, token, probe.Native.StateProbe).ConfigureAwait(false);
             }
             finally
             {
@@ -95,7 +95,7 @@ internal static class GuardedRamCirctProbeExport
         var shared = await ExportAsync(probe.Shared).ConfigureAwait(false);
         var separate = await ExportAsync(probe.Separate).ConfigureAwait(false);
         using var buffer = new BoundedCaptureStream(MaximumBytes, token);
-        JsonSerializer.Serialize(buffer, new Receipt(Schema, "CandidateOnly", "return-valid-write-probe", probePin,
+        JsonSerializer.Serialize(buffer, new Receipt(Schema, "CandidateOnly", probe.Native.ObservationScope, probePin,
             requestPin, probe.SnapshotSha256, executable, CirctScalarCandidateEmitter.QualifiedExecutableSha256,
             CirctScalarCandidateEmitter.QualifiedRelease, shared, separate, "NotRun", "NotRun"), JsonSerializerOptions.Web);
         return Open(buffer.ToArray(), probe, inputs, token).Bytes;
@@ -112,7 +112,7 @@ internal static class GuardedRamCirctProbeExport
         JsonSerializer.Serialize(canonical, receipt, JsonSerializerOptions.Web);
         if (!HasCanonicalBytes(bytes, canonical.GetBuffer().AsSpan(0, checked((int)canonical.Length))) ||
             receipt.Schema != Schema || receipt.Status != "CandidateOnly" ||
-            receipt.ObservationScope != "return-valid-write-probe" || receipt.ProbeSha256 != probePin ||
+            receipt.ObservationScope != probe.Native.ObservationScope || receipt.ProbeSha256 != probePin ||
             receipt.RequestSha256 != requestPin || receipt.SnapshotSha256 != probe.SnapshotSha256 ||
             receipt.FirtoolPath != executable || receipt.CirctExecutableSha256 != CirctScalarCandidateEmitter.QualifiedExecutableSha256 ||
             receipt.Release != CirctScalarCandidateEmitter.QualifiedRelease || receipt.Shared is null || receipt.Separate is null ||

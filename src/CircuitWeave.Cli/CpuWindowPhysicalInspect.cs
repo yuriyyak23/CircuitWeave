@@ -12,7 +12,7 @@ internal static partial class CpuWindowInspectCommand
     // the number of JSON tokens separately to bound collection allocations.
     private const int PhysicalInputLimit = 256 * 1024 * 1024;
 
-    private static JsonSerializerOptions PhysicalInputOptions()
+    internal static JsonSerializerOptions PhysicalInputOptions()
     {
         var resolver = new DefaultJsonTypeInfoResolver();
         resolver.Modifiers.Add(type =>
@@ -33,7 +33,7 @@ internal static partial class CpuWindowInspectCommand
         };
     }
 
-    private static CpuWindowPhysicalReportInput ReadPhysical(string path, string digest, CancellationToken token)
+    internal static CpuWindowPhysicalReportInput ReadPhysical(string path, string digest, CancellationToken token)
     {
         var bytes = ReadPinnedJson(path, digest, PhysicalInputLimit, token);
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 32 });
@@ -54,10 +54,13 @@ internal static partial class CpuWindowInspectCommand
 
     internal static int RunPhysical(string[] args)
     {
-        bool mapping = args.Where((_, i) => i >= 2 && i % 2 == 0)
-            .Any(name => name is "--mapping-capture" or "--mapping-capture-sha256");
-        var options = mapping ? CaptureOptions(args, "--dedicated-physical", "--shared-physical", "--mapping-capture")
-            : CaptureOptions(args, "--dedicated-physical", "--shared-physical");
+        var optionNames = args.Where((_, i) => i >= 2 && i % 2 == 0).ToHashSet(StringComparer.Ordinal);
+        bool mapping = optionNames.Contains("--mapping-capture") || optionNames.Contains("--mapping-capture-sha256");
+        bool mappingTools = optionNames.Contains("--mapping-tools") || optionNames.Contains("--mapping-tools-sha256");
+        string[] files = ["--dedicated-physical", "--shared-physical"];
+        if (mapping) files = [.. files, "--mapping-capture"];
+        if (mappingTools) files = [.. files, "--mapping-tools"];
+        var options = CaptureOptions(args, files);
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
         {
@@ -69,6 +72,8 @@ internal static partial class CpuWindowInspectCommand
         try
         {
             var token = cancellation.Token;
+            if (mappingTools && !mapping)
+                throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-MAPPING", "Independent mapping tools require a mapping capture.");
             var expected = ReadPins(options["--pins"], options["--pins-sha256"], token);
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
@@ -97,12 +102,17 @@ internal static partial class CpuWindowInspectCommand
             {
                 string capturePin = options["--mapping-capture-sha256"];
                 byte[] capture = ReadPinnedJson(options["--mapping-capture"], capturePin, PhysicalMappingLimit, token);
+                string? toolsPin = options.GetValueOrDefault("--mapping-tools-sha256");
+                byte[]? tools = toolsPin is null ? null :
+                    ReadPinnedJson(options["--mapping-tools"], toolsPin, PhysicalMappingToolsLimit, token);
                 mappingEvidence = CheckPhysicalMapping(capture, capturePin, comparison, dedicated,
-                    options["--dedicated-physical-sha256"], shared, options["--shared-physical-sha256"], token);
+                    options["--dedicated-physical-sha256"], shared, options["--shared-physical-sha256"], token,
+                    tools, toolsPin);
             }
             var report = new
             {
-                schemaVersion = mapping ? "cw.cpu-window-physical-inspection/v2" : "cw.cpu-window-physical-inspection/v1",
+                schemaVersion = mappingTools ? "cw.cpu-window-physical-inspection/v3" :
+                    mapping ? "cw.cpu-window-physical-inspection/v2" : "cw.cpu-window-physical-inspection/v1",
                 manifestSha256 = address, attemptId = expected.AttemptId,
                 scope = comparison.SharedMinusDedicated is null ? "Blocked" : "ReportOnly",
                 rtlToMappedNetlist = mapping ? "PinnedMappingCaptureMatched" : "Unverified", qualification = "NotRun", tapeoutReady = false,
@@ -123,6 +133,11 @@ internal static partial class CpuWindowInspectCommand
             {
                 var document = JsonSerializer.SerializeToNode(report)!.AsObject();
                 document["mappingEvidence"] = JsonSerializer.SerializeToNode(mappingEvidence);
+                if (mappingTools)
+                {
+                    document["mappingToolsSha256"] = options["--mapping-tools-sha256"];
+                    document["mappingToolIdentity"] = "PinnedToolDeclarationMatched";
+                }
                 json = document.ToJsonString();
             }
             else

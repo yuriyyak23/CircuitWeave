@@ -543,8 +543,8 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "FG08-DUAL-LINEAGE: Expected a pinned export or lineage inspection.", true);
         bool inspectDual = !dualLineage && dualInputs.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
         if (optional.TryGetValue("--dual-elastic-require-coverage", out var coverage) &&
-            (coverage != "true" || !inspectDual || !dualElastic))
-            return new(CompilerOutcome.Refused, "FG-08/09-COVERAGE: Expected true with dual elastic inspection.", true);
+            (!IsDualCoverageMode(coverage) || !inspectDual || !dualElastic))
+            return new(CompilerOutcome.Refused, "FG-08/09-COVERAGE: Expected true or round-robin-v2 with dual elastic inspection.", true);
         if (checkDualLineage && !inspectDual || inspectDual && (!dualElastic || dualInputs.Any(key =>
             !optional.ContainsKey(key) || !Digest(optional.GetValueOrDefault(key + "-sha256")))))
             return new(CompilerOutcome.Refused, "Dual elastic inspection requires all three independently pinned artifacts.", true);
@@ -574,7 +574,8 @@ public sealed partial class CSharpHlsCompileService
             (temporalEdges is not (>= 4 and <= 18) || optional.GetValueOrDefault("--architecture") != "temporal" ||
              optional.GetValueOrDefault("--stop-after") != "hwir" || optional.ContainsKey("--architecture-unit")))
             return new(CompilerOutcome.Refused, "Invalid architecture search scope, priorities or bounds.", true);
-        bool guardedRamWriteProbe = format == "ram-guarded-pair-write-probe-plan-v1";
+        bool guardedRamStateProbe = format == "ram-guarded-pair-write-probe-plan-v2";
+        bool guardedRamWriteProbe = guardedRamStateProbe || format == "ram-guarded-pair-write-probe-plan-v1";
         bool checkGuardedPlan = optional.ContainsKey("--ram-pair-check-plan");
         if (checkGuardedPlan != optional.ContainsKey("--ram-pair-check-plan-sha256") ||
             checkGuardedPlan && (!guardedRamWriteProbe ||
@@ -970,7 +971,7 @@ public sealed partial class CSharpHlsCompileService
                         requestSha256, parsed.SnapshotDigest!, optional.GetValueOrDefault("--ram-pair-vectors"),
                         optional.GetValueOrDefault("--ram-pair-vectors-sha256"), guardedRamRtlPlan, guardedRamWriteProbe,
                         guardedRamCirctMlir, guardedRamCirctSv ? request : null,
-                        guardedRamCirctSv ? inputSpec.Workspace : null, optional).ConfigureAwait(false);
+                        guardedRamCirctSv ? inputSpec.Workspace : null, optional, guardedRamStateProbe).ConfigureAwait(false);
                 if (writeback)
                 {
                     string parentHwirCheckpoint = stageResume!.ToLowerInvariant();

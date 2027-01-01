@@ -41,7 +41,7 @@ internal static class GuardedRamBankObservation
                 side.PostEdge is null || side.PostEdge.Length != edges)
                 throw Refuse($"Capture lineage or snapshot count differs for {name}.");
 
-            result.Add(name, CheckSnapshots(scenario, resetBank, side.PostEdge, name, token));
+            result.Add(name, CheckSnapshots(scenario, resetBank, side.PostEdge, name, token, native.StateProbe));
         }
         return result;
     }
@@ -55,7 +55,7 @@ internal static class GuardedRamBankObservation
     }
 
     internal static int CheckSnapshots(ExternalSimulationScenario scenario, byte[] resetBank,
-        byte[][] snapshots, string name, CancellationToken token)
+        byte[][] snapshots, string name, CancellationToken token, bool stateProbe = false)
     {
         int edges = (scenario.Vectors.Count + 1) / 2;
         if (snapshots.Length != edges) throw Refuse($"Snapshot count differs for {name}.");
@@ -67,7 +67,7 @@ internal static class GuardedRamBankObservation
             if (sample.Inputs["reset"] == "1")
                 resetBank.CopyTo(state, 0);
             else if (sample.Inputs["enable"] == "1")
-                foreach (var (cell, data) in GuardedRamRtlInspectCommand.DecodeWriteProbe(sample.ExpectedOutputs, state.Length))
+                foreach (var (cell, data) in GuardedRamRtlInspectCommand.DecodeWriteProbe(sample.ExpectedOutputs, state.Length, stateProbe))
                     state[cell] = (byte)data;
             if (snapshots[edge] is not { } snapshot || !state.AsSpan().SequenceEqual(snapshot))
                 throw Refuse($"Bank state differs for {name} at edge {edge}.");

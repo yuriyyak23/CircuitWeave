@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.HWIR;
@@ -33,9 +34,9 @@ internal static class GuardedRamRtlInspectCommand
         ClockedParityObservation.CanonicalLinuxPath(path) && path != "/";
 
     internal sealed record Side(Guid Invocation, ExternalSimulationRequest Request, byte[]? ResetBank = null);
-    internal sealed record Prepared(HostProfile Host, Side Shared, Side Separate, bool WriteProbe = false, int? Bank = null)
+    internal sealed record Prepared(HostProfile Host, Side Shared, Side Separate, bool WriteProbe = false, int? Bank = null, bool StateProbe = false)
     {
-        internal string ObservationScope => WriteProbe ? "return-valid-write-probe" : "return-valid";
+        internal string ObservationScope => StateProbe ? "return-valid-write-state-probe" : WriteProbe ? "return-valid-write-probe" : "return-valid";
     }
 
     internal static Prepared Prepare(string planPath, string planPin, string vectorsPath, string vectorsPin,
@@ -53,7 +54,8 @@ internal static class GuardedRamRtlInspectCommand
         var plan = JsonSerializer.Deserialize<JsonElement>(CpuWindowInspectCommand.ReadPinnedJson(
             planPath, planPin, MaximumPlanBytes, token), ClockedParityCommand.Strict);
         string? schema = plan.GetProperty("schema").GetString();
-        bool writeProbe = schema == "circuitweave.ram-guarded-pair-write-probe-plan/v1";
+        bool stateProbe = schema == "circuitweave.ram-guarded-pair-write-probe-plan/v2";
+        bool writeProbe = stateProbe || schema == "circuitweave.ram-guarded-pair-write-probe-plan/v1";
         WriteProbe? probe = null;
         if (writeProbe)
         {
@@ -63,7 +65,7 @@ internal static class GuardedRamRtlInspectCommand
         }
         Require((writeProbe || schema == "circuitweave.ram-guarded-pair-rtl-plan/v1") &&
             plan.GetProperty("status").GetString() == "CandidateOnly" &&
-            plan.GetProperty("observationScope").GetString() == (writeProbe ? "return-valid-write-probe" : "return-valid") &&
+            plan.GetProperty("observationScope").GetString() == (stateProbe ? "return-valid-write-state-probe" : writeProbe ? "return-valid-write-probe" : "return-valid") &&
             plan.GetProperty("rtlSimulation").GetString() == "NotRun" &&
             plan.GetProperty("publication").GetString() == "NotRun", "Unexpected guarded RAM plan scope.");
         foreach (string pin in new[] { "pinsSha256", "vectorsSha256", "requestSha256",
@@ -144,7 +146,7 @@ internal static class GuardedRamRtlInspectCommand
                 HwValidatedDesign validated = validation.Validated! with { Design = design with { Modules = [reordered] } };
                 byte[] native = Encoding.UTF8.GetBytes(new ClockedRegisterSystemVerilogEmitter().Emit(validated).ReplaceLineEndings("\n"));
                 Require(native.AsSpan().SequenceEqual(simulation.RtlBytes.AsSpan(0, nativeLength)) &&
-                    GuardedRamWriteProbe.Create(reordered, native, probe.Bank, probe.Cells).Rtl.AsSpan()
+                    GuardedRamWriteProbe.Create(reordered, native, probe.Bank, probe.Cells, stateProbe).Rtl.AsSpan()
                         .SequenceEqual(simulation.RtlBytes),
                     "Rebuilt native RTL or write-probe wrapper differs.");
                 var registers = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);
@@ -160,7 +162,7 @@ internal static class GuardedRamRtlInspectCommand
                 simulation.ClockSha256 == ExternalSimulationDigests.ClockSha256(scenario) &&
                 simulation.HarnessSha256 == artifacts.HarnessSha256 &&
                 simulation.DriverSha256 == artifacts.DriverSha256, "Scenario or generated artifact differs from its pin.");
-            CheckSequence(scenario, vectors.Transactions, probe, token);
+            CheckSequence(scenario, vectors.Transactions, probe, token, stateProbe ? resetBank : null);
             string work = host.Workspace + "/" + name;
             Require(IsNonRootLinuxPath(work + "/cw-ext03-00000000000000000000000000000000/cw_ext03_driver.py"), "Host path exceeds the approved Linux path budget.");
             return new(invocation, new ExternalSimulationRequest(simulation.RtlSha256, simulation.PlanSha256,
@@ -176,11 +178,12 @@ internal static class GuardedRamRtlInspectCommand
         Require(shared.Invocation != separate.Invocation && shared.Request.RtlSetDigest != separate.Request.RtlSetDigest &&
             shared.Request.Scenario!.Ports.SequenceEqual(separate.Request.Scenario!.Ports),
             "Expected two separate candidate identities and a common port interface.");
-        return new(host, shared, separate, writeProbe, probe?.Bank);
+        if (stateProbe) Require(shared.ResetBank!.AsSpan().SequenceEqual(separate.ResetBank), "Probe reset banks differ.");
+        return new(host, shared, separate, writeProbe, probe?.Bank, stateProbe);
     }
 
     private static void CheckSequence(ExternalSimulationScenario scenario,
-        GuardedRamTrace.Transaction[] transactions, WriteProbe? probe, CancellationToken token)
+        GuardedRamTrace.Transaction[] transactions, WriteProbe? probe, CancellationToken token, byte[]? resetBank)
     {
         const string validPort = CircuitWeave.Contracts.HwClockedProfiles.ValidOutput;
         var inputs = scenario.Ports.Where(p => p.Direction == ExternalSimulationDirection.Input &&
@@ -199,6 +202,7 @@ internal static class GuardedRamRtlInspectCommand
         var zeros = new ulong[inputs.Length];
         Queue<GuardedRamTrace.Store> pending = new();
         int observedWrites = 0;
+        byte[]? state = resetBank?.ToArray();
         bool Edge(bool reset, bool enable, IReadOnlyList<ulong> arguments, ulong result, bool? expectedValid,
             bool allowWrite = false)
         {
@@ -217,7 +221,8 @@ internal static class GuardedRamRtlInspectCommand
                 "Return or valid differs from the independent transaction.");
             if (probe is not null)
             {
-                var events = DecodeWriteProbe(edge.ExpectedOutputs, probe.Cells);
+                var events = DecodeWriteProbe(edge.ExpectedOutputs, probe.Cells, state is not null);
+                if (state is not null && reset) resetBank!.CopyTo(state, 0);
                 Require(events.Count <= 1, "Duplicate or simultaneous guarded writes on the selected bank.");
                 if (events.Count != 0)
                 {
@@ -225,8 +230,15 @@ internal static class GuardedRamRtlInspectCommand
                     var expected = pending.Dequeue();
                     Require(events[0].Cell == expected.Address && events[0].Data == expected.Data,
                         "Guarded write event differs from the independent store.");
+                    if (state is not null) state[expected.Address] = (byte)expected.Data;
                     observedWrites++;
                 }
+                if (state is not null)
+                    for (int cell = 0; cell < state.Length; cell++)
+                    {
+                        ulong packed = Convert.ToUInt64(edge.ExpectedOutputs[GuardedRamWriteProbe.PortName(cell / 6)], 16);
+                        Require(((packed >> (10 * (cell % 6))) & 255) == state[cell], "Post-edge bank state differs.");
+                    }
             }
             return valid;
         }
@@ -271,7 +283,7 @@ internal static class GuardedRamRtlInspectCommand
     // Each registered ten-bit cell field contains data [7:0], event [8]
     // and duplicate [9]. Zero is the only encoding for an inactive cell.
     internal static List<(int Cell, int Data)> DecodeWriteProbe(
-        IReadOnlyDictionary<string, string> outputs, int cells)
+        IReadOnlyDictionary<string, string> outputs, int cells, bool stateProbe = false)
     {
         var events = new List<(int Cell, int Data)>();
         for (int chunk = 0; chunk < (cells + 5) / 6; chunk++)
@@ -283,7 +295,7 @@ internal static class GuardedRamRtlInspectCommand
             {
                 int field = (int)((packed >> (10 * i)) & 1023);
                 Require((field & 512) == 0, "Duplicate write probe event.");
-                if ((field & 256) == 0) Require(field == 0, "Inactive write probe contains data.");
+                if ((field & 256) == 0) Require(stateProbe || field == 0, "Inactive write probe contains data.");
                 else events.Add((6 * chunk + i, field & 255));
             }
         }
@@ -348,7 +360,7 @@ internal static class GuardedRamRtlInspectCommand
             var separateCapture = Read<ExternalSimulationObservation>("--separate-capture", MaximumCaptureBytes);
             var (sharedEdges, separateEdges) = ValidateCaptures(pair, sharedCapture, separateCapture, token);
             token.ThrowIfCancellationRequested();
-            Console.WriteLine(JsonSerializer.Serialize(new
+            var report = JsonSerializer.SerializeToNode(new
             {
                 schema = "circuitweave.ram-guarded-rtl-inspection/v1", status = "CandidateOnly",
                 planSha256 = planPin, hostProfileSha256 = hostPin, observationScope = pair.ObservationScope,
@@ -358,7 +370,18 @@ internal static class GuardedRamRtlInspectCommand
                 separate = new { separate.Invocation, separate.Request.RtlSetDigest, edges = separateEdges, separateCapture.ToolInvocationSha256 },
                 observation = "Matched", internalWrites = pair.WriteProbe ? "Matched" : "NotRun",
                 publication = "NotRun", qualification = "NotRun"
-            }, JsonSerializerOptions.Web));
+            }, JsonSerializerOptions.Web)!.AsObject();
+            if (pair.StateProbe)
+            {
+                report["schema"] = "circuitweave.ram-guarded-rtl-inspection/v2";
+                report["capturedBankState"] = JsonSerializer.SerializeToNode(new
+                {
+                    shared = GuardedRamCapturedState.Describe(pair, shared.Request, sharedCapture, token),
+                    separate = GuardedRamCapturedState.Describe(pair, separate.Request, separateCapture, token)
+                }, JsonSerializerOptions.Web);
+            }
+            token.ThrowIfCancellationRequested();
+            Console.WriteLine(report.ToJsonString(JsonSerializerOptions.Web));
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

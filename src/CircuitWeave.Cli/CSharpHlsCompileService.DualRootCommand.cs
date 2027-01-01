@@ -41,8 +41,8 @@ public sealed partial class CSharpHlsCompileService
                 .Contains("--dual-elastic-require-coverage", StringComparer.Ordinal);
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files,
                 coverage ? ["--dual-elastic-require-coverage"] : []);
-            if (coverage && options["--dual-elastic-require-coverage"] != "true")
-                throw new InvalidDataException("FG-08/09-COVERAGE: Expected true.");
+            if (coverage && !IsDualCoverageMode(options["--dual-elastic-require-coverage"]))
+                throw new InvalidDataException("FG-08/09-COVERAGE: Expected true or round-robin-v2.");
             var spec = DecodeDualExt03<Composition>(CpuWindowInspectCommand.ReadPinnedJson(
                 options["--composition"], options["--composition-sha256"], 65536, token), token);
             options.Remove("--composition");

@@ -49,10 +49,18 @@ public sealed partial class CSharpHlsCompileService
         return (originalBytes, original, invocation);
     }
 
-    private static void RequireDualCoverage(DualElasticReplayResult replay, ImmutableArray<DualElasticEdge> edges, CancellationToken token)
+    private const string DualRoundRobinCoverage = "round-robin-v2";
+
+    private static bool IsDualCoverageMode(string? mode) => mode is "true" or DualRoundRobinCoverage;
+
+    private static void RequireDualCoverage(DualElasticReplayResult replay, ImmutableArray<DualElasticEdge> edges,
+        string mode, CancellationToken token)
     {
         if (replay.ContendedGrants == 0)
             throw new InvalidDataException("FG-08/09-COVERAGE: No contended grant.");
+        if (mode == DualRoundRobinCoverage &&
+            (replay.ContendedGrantsByWorker is not [> 0, > 0] || replay.ConsecutiveContendedAlternations == 0))
+            throw new InvalidDataException("FG-08/09-COVERAGE: Expected alternating consecutive contended grants to both workers.");
         for (int w = 0; w < 2; w++)
         {
             int pending = 0;
@@ -114,8 +122,8 @@ public sealed partial class CSharpHlsCompileService
 
         void RequireCoverage(DualElasticReplayResult replay)
         {
-            if (options.ContainsKey("--dual-elastic-require-coverage"))
-                RequireDualCoverage(replay, observed.Edges, token);
+            if (options.TryGetValue("--dual-elastic-require-coverage", out var mode))
+                RequireDualCoverage(replay, observed.Edges, mode, token);
         }
         if (options.ContainsKey("--dual-elastic-vectors"))
         {

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using CircuitWeave.Orchestration;
 using CircuitWeave.Orchestration.External;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification.IndependentLadder;
@@ -9,18 +10,48 @@ namespace CircuitWeave.Cli;
 internal static partial class CpuWindowInspectCommand
 {
     internal const int PhysicalMappingLimit = 32 * 1024;
-    private sealed record MappingSide(Guid CompilerInvocation, string RtlSha256, string PhysicalInputSha256,
+    internal const int PhysicalMappingToolsLimit = 8 * 1024;
+    internal sealed record MappingTool(string ExecutablePath, string ExecutableSha256);
+    internal sealed record MappingTools(string Schema, Guid AttemptId, string ManifestSha256,
+        string LibertySha256, MappingTool Yosys, MappingTool Abc);
+    internal sealed record MappingSide(Guid CompilerInvocation, string RtlSha256, string PhysicalInputSha256,
         string MappedNetlistSha256, string WorkingDirectory, ToolAuditRecord Audit);
-    private sealed record MappingCapture(string Schema, Guid AttemptId, string ManifestSha256,
+    internal sealed record MappingCapture(string Schema, Guid AttemptId, string ManifestSha256,
         string LibertySha256, string AbcExecutablePath, string AbcExecutableSha256,
         MappingSide Dedicated, MappingSide Shared);
+
+    internal static MappingTools OpenMappingTools(byte[] bytes, string pin, CpuWindowCheckpointHandle checkpoint)
+    {
+        if (bytes.Length is < 1 or > PhysicalMappingToolsLimit || Convert.ToHexStringLower(SHA256.HashData(bytes)) != pin)
+            throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-MAPPING", "Mapping tools differ from the independent pin.");
+        var options = PhysicalInputOptions();
+        options.MaxDepth = 16;
+        try
+        {
+            var tools = JsonSerializer.Deserialize<MappingTools>(bytes, options);
+            if (tools is not { Schema: "cw.cpu-window-mapping-tools/v1", Yosys: { } yosys, Abc: { } abc } ||
+                tools.AttemptId != checkpoint.Pins.AttemptId || tools.ManifestSha256 != checkpoint.ManifestSha256 ||
+                !ExternalTargetDescriptorAdapter.IsSha256(tools.LibertySha256) ||
+                !ExternalTargetDescriptorAdapter.IsSha256(yosys.ExecutableSha256) ||
+                !ExternalTargetDescriptorAdapter.IsSha256(abc.ExecutableSha256) ||
+                !ClockedParityObservation.CanonicalLinuxPath(yosys.ExecutablePath) ||
+                !ClockedParityObservation.CanonicalLinuxPath(abc.ExecutablePath) ||
+                yosys.ExecutablePath == "/" || abc.ExecutablePath == "/" || yosys.ExecutablePath == abc.ExecutablePath)
+                throw new JsonException("Invalid checkpoint, Liberty or mapping executable pins.");
+            return tools;
+        }
+        catch (JsonException ex)
+        {
+            throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-MAPPING", ex.Message);
+        }
+    }
 
     internal static object CheckPhysicalMapping(byte[] bytes, string capturePin,
         CpuWindowPhysicalReportComparison comparison, CpuWindowPhysicalReportInput dedicated,
         string dedicatedInputSha256, CpuWindowPhysicalReportInput shared, string sharedInputSha256,
-        CancellationToken token)
+        CancellationToken token, byte[]? toolPinsBytes = null, string? toolPinsSha256 = null)
     {
-        static void Require(bool condition, string reason)
+        static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string reason)
         {
             if (!condition) throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-MAPPING", reason);
         }
@@ -40,6 +71,17 @@ internal static partial class CpuWindowInspectCommand
         catch (JsonException ex)
         {
             throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-MAPPING", ex.Message);
+        }
+        MappingTools? tools = null;
+        if (toolPinsBytes is not null || toolPinsSha256 is not null)
+        {
+            Require(toolPinsBytes is not null && toolPinsSha256 is not null && toolPinsSha256 != capturePin,
+                "Mapping tools differ from the independent pin.");
+            tools = OpenMappingTools(toolPinsBytes, toolPinsSha256, comparison.Checkpoint);
+            Require(tools.LibertySha256 == capture.LibertySha256 &&
+                tools.Abc.ExecutablePath == capture.AbcExecutablePath &&
+                tools.Abc.ExecutableSha256 == capture.AbcExecutableSha256,
+                "Attempt, library or declared ABC executable differs from the independent tool pins.");
         }
         Require(comparison.SharedMinusDedicated is not null &&
             capture.Schema == "cw.cpu-window-mapping-capture/v1" &&
@@ -62,6 +104,10 @@ internal static partial class CpuWindowInspectCommand
             var profile = target.Sky130HdProfile!;
             var audit = side.Audit;
             var yosys = profile.ToolPins.Single(p => p.Id == "yosys");
+            if (tools is not null)
+                Require(tools.Yosys.ExecutablePath == yosys.ExecutablePath &&
+                    tools.Yosys.ExecutableSha256 == yosys.Sha256,
+                    "Yosys executable differs from the independent tool pins.");
             Require(checkedSide.Result.Receipt.Status == ExternalTargetImplementationStatus.ReportOnly &&
                 side.CompilerInvocation == checkedSide.Variant.Invocation &&
                 side.RtlSha256 == checkedSide.Variant.RtlSha256 &&

@@ -51,7 +51,7 @@ internal static class GuardedRamBankVcd
             byte[] wave = CpuWindowInspectCommand.ReadPinnedJson(options[key], pin, 4 * 1024 * 1024, token);
             var scenario = request.Scenario ?? throw Refuse("Missing simulation scenario.");
             var snapshots = Read(wave, scenario, side.Cells, captures[name].Samples, name, token);
-            result.Add(name, GuardedRamBankObservation.CheckSnapshots(scenario, reset, snapshots, name, token));
+            result.Add(name, GuardedRamBankObservation.CheckSnapshots(scenario, reset, snapshots, name, token, native.StateProbe));
         }
         return result;
     }

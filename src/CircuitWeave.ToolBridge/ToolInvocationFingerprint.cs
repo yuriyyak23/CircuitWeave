@@ -62,6 +62,22 @@ internal static class ToolInvocationFingerprint
 /// <summary>Replays the successful EXT03 ToolBridge audit fingerprint from pinned inputs.</summary>
 public static class ToolAuditReplay
 {
+    /// <summary>Checks the child executable that the fixed Sky130HD Yosys script invokes.</summary>
+    public static async Task RequirePinnedSky130HdAbcAsync(string path, string sha256, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!CanonicalLinuxPath(path, allowRoot: false) || !IsDigest(sha256) ||
+            !path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '.' or '_' or '-'))
+            throw new ArgumentException("Expected a pinned ABC executable at a canonical Linux path.");
+        LinuxTrustedExecutablePolicy.RequireTrustedExecutable(path);
+        await using var executable = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            81920, FileOptions.Asynchronous);
+        if (executable.Length is < 1 or > 134_217_728 ||
+            Convert.ToHexStringLower(await SHA256.HashDataAsync(executable, token).ConfigureAwait(false)) != sha256)
+            throw new ToolPinMismatchException("abc");
+        LinuxTrustedExecutablePolicy.RequireTrustedExecutable(path);
+    }
+
     /// <summary>Builds the bounded Sky130HD Yosys mapping invocation from content pins.</summary>
     public static ToolInvocation Sky130HdMappingInvocation(string workspace, string rtlSha256,
         string libertySha256, string abcExecutablePath)

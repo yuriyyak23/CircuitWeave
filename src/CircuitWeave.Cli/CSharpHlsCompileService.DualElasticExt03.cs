@@ -184,7 +184,7 @@ public sealed partial class CSharpHlsCompileService
                 Require(sample is not null, "Missing worker sample.");
                 Equal(low.Inputs, $"w{w}_" + HwClockedProfiles.ValidInput, Bit(sample!.InValid));
                 Equal(low.ExpectedOutputs, $"w{w}_in_ready", Bit(sample.InReady));
-                if (!edge.Reset && sample.InValid)
+                if (sample.InValid && (!edge.Reset || sample.Input is not null))
                 {
                     Require(sample.Input is not null && !sample.Input.Fields.IsDefault &&
                         sample.Input.Fields.Length == inputPorts.Length, "Invalid input tuple.");

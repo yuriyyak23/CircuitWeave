@@ -14,6 +14,8 @@ C621 preview-cpu-cma формирует PreviewOnly для одного закр
 
 Snapshot-bound Memory SSA сохраняет backing identity, исходный image, memory versions и упорядоченные read/write effects. BoundedRam1R1W принимает ограниченные адресные helpers при доказанных диапазонах. Checked arithmetic проверяется до mask. При неопределённом alias, порядке или port requirement применяется предусмотренный консервативный календарь либо типизированный отказ.
 
+`RoslynBoundedRamMaterializer.RamAddressWord` допускает точный одноразрядный XOR как wrapping Int32 Add через toggled bit только при явном учёте carry uncertainty выше этого бита. Неизвестные старшие разряды должны быть полностью убраны последующей маской: `((index ^ 32) & 63)` допускается, `((index ^ 1) & 63)` — нет, поскольку carry может менять разряды 1…5. Это доказательство адресного профиля; persistent canonical BIR остаётся ADD → AND, и общий memory contract не расширяется. SourceReviewed, acceptance NotRun. Следующий результат — независимая address/CLR сверка обоих допусков и отказов на других масках. [Реализация](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBoundedRamMaterializer.cs) · [Очередь](../../TEST_TODO.md#fg-04--bounded-ram-single-bit-xor-address)
+
 Для STA capture закрепляет fetch и два чтения адреса перед единственной записью, последующим PC update и возвратом 13 циклов. Допускаются только перечисленные в source binding точные copies PC/address/A. Проверка зависит от ширины и latency цели. Владелец цели предоставляет clock, ports, latency и ресурсные ограничения. Runtime и RTL проверки остаются NotRun.
 
 ## T29/RW48 · Live Cpu.Step · profile STA/NOP

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Numerics;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
@@ -44,6 +45,26 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return new(left.Formal ?? right.Formal, bits,
                     left.Formal is not null ? left.Offset : right.Offset,
                     bits & (left.UnknownBits | right.UnknownBits));
+            }
+            if (kind == BinaryOperatorKind.ExclusiveOr)
+            {
+                if (left.Formal is null) (left, right) = (right, left);
+                if (right.Formal is not null) return null;
+                if (left.Formal is null) return new(null, left.Bits ^ right.Bits, 0);
+                int toggle = right.Bits;
+                if (toggle == 0) return left;
+                if (!BitOperations.IsPow2(unchecked((uint)toggle)) ||
+                    (left.Bits & ~left.UnknownBits & toggle) == 0)
+                    return null;
+
+                // XOR and addition of one bit agree through the toggled bit.
+                // Above it, the wrapping ADD may propagate a carry unlike XOR.
+                int throughToggle = toggle | unchecked(toggle - 1);
+                return left with
+                {
+                    Offset = unchecked(left.Offset + toggle),
+                    UnknownBits = left.UnknownBits | (left.Bits & ~throughToggle)
+                };
             }
 
             // Prove the original C# operation before combining any offsets.
@@ -781,7 +802,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         frame.TryGetValue(local.Local, out var stored))
                         return stored;
                     if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
-                            OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary)
+                            OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.ExclusiveOr or
+                                BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary)
                     {
                         if (Summarize(binary.LeftOperand, nesting, frame) is not { } left ||
                             Summarize(binary.RightOperand, nesting, frame) is not { } right)

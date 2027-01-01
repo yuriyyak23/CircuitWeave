@@ -8,11 +8,18 @@ public static class FixedPointMultiplyProfiles
     public const string UnsignedNearestHalfUpWrap = "unsigned16-nearest-half-up-wrap";
     public const string SignedTowardZeroWrap = "signed16-toward-zero-wrap";
     public const string SignedNearestTiesPositiveWrap = "signed16-nearest-ties-positive-wrap";
+    public const string SignedCeilingWrap = "signed16-ceiling-wrap";
+    public const string SignedQ15FloorSaturate = "signed16-q15-floor-saturate";
+    public const string SignedFloorSaturate = "signed16-floor-saturate";
 
     public static bool IsSupported(string? profile, int fraction) => profile switch
     {
-        SignedFloorWrap or SignedTowardZeroWrap or SignedNearestTiesPositiveWrap => fraction is >= 1 and <= 15,
+        SignedFloorWrap or SignedTowardZeroWrap or SignedNearestTiesPositiveWrap or SignedCeilingWrap => fraction is >= 1 and <= 15,
         UnsignedFloorWrap or UnsignedNearestHalfUpWrap => fraction is >= 1 and <= 16,
+        SignedQ15FloorSaturate => fraction == 15,
+        SignedFloorSaturate => fraction is >= 1 and <= 15,
         _ => false
     };
+
+    public static bool IsSaturating(string? profile) => profile is SignedQ15FloorSaturate or SignedFloorSaturate;
 }

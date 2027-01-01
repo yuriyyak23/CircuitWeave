@@ -19,6 +19,7 @@ internal sealed class GuardedRamRtlPlan(HwModule module, byte[] rtl, Transaction
         p.Name != timing.CompletionPort);
     private readonly List<ExternalSimulationVector> samples = [];
     private Dictionary<string, string>? previous;
+    private readonly byte[]? bankState = probe?.ResetBank?.ToArray();
 
     internal int? ProbeBank => probe?.Bank;
 
@@ -45,15 +46,20 @@ internal sealed class GuardedRamRtlPlan(HwModule module, byte[] rtl, Transaction
         };
         if (probe is not null)
         {
+            if (reset && bankState is not null) probe.ResetBank!.CopyTo(bankState, 0);
             var cells = new ulong[probe.Cells];
             foreach (var write in writes ?? [])
             {
                 if (write.Bank != probe.Bank) continue;
-                if (write.Address < 0 || write.Address >= cells.Length || write.Data is < 0 or > 255 ||
+                if ((bankState is not null && (reset || !enable)) ||
+                    write.Address < 0 || write.Address >= cells.Length || write.Data is < 0 or > 255 ||
                     cells[write.Address] != 0)
                     throw new InvalidDataException("FG14-GUARDED-PLAN: Invalid or repeated write for the selected probe bank.");
                 cells[write.Address] = 256UL | (ulong)write.Data;
+                if (bankState is not null) bankState[write.Address] = (byte)write.Data;
             }
+            if (bankState is not null)
+                for (int i = 0; i < cells.Length; i++) cells[i] |= bankState[i];
             for (int first = 0; first < cells.Length; first += 6)
             {
                 int count = Math.Min(6, cells.Length - first);
