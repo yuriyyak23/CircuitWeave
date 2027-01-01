@@ -18,8 +18,10 @@ internal static partial class OwnedConstantLookup
                 (read.Type is not IArrayTypeSymbol || IsRowConsumer(read)),
             IArrayInitializerOperation { Parent: IArrayCreationOperation outer } =>
                 TryReadJagged(outer, out _, out _, out _),
-            IPropertyReferenceOperation property => IsLengthReceiver(property, operand),
-            IInvocationOperation invocation => IsDimensionReceiver(invocation, operand),
+            IPropertyReferenceOperation property =>
+                IsLengthReceiver(property, operand) || IsLongLengthReceiver(property, operand),
+            IInvocationOperation invocation =>
+                IsDimensionReceiver(invocation, operand) || IsLongDimensionReceiver(invocation, operand),
             ISimpleAssignmentOperation { Target: ILocalReferenceOperation { IsDeclaration: true } } assignment =>
                 ReferenceEquals(assignment.Value, operand),
             _ => false
@@ -51,7 +53,7 @@ internal static partial class OwnedConstantLookup
             tables.TryGetValue(local.Local, out creation);
         if (!TryReadTable(creation, out var type, out length, out _))
         {
-            if (property.Property.Name == "LongLength" || !TryReadJagged(creation, out type, out var lengths, out _)) return false;
+            if (!TryReadJagged(creation, out type, out var lengths, out _)) return false;
             length = lengths.Length;
         }
         if (property.Property.Name == "Rank") length = type.Rank;
@@ -64,7 +66,9 @@ internal static partial class OwnedConstantLookup
             Name: "GetLength" or "GetLowerBound" or "GetUpperBound",
             ContainingType.SpecialType: SpecialType.System_Array, ReturnType.SpecialType: SpecialType.System_Int32,
             Parameters: [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }] } &&
-        call.Arguments is [{ ArgumentKind: ArgumentKind.Explicit, Value.ConstantValue: { HasValue: true, Value: int axis } }] &&
+        call.Arguments is [{ ArgumentKind: ArgumentKind.Explicit,
+            Value.Type.SpecialType: SpecialType.System_Int32,
+            Value.ConstantValue: { HasValue: true, Value: int axis } }] &&
         axis >= 0 && axis < array.Rank;
 
     // Closure inventory has no SSA table map. Only remove an intrinsic edge
@@ -93,8 +97,7 @@ internal static partial class OwnedConstantLookup
         if (source is IArrayCreationOperation fresh)
             return rowQuery
                 ? !longQuery && TryRowQuery(call, null, token, out _)
-                : (longQuery ? TryReadTable(fresh, out _, out _, out _) : IsTable(fresh)) ||
-                    TryFreshBoundedQuery(call, token, out _, out _);
+                : IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _);
         if (source is not ILocalReferenceOperation local ||
             call.SemanticModel is not { } model ||
             model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is not IMethodSymbol owner ||
@@ -126,7 +129,7 @@ internal static partial class OwnedConstantLookup
             tables.TryGetValue(local.Local, out creation);
         if (!TryReadShape(creation, out _, out var shape, out _, out _))
         {
-            if (call.TargetMethod.Name == "GetLongLength" || !TryReadJagged(creation, out _, out var lengths, out _)) return false;
+            if (!TryReadJagged(creation, out _, out var lengths, out _)) return false;
             shape = [lengths.Length];
         }
         if (axis < 0 || axis >= shape.Length) return false;

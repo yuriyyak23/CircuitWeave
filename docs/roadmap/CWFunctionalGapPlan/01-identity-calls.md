@@ -2,13 +2,21 @@
 
 ## FG-01 · GAP-01 — object identity, instances и aliasing
 
-Core Roslyn связывает точные символы в одной Compilation. Идентичности receiver, storage и backing region сохраняются через вызовы и обращения к памяти. Поддержанные копии значений получают самостоятельное SSA-состояние. При неизвестном alias, неподтверждённом receiver или escape требуется типизированный отказ. Для Whole CPU Step, ProcessOp и STA используют одну цепочку идентичностей CPU, Registers и Memory. [Фаза 03](03-cpu-schedule.md)
+Core Roslyn связывает методы, receiver, storage и memory backing с символами конкретной Compilation. Поддержанные value copies получают самостоятельные SSA bindings. Неизвестный alias, неподтверждённый receiver, escape или неоднозначный backing приводит к отказу. Общее исполнение нескольких stateful roots остаётся задачей [FG-08](05-hierarchy-channels.md).
+
+Для скалярной памяти snapshot-bound BIR фиксирует образ, backing identity, версии и упорядоченные эффекты. Число портов, latency и допустимый календарь предоставляет владелец цели. Без такого профиля остаётся консервативное планирование или отказ. Зависимости и ближайшие адресные проверки собраны в [фазах памяти](02-control-memory.md#fg-04--память-от-c-до-birhwir) и [циклограммах](04-loop-banking.md).
+
+Ограниченный tuple value-copy path сегодня использует прямой HWIR lowering. Behavioral BIR admission отправляет тела с tuple/field operations на прямой lowering, поэтому typed scalar BIR и retain для такого случая пока не заявлены. В исходниках допущена перестановка полей точного ValueTuple2. Обе правые части читают старые значения до присваивания, а копия сохраняет собственные значения полей. SourceReviewed, адресная проверка NotRun. [Очередь](../../TEST_TODO.md#fg-0102--tuple-copy-lane-replacement).
 
 ## FG-02 · GAP-02 — instance calls, межпроцедурный BIR и порядок эффектов
 
-Точные локальные вызовы раскрываются в отдельном кадре с сохранением вычисления аргументов, копий значений, порядка эффектов и версий памяти. В числовых helpers checked-операции требуют доказанного диапазона каждого промежуточного значения. Динамические цели и рекурсивный вызов требуют отдельного допуска. C596. В `ReadNopStepV1` проверка `NopSourceBinding` разрешает локальные ссылки на переданные Cpu и Registers и отдельную копию значения PC. Запись должна обновить то же поле UInt16, которое читает Step. Допустимы `++`, `+= 1` и присваивание суммы с явным сужением без проверки переполнения. NOP возвращает 4. Исполнение, включая переход FFFF → 0000, остаётся `NotRun`. C598 для STA дополнительно принимает ведущие локальные ссылки на исходные параметры `Memory` и `Cpu.Registers` до `ReadImmediate`; resolver возвращает их к исходным symbols. Цепочки alias и преобразования не входят в этот профиль. SourceReviewed, execution NotRun. [Фазы 06](06-numerics.md) · [09](09-bounded-runtime.md)
+Закрытые source-owned scalar helpers раскрываются в отдельные кадры. Аргументы вычисляются в исходном порядке, затем связываются по точным ordinal. Поддержанные value copies не разделяют SSA storage. Рекурсия, dynamic dispatch, capture, escape и неразрешённые alias требуют отказа. Checked arithmetic допускается только при доказанном диапазоне каждого промежуточного значения. Ограничения вызовов и статических локальных helpers описаны в [фазе 09](09-bounded-runtime.md).
 
-Следующая проверка Core — закреплённые тела C# и BIR с общим receiver и раздельными копиями значений, отказ при подмене символа, alias или backing region. Общая композиция нескольких корней остаётся задачей [FG-08](05-hierarchy-channels.md).
+Whole CPU Step и ProcessOp сверяются в одной Compilation. Для NOP ReadNopStepV1 привязывает Cpu, Registers и копию PC к точным символам, а запись PC сохраняет UInt16 modulo semantics. Для STA StaSourceBinding разрешает только ведущие локальные ссылки на переданные Memory и Cpu.Registers до чтения адреса. Длинные alias-цепочки и произвольная смена receiver не входят в этот профиль.
+
+## Проверочные границы
+
+Следующий Core результат для identity/calls должен показать точные symbols, исходные и copied значения, typed BIR, эффекты и отказ при подмене receiver, alias или backing. Владелец CPU предоставляет pinned source и независимые expectations. Владелец цели предоставляет ports, latency и ограничения ресурсов. Runtime и RTL исполнение остаются NotRun. Смежная композиция нескольких roots описана в [FG-08](05-hierarchy-channels.md).
 
 [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
 

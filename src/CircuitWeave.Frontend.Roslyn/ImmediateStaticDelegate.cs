@@ -26,18 +26,7 @@ internal static class ImmediateStaticDelegate
             method.Parameters.Length != invocation.Arguments.Length ||
             method.Parameters.Any(p => p.RefKind != RefKind.None ||
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)) return false;
-        // A sibling may call this function only from its own top-level static
-        // declaration in the very same ordinary method.
-        IMethodSymbol? caller = model.GetEnclosingSymbol(invocation.Syntax.SpanStart) as IMethodSymbol;
-        if (!SymbolEqualityComparer.Default.Equals(caller, owner) &&
-            !(caller is { MethodKind: MethodKind.LocalFunction, IsStatic: true, DeclaringSyntaxReferences.Length: 1 } &&
-              SymbolEqualityComparer.Default.Equals(caller.ContainingSymbol, owner) &&
-              caller.DeclaringSyntaxReferences[0].GetSyntax() is LocalFunctionStatementSyntax
-                  { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } callerSyntax &&
-              callerSyntax.SyntaxTree == syntax.SyntaxTree &&
-              callerSyntax.Modifiers.Any(SyntaxKind.StaticKeyword) &&
-              SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(callerSyntax), caller)))
-            return false;
+        if (!IsLocalCaller(invocation, model, owner)) return false;
         var seen = new HashSet<int>();
         foreach (var argument in invocation.Arguments)
             if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal } ||
@@ -79,7 +68,8 @@ internal static class ImmediateStaticDelegate
                 semanticModel.GetDeclaredSymbol(localSyntax) is not { } localSymbol ||
                 !SymbolEqualityComparer.Default.Equals(localSymbol, method) ||
                 method.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } containingMethod ||
-                !SymbolEqualityComparer.Default.Equals(semanticModel.GetEnclosingSymbol(invocation.Syntax.SpanStart), containingMethod))
+                localSyntax.Parent is not BlockSyntax { Parent: MethodDeclarationSyntax } ||
+                !IsLocalCaller(invocation, semanticModel, containingMethod))
                 return false;
         }
 
@@ -97,6 +87,23 @@ internal static class ImmediateStaticDelegate
                 return false;
 
         target = method;
+        return true;
+    }
+
+    private static bool IsLocalCaller(IInvocationOperation invocation, SemanticModel model, IMethodSymbol owner)
+    {
+        // A sibling may call this function only from its own top-level static
+        // declaration in the very same ordinary method.
+        IMethodSymbol? caller = model.GetEnclosingSymbol(invocation.Syntax.SpanStart) as IMethodSymbol;
+        if (!SymbolEqualityComparer.Default.Equals(caller, owner) &&
+            !(caller is { MethodKind: MethodKind.LocalFunction, IsStatic: true, DeclaringSyntaxReferences.Length: 1 } &&
+              SymbolEqualityComparer.Default.Equals(caller.ContainingSymbol, owner) &&
+              caller.DeclaringSyntaxReferences[0].GetSyntax() is LocalFunctionStatementSyntax
+                  { Parent: BlockSyntax { Parent: MethodDeclarationSyntax } } callerSyntax &&
+              callerSyntax.SyntaxTree == model.SyntaxTree &&
+              callerSyntax.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+              SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(callerSyntax), caller)))
+            return false;
         return true;
     }
 

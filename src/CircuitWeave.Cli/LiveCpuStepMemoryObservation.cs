@@ -16,6 +16,10 @@ internal static class LiveCpuStepMemoryObservation
         string PlanSha256, string ClockSha256, string Top, string HostProfileSha256, string RtlCaptureSha256,
         string ExpectedSha256, string ResetPolicy, string InitialImageSha256, string FinalImageSha256,
         ImmutableArray<Event> Events);
+    private sealed record CirctEnvelope(string Schema, string ReceiptSha256, string CirctRtlSha256,
+        string CirctInvocationSha256, Observation Observation);
+    private sealed record Context(Guid AttemptId, string RequestSha256, string CpuInputSha256,
+        string SnapshotSha256, string ExpectationSha256, string Profile);
 
     private static readonly JsonSerializerOptions Strict = new(JsonSerializerOptions.Web)
     {
@@ -29,13 +33,36 @@ internal static class LiveCpuStepMemoryObservation
     internal static object Check(CpuLiveStepInspectCommand.HostProfile host, LiveCpuStepBusArtifacts plan,
         CpuWindowCapturedInput input, string hostPin, string capturePin, string expectedPin,
         string observationPath, string observationPin, CancellationToken token)
+        => CheckCore(new(host.AttemptId, host.RequestSha256, host.CpuInputSha256, host.SnapshotSha256,
+            host.ExpectationSha256, host.Profile), plan, input, hostPin, capturePin, expectedPin,
+            observationPath, observationPin, token);
+
+    internal static object CheckCirct(ClockedParityResult pair, LiveCpuStepBusArtifacts plan,
+        CpuWindowCapturedInput input, IReadOnlyDictionary<string, string> options, CancellationToken token)
+    {
+        // Receipt.Read has already required byte-for-byte canonical encoding of both runs.
+        string capturePin = ExternalSimulationDigests.Sha256(
+            JsonSerializer.SerializeToUtf8Bytes(pair.Circt, ClockedParityCommand.Strict));
+        return CheckCore(new(input.AttemptId, options["--request-sha256"], options["--cpu-input-sha256"],
+            input.SnapshotSha256, input.ExpectationSha256, options["--step-bus-plan"]), plan, input,
+            options["--host-profile-sha256"], capturePin, pair.Plan.ExpectedSha256,
+            options["--memory-observation"], options["--memory-observation-sha256"], token,
+            pair, options["--receipt-sha256"]);
+    }
+
+    private static object CheckCore(Context host, LiveCpuStepBusArtifacts plan, CpuWindowCapturedInput input,
+        string hostPin, string capturePin, string expectedPin, string observationPath, string observationPin,
+        CancellationToken token, ClockedParityResult? pair = null, string? receiptPin = null)
     {
         static void Require(bool condition, string reason)
         {
             if (!condition) throw new InvalidDataException("T29-LIVE-STEP-MEMORY: " + reason);
         }
         static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
-        Require(host.Profile is "reset-before-store" or "reset-after-store", "Unsupported memory observation profile.");
+        bool storeReset = host.Profile is "reset-before-store" or "reset-after-store";
+        bool fetchReset = host.Profile is "parity-reset" or "store-stall";
+        Require(storeReset || fetchReset || host.Profile is "sta-nop" or "busy-start" or "post-store-response",
+            "Unsupported memory observation profile.");
         byte[] bytes = CpuWindowInspectCommand.ReadPinnedJson(observationPath, observationPin, 1024 * 1024, token);
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = Strict.MaxDepth });
         int tokens = 0;
@@ -44,8 +71,20 @@ internal static class LiveCpuStepMemoryObservation
             if (++tokens > 160_000) throw new InvalidDataException("Memory observation exceeds the token budget.");
             if ((tokens & 4095) == 0) token.ThrowIfCancellationRequested();
         }
-        var observed = JsonSerializer.Deserialize<Observation>(bytes, Strict) ??
-            throw new InvalidDataException("Missing memory observation.");
+        Observation observed;
+        if (pair is null)
+            observed = JsonSerializer.Deserialize<Observation>(bytes, Strict) ??
+                throw new InvalidDataException("Missing memory observation.");
+        else
+        {
+            var envelope = JsonSerializer.Deserialize<CirctEnvelope>(bytes, ClockedParityCommand.Strict) ??
+                throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Missing CIRCT memory envelope.");
+            Require(envelope.Schema == "circuitweave.live-step-circt-memory/v1" &&
+                envelope.ReceiptSha256 == receiptPin && envelope.CirctRtlSha256 == pair.Plan.CirctRtlSha256 &&
+                envelope.CirctInvocationSha256 == pair.Circt.ToolInvocationSha256,
+                "CIRCT receipt, RTL or invocation differs.");
+            observed = envelope.Observation;
+        }
         Require(observed.Schema == "circuitweave.live-cpu-step-memory-observation/v1" &&
             observed.AttemptId == host.AttemptId && input.AttemptId == host.AttemptId &&
             observed.RequestSha256 == host.RequestSha256 && observed.CpuInputSha256 == host.CpuInputSha256 &&
@@ -66,6 +105,9 @@ internal static class LiveCpuStepMemoryObservation
         byte[] image = input.InitialImage.ToArray();
         var pending = new Dictionary<int, byte>();
         int eventIndex = 0, reads = 0, writes = 0, resets = 0;
+        int slot = 0, retired = 0, frameReads = 0, heldStores = 0;
+        bool committed = false;
+        string version = observed.InitialImageSha256;
         string Bit(IReadOnlyDictionary<string, string> map, string port) =>
             map.TryGetValue(port, out string? value) ? value : throw new InvalidDataException("Missing bus port " + port);
         ulong Number(IReadOnlyDictionary<string, string> map, string port) =>
@@ -101,36 +143,81 @@ internal static class LiveCpuStepMemoryObservation
             if (reset)
             {
                 resets++;
-                Require(enable && (host.Profile == "reset-before-store" ? write && writes == 0 :
-                    !write && writes == 1), "Reset does not match the selected store boundary.");
-                pending.Clear();
+                Require(pending.Count == 0 && retired == 0, "Reset interrupted an unexpected memory transaction.");
+                if (fetchReset)
+                    Require(eventIndex == 0 && !write && (resets == 1 ? enable && !request : !enable && request),
+                        "Reset must cancel the initial fetch before acceptance.");
+                else
+                    Require(storeReset && enable && reads == 3 && (host.Profile == "reset-before-store"
+                        ? write && writes == 0 : !request && writes == 1),
+                        "Reset does not match the selected store boundary.");
                 continue;
             }
-            if (!enable) continue;
+            if (!enable)
+            {
+                Require(prior.Count == high.ExpectedOutputs.Count &&
+                    prior.All(p => high.ExpectedOutputs.TryGetValue(p.Key, out string? value) && value == p.Value),
+                    "Controller changed while memory acceptance was disabled.");
+                if (write && writes == 0) heldStores++;
+                continue;
+            }
+            // Events name physical edges. The memory schedule advances only on enabled slots.
+            Require(retired < input.Frames.Length, "Extra enabled edge after the last retirement.");
+            var frame = input.Frames[retired];
+            bool afterStore = host.Profile == "post-store-response" && retired == 0 && committed;
             if (request)
             {
                 ushort address = checked((ushort)Number(prior, "address"));
                 if (write)
                 {
                     byte data = checked((byte)Number(prior, "write_data"));
+                    Require(!committed && frameReads == frame.Reads.Length && pending.Count == 0 &&
+                        frame.Write is { } store && store.Address == address && store.Value == data,
+                        "Store differs from the independent frame or was already accepted.");
                     MatchEvent(edge, "write", address, data);
                     image[address] = data;
+                    committed = true;
                     writes++;
                 }
                 else
                 {
                     byte data = image[address];
+                    Require(!committed && frameReads < frame.Reads.Length &&
+                        frame.Reads[frameReads].Address == address && frame.Reads[frameReads].Value == data,
+                        "Read differs from the independent frame or follows its store.");
                     MatchEvent(edge, "read", address, data);
-                    Require(pending.TryAdd(checked(edge + latency), data), "Read responses overlap.");
+                    Require(pending.TryAdd(checked(slot + latency), data), "Read responses overlap.");
+                    frameReads++;
                     reads++;
                 }
             }
-            bool due = pending.Remove(edge, out byte response);
-            Require((Bit(high.Inputs, "response_valid") == "1") == due &&
-                (!due || Number(high.Inputs, "read_data") == response), "Read response differs from the memory image or latency.");
+            bool due = pending.Remove(slot++, out byte response);
+            if (afterStore)
+                Require(!due && frameReads == 3 && Bit(high.Inputs, "response_valid") == "1" &&
+                    Number(high.Inputs, "read_data") == frame.Reads[2].Value,
+                    "Expected the unsolicited high byte after the accepted store.");
+            else
+                Require((Bit(high.Inputs, "response_valid") == "1") == due &&
+                    (!due || Number(high.Inputs, "read_data") == response), "Read response differs from the memory image or latency.");
+            if (Bit(high.ExpectedOutputs, "retired") == "1")
+            {
+                Require(!storeReset && pending.Count == 0 && frameReads == frame.Reads.Length &&
+                    committed == (frame.Write is not null) && version == frame.InitialImageSha256 &&
+                    Bit(high.ExpectedOutputs, "request") == "0" && Bit(high.ExpectedOutputs, "write") == "0" &&
+                    Bit(high.ExpectedOutputs, "fault") == "0" && Number(high.ExpectedOutputs, "phase") == 0 &&
+                    Number(high.ExpectedOutputs, "ordinal") == (ulong)retired + 1 &&
+                    Number(high.ExpectedOutputs, "pc") == frame.NextPc, "Retirement differs from the memory frame.");
+                if (committed) version = Hash(image);
+                Require(version == frame.ResultImageSha256, "Memory version differs at retirement.");
+                retired++;
+                frameReads = 0;
+                committed = false;
+            }
         }
         string finalImage = Hash(image);
-        Require(resets == 1 && writes == (host.Profile == "reset-after-store" ? 1 : 0) &&
+        Require(resets == (storeReset ? 1 : fetchReset ? 2 : 0) &&
+            (storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) : retired == input.Frames.Length) &&
+            (host.Profile != "store-stall" || heldStores >= 3) &&
             pending.Count == 0 && eventIndex == observed.Events.Length && finalImage == observed.FinalImageSha256,
             "Memory event count, reset boundary or final image differs.");
         token.ThrowIfCancellationRequested();

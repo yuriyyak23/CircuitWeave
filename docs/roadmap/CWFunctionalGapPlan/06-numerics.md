@@ -21,21 +21,21 @@ SourceReviewed и Release CIRCT Backend BuildConfirmed. Адресное исп�
 
 ## FG-10/T06 · Fixed-point multiply v1
 
-`csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile signed16-floor-wrap|unsigned16-floor-wrap --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует обычные pinned request, workspace и producer pins. Для signed16 разрешён F=1..15, для unsigned16 F=1..16.
+`csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile signed16-floor-wrap|unsigned16-floor-wrap|signed16-toward-zero-wrap|unsigned16-nearest-half-up-wrap --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует обычные pinned request, workspace и producer pins. Для signed16 разрешён F=1..15, для unsigned16 F=1..16.
 
 Профиль требует ровно два 16-битных аргумента, расширение каждого до 32 бит, умножение, сдвиг вправо на постоянный F и усечение до 16 бит с wrap. Для signed арифметический сдвиг округляет отрицательный результат вниз. Saturation и плавающая точка требуют отдельных профилей. P00 MultiplyWord не задаёт Q-формат.
 
 Core сверяет точный символ и typed BIR, последовательность операций, типы и константу, затем проверяет отображение на физические FU и forwarding в выданном HWIR. Отчёт `cw.fixed-point-mul-result/v1` содержит pins профиля, расписания и точных HWIR/SV, физические bindings и CandidateOnly. Несовпадение формы, масштаба или ресурса отклоняется.
 
-SourceReviewed, Release CLI BuildConfirmed. Независимые наблюдения и RTL исполнение NotRun. Владелец kernel предоставляет точный C# и ожидаемые результаты, владелец цели — закреплённые schedule и target. FP/DSP и квалификация остаются открытыми. [Matcher](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-mul-v1).
+SourceReviewed. Исторический Release CLI BuildConfirmed относится к ревизии, указанной в очереди. Независимые наблюдения и RTL исполнение NotRun. Kernel owner предоставляет точный C# и ожидаемые результаты, target owner — закреплённые schedule и target. FP/DSP и квалификация остаются открытыми. [Matcher](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-mul-v1).
 
 ## FG-10/T06 · Fixed-point HWIR replay v1
 
 К штатному `fixed-point-mul-v1` добавить `--fixed-point-vectors <json> --fixed-point-vectors-sha256 <sha>`. Файл `cw.fixed-point-vectors/v1` связывает строки с request, snapshot, schedule input, profile, точными HWIR и RTL SHA. JSON ограничен 16 MiB и 1 100 000 tokens, число строк — 1..65 536.
 
-Replay холодно открывает canonical pinned HWIR и проверяет fixed-pipeline interface и профиль signed16/unsigned16 floor-wrap. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped. Stall удерживает состояние. Retired увеличивается по enabled post-edge valid. Ожидаемые результатные биты сверяются с независимой моделью, затем требуется полный drain и равенство accepted = retired + dropped. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
+Replay холодно открывает canonical pinned HWIR и проверяет fixed-pipeline interface для signed16/unsigned16 floor-wrap, signed toward-zero и unsigned nearest-half-up. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped. Stall удерживает состояние. Retired увеличивается по enabled post-edge valid. Ожидаемые результатные биты сверяются с независимой моделью, затем требуется полный drain и равенство accepted = retired + dropped. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
 
-SourceReviewed, Release CLI BuildConfirmed. Replay исходников не выполнен, фактическое исполнение остаётся NotRun. Нужны внешний kernel request, закреплённые schedule/target и независимые наблюдения. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-hwir-replay-v1).
+SourceReviewed. Replay и внешний запуск остаются NotRun для текущего набора изменений. Нужны внешний kernel request, закреплённые schedule/target и независимые наблюдения. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-hwir-replay-v1).
 
 ## FG-10/T06 · Signed16 toward-zero wrap v1
 
@@ -43,6 +43,14 @@ SourceReviewed, Release CLI BuildConfirmed. Replay исходников не в�
 
 Replay выполняет закреплённый HWIR и сравнивает значения после фронтов с независимой моделью на целочисленном делении C#. Векторы привязаны к SHA HWIR и SV. SourceReviewed, Release CLI BuildConfirmed (2149 предупреждений, 0 ошибок). Внешний RTL-запуск остаётся NotRun. Владелец kernel поставляет запрос и независимые векторы, владелец цели закрепляет target и schedule, Host/Linux предоставляет независимые захваты. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--signed16-toward-zero-wrap).
 
+
+## FG-10 · unsigned16 nearest-half-up wrap
+
+<a id="fg-10--unsigned16-nearest-half-up-wrap"></a>
+
+Профиль `unsigned16-nearest-half-up-wrap` принимает два UInt16 и F=1..16. BIR расширяет операнды до UInt32, умножает, прибавляет `1u << (F - 1)`, сдвигает вправо на F и сужает результат с wrap. Для всех входов промежуточное значение помещается в UInt32: 65535² + 2¹⁵ = 4,294,868,993, что меньше UInt32.MaxValue. Admission проверяет точный Add:uint, constant bias и порядок операций до и после физического размещения. Независимая модель replay вычисляет произведение и bias в UInt64.
+
+SourceReviewed. Сборка этого профиля и функциональная приёмка остаются NotRun. Kernel owner предоставляет точный request, CLR oracle и ожидания, target owner — pinned schedule. Проверить half-up ties на raw (1,1) и (3,1) при F=1, F=16 maximum, wrap, stalls, reset и back-to-back. Неверный bias, пропущенный add и смешанные signedness должны отказать. [Очередь](../../TEST_TODO.md#fg-10--unsigned16-nearest-half-up-wrap)
 ## FG-10 · Retirement при инспекции
 
 Штатная инспекция `fixed-point-mul-v1` выдаёт `Matched` после полного drain при наличии хотя бы одной завершённой транзакции. Векторы с одним сбросом, остановками или сбросом всех принятых транзакций отклоняются с `FG10-FIXED-REPLAY`. Обычный HWIR replay сохраняет подсчёт dropped и допускает такие последовательности для самостоятельного использования.

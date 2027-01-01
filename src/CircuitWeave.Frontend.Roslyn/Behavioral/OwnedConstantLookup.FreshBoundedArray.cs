@@ -143,7 +143,7 @@ internal static partial class OwnedConstantLookup
             Unwrap(initializer) is not IArrayCreationOperation fresh ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol.Type, fresh.Type) ||
             !TryFreshBoundedExtent(fresh, token, out _, out int minimum) ||
-            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false, allowLongLength: true))
+            !HasOnlyLocalArrayReads(variable, owner, token, jagged: false))
             return false;
         creation = fresh;
         minimumLength = minimum;

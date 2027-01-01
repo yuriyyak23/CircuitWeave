@@ -117,43 +117,30 @@ internal sealed class RomDecisionPlan
         {
             ulong mask = ulong.MaxValue >> (64 - resultWidth);
             ulong basis = Convert.ToUInt64(words[0], 2);
-            ulong stride = unchecked(Convert.ToUInt64(words[1], 2) - basis) & mask;
-            if (stride > 1 && BitOperations.IsPow2(stride))
+            ulong second = Convert.ToUInt64(words[1], 2);
+            // Keep the first proven encoding on a tie, in add/sub/xor order.
+            void Consider(string opcode, ulong stride)
             {
-                bool matches = true;
-                for (int i = 1; i < words.Length && matches; i++)
+                if (best.AddressCost == scaledCost || stride <= 1 || !BitOperations.IsPow2(stride)) return;
+                for (int i = 1; i < words.Length; i++)
                 {
-                    ulong expected = Convert.ToUInt64(words[i], 2);
-                    matches = (unchecked(basis + stride * (ulong)i) & mask) == expected;
-                }
-                if (matches)
-                {
-                    best.AddressOpcode = "add";
-                    best.AddressMultiplier = stride;
-                    best.AddressCost = scaledCost;
-                }
-            }
-            // A descending modular stride uses the same scaled index and
-            // subtracts it from the basis. Prefer the existing addition on ties.
-            if (best.AddressCost != scaledCost)
-            {
-                ulong descending = unchecked(basis - Convert.ToUInt64(words[1], 2)) & mask;
-                if (descending > 1 && BitOperations.IsPow2(descending))
-                {
-                    bool matches = true;
-                    for (int i = 1; i < words.Length && matches; i++)
+                    ulong index = unchecked(stride * (ulong)i);
+                    ulong value = opcode switch
                     {
-                        ulong expected = Convert.ToUInt64(words[i], 2);
-                        matches = (unchecked(basis - descending * (ulong)i) & mask) == expected;
-                    }
-                    if (matches)
-                    {
-                        best.AddressOpcode = "sub";
-                        best.AddressMultiplier = descending;
-                        best.AddressCost = scaledCost;
-                    }
+                        "add" => unchecked(basis + index),
+                        "sub" => unchecked(basis - index),
+                        "xor" => basis ^ index,
+                        _ => throw new InvalidOperationException("Unsupported ROM address operation.")
+                    };
+                    if ((value & mask) != Convert.ToUInt64(words[i], 2)) return;
                 }
+                best.AddressOpcode = opcode;
+                best.AddressMultiplier = stride;
+                best.AddressCost = scaledCost;
             }
+            Consider("add", unchecked(second - basis) & mask);
+            Consider("sub", unchecked(basis - second) & mask);
+            Consider("xor", basis ^ second);
         }
         return best;
     }

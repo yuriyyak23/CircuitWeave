@@ -21,7 +21,9 @@ internal static partial class OwnedConstantLookup
         while (operand.Parent is IParenthesizedOperation group) operand = group;
         return operand.Parent is IArrayElementReferenceOperation read && ReferenceEquals(read.ArrayReference, operand) ||
             operand.Parent is IPropertyReferenceOperation property && IsLengthReceiver(property, operand) ||
-            operand.Parent is IInvocationOperation call && IsDimensionReceiver(call, operand);
+            operand.Parent is IPropertyReferenceOperation longProperty && IsLongLengthReceiver(longProperty, operand) ||
+            operand.Parent is IInvocationOperation call &&
+                (IsDimensionReceiver(call, operand) || IsLongDimensionReceiver(call, operand));
     }
 
     private static bool TryRows(IOperation receiver,
@@ -56,8 +58,10 @@ internal static partial class OwnedConstantLookup
 
     private static IOperation? RowReceiver(IOperation query) => query switch
     {
-        IPropertyReferenceOperation { Instance: { } source } property when IsLengthReceiver(property, source) => source,
-        IInvocationOperation { Instance: { } source } call when IsDimensionReceiver(call, source) => source,
+        IPropertyReferenceOperation { Instance: { } source } property
+            when IsLengthReceiver(property, source) || IsLongLengthReceiver(property, source) => source,
+        IInvocationOperation { Instance: { } source } call
+            when IsDimensionReceiver(call, source) || IsLongDimensionReceiver(call, source) => source,
         _ => null
     };
 

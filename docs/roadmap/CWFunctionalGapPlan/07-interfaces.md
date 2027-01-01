@@ -20,11 +20,11 @@ SourceReviewed, Release CLI BuildConfirmed. Независимое исполн�
 
 Профиль `busy-start` проверяет одинаковые запросы и retirement при удержанном start во время активной инструкции. После завершения отключённые фронты сохраняют оставшееся время резервирования ресурсов. При исчерпании gap контроллер ждёт нового разрешённого запуска. Обычный Host reader реконструирует этот план по тем же полям v1. SourceReviewed, независимое исполнение NotRun. [Фаза 03](03-cpu-schedule.md#t29rw48--busy-start) · [Очередь](../../TEST_TODO.md#t29rw48--busy-start).
 
+<a id="fg-12--ответ-после-записи-на-всех-разрешённых-фронтах"></a>
+
 ## FG-12/T29 · Ответ после записи
 
-`pipeline preview-cpu-step --step-bus-plan post-store-response` расширяет STA/NOP fault profiles. После принятой первой записи STA replay до retirement ждёт следующий enabled edge и подаёт старое значение старшего байта с `response_valid=1`, когда активного запроса памяти уже нет. Все поля HWIR сравниваются с чистым переходом на том же фронте. Затем проверяются плановый retirement и архитектурный образ. Запоздалый ответ не должен менять принятую запись, образ или retirement.
-
-Профиль использует прежние схемы T29 bus plan и Host reader. SourceReviewed, Release CLI BuildConfirmed. Внешнее исполнение остаётся NotRun до появления закреплённых CPU входов, target timing и Host tool/custody. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response).
+`pipeline preview-cpu-step --step-bus-plan post-store-response` выбирает первую фактически исполненную STA. После принятой записи replay подаёт старший байт с `response_valid=1` на каждом оставшемся разрешённом фронте до retirement и сравнивает каждый переход с чистым переходом из того же состояния. Архитектурный образ и единственный retirement сверяются обычным replay. Схемы T29 bus plan и Host reader сохраняются. SourceReviewed, Release CLI BuildConfirmed, внешнее исполнение NotRun. Нужны независимые входы CPU, target timing и Host custody/tools. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response).
 
 ## T29/RW48 · Store stall
 
@@ -33,12 +33,6 @@ SourceReviewed, Release CLI BuildConfirmed. Независимое исполн�
 ## T29/RW48 · Reset with stale fetch
 
 `pipeline preview-cpu-step --step-bus-plan reset-stale-fetch` требует положительную latency памяти. Fetch остаётся в ожидании при stall. Enabled reset отменяет его на слоте ответа, затем replay проверяет запоздалый ответ и дальнейший запуск. Для cold inspect нужны независимые `--expected` и `--expected-sha256`. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1).
-
-## FG-12 · Ответ после записи на всех разрешённых фронтах
-
-Для `post-store-response` replay повторяет старый старший байт с `response_valid=1` на каждом разрешённом фронте после принятой записи и до retirement. Состояние сравнивается с чистым переходом на том же фронте. При следующей инструкции повторный probe не запускается. Прежние схемы bus plan сохраняются.
-
-SourceReviewed, независимое исполнение NotRun. Владелец CPU предоставляет закреплённые request/image и oracle, владелец цели — timing/port profile, Host/Linux — захват с tool pins. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#fg-12--live-step-post-store-response).
 
 ## FG-12/T29 · Unsupported opcode domain
 
@@ -50,12 +44,12 @@ SourceReviewed, независимое исполнение NotRun. Владел
 
 ## FG-12/T29 · Native edge expectations
 
-`pipeline inspect-cpu-step-rtl` принимает пару `--expected <absolute-json> --expected-sha256 <pin>`. Схема `circuitweave.live-cpu-step-native-expectations/v1` связывает полный независимый сценарий с попыткой, request, CPU input, snapshot, expectation, профилем, HWIR, native RTL, plan, clock и top. Reader сверяет сценарий с повторно построенным планом и проверяет raw EXT03 capture и audits. Лимит файла 8 MiB, декодирования 160 000 JSON tokens. При наличии пары выдаётся inspection/v2 с SHA ожиданий и `independentObservation=Matched`. Прежний вызов без пары сохраняет inspection/v1 и сверку с планом.
-
-SourceReviewed, Release CLI BuildConfirmed. Приёмка NotRun. CPU/Host предоставляет независимо рассчитанные входы и Q всех фронтов, владелец цели закрепляет серийный календарь, Host/Linux предоставляет raw capture и pins инструментов. [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--native-edge-expectations).
-
-Для native edge expectations предел составляет 8 MiB и `8191*64+4096` JSON tokens, включая до 8191 samples и 23 порта. Host/capture сохраняют предел 160 000 tokens. SourceReviewed, приёмка NotRun. [Очередь](../../TEST_TODO.md#fg-12t29--native-edge-expectations).
+`pipeline inspect-cpu-step-rtl` принимает пару `--expected <absolute-json> --expected-sha256 <pin>`. Схема `circuitweave.live-cpu-step-native-expectations/v1` связывает сценарий с попыткой, request, CPU input, snapshot, архитектурным expectation, профилем, HWIR, native RTL, plan, clock и top. Reader сравнивает полный сценарий с повторно построенным планом и проверяет raw EXT03 capture и audits. Файл ограничен 8 MiB и `8191*64+4096` JSON tokens, что покрывает до 8191 samples и 23 порта. Host profile и capture сохраняют предел 160 000 tokens. С парой выдаётся inspection/v2 с SHA файла и `independentObservation=Matched`; вызов без пары сохраняет inspection/v1 и сверку по HWIR-derived плану. SourceReviewed, Release CLI BuildConfirmed, приёмка NotRun. CPU/Host предоставляет независимые входы и Q всех фронтов, владелец цели — serial calendar, Host/Linux — raw capture и tool pins. [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--native-edge-expectations).
 
 ## FG-12/T29 · Reset store profiles
 
-`pipeline preview-cpu-step --step-bus-plan reset-before-store` и `reset-after-store` выбирают первый фактический STA. Первый профиль предъявляет reset перед принятием активной записи, второй после принятия и до retirement. Replay сверяет сброс контроллера при disabled/enabled, повторный fetch по reset PC и отсутствие повторной записи или retirement на reset. Чистая ветвь сохраняет сверку архитектурного образа. Внешняя RAM обязана подавлять запись на reset или disabled edge; уже принятая запись сохраняется. Независимая проверка этого контракта принадлежит владельцу RAM. SourceReviewed, Release CLI BuildConfirmed (6352 предупреждения, 0 ошибок), внешнее исполнение NotRun. CPU/Host предоставляет pinned request, capture и независимые edge expectations, владелец цели — серийный календарь, Host/Linux — захват и tool pins. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--reset-store-profiles).
+`reset-before-store` и `reset-after-store` выбирают первую фактически исполненную STA. Первый профиль предъявляет reset на фронте до принятия записи, второй после единственной записи и до retirement. Сверка RAM требует пофронтовую таблицу `--expected`. Native `inspect-cpu-step-rtl` принимает `--memory-observation` со схемой `circuitweave.live-cpu-step-memory-observation/v1`. CIRCT поддерживает тот же RAM observation только в `reopen-cpu-step-parity`, где envelope `circuitweave.live-step-circt-memory/v1` закрепляет receipt SHA, CIRCT RTL и invocation. Reader проверяет ordered accepted read/write events, reset policy, initial image и final image, затем пересчитывает образ. Reset не откатывает принятую запись. Уровень CandidateOnly относится к модели RAM. Физический захват требует отдельного подтверждения. SourceReviewed, acceptance NotRun. CPU/Host предоставляет pinned input и независимые Q, владелец цели — serial calendar, RAM/Host — event/image observation, Host/Linux — capture и custody. Следующий результат — независимые native и CIRCT захваты, cold reopen и проверки подмен edge/data/image/attempt/pins. [Memory reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [CIRCT pair](../../../src/CircuitWeave.Cli/CpuStepCirctCommand.cs) · [Очередь](../../TEST_TODO.md#t29--independent-ram-observation).
+
+## T29/RW48 · RAM retirement v1
+
+Проверка ведёт image versions по независимым `input.Frames`: каждый принятый read должен совпасть с адресом и значением следующего чтения кадра, store — с единственной записью кадра, а retirement — с `NextPc`, ordinal и `ResultImageSha256`. Память принимает событие только при enable без reset; задержка ответа считается по enabled slots, disabled edges требуют полного hold. Профили ограничены `sta-nop`, `busy-start`, `post-store-response`, `parity-reset`, `store-stall` и двумя reset/store сценариями. Native принимает observation напрямую в `inspect-cpu-step-rtl`; CIRCT проверяется только внутри `reopen-cpu-step-parity`, с envelope, закреплённым за receipt, CIRCT RTL и invocation. Это не доказывает физический sampler RAM. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#t29rw48--ram-retirement-v1).

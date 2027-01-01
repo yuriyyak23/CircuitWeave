@@ -41,6 +41,8 @@ internal static class CpuStepCirctCommand
                 files = [.. files, "--expected", "--host-profile", "--receipt"];
             else if (reopen && args.Contains("--expected", StringComparer.Ordinal))
                 files = [.. files, "--expected"];
+            bool withMemory = replay && args.Contains("--memory-observation", StringComparer.Ordinal);
+            if (withMemory) files = [.. files, "--memory-observation"];
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files, required);
             string profile = options["--step-bus-plan"];
             if (reopen && (profile is "parity-reset" or "reset-stale-fetch" or "store-stall" or "early-high-response" or "reset-before-store" or "reset-after-store") && !options.ContainsKey("--expected"))
@@ -107,7 +109,7 @@ internal static class CpuStepCirctCommand
                         approved.SampleCount != plan.SampleCount || approved.NativeRtlSha256 != plan.NativeRtlSha256)
                         throw new InvalidDataException("Approved simulation differs from the reconstructed Step clock or RTL.");
                     token.ThrowIfCancellationRequested();
-                    Console.WriteLine(JsonSerializer.Serialize(new
+                    var report = JsonSerializer.SerializeToNode(new
                     {
                         schema = "circuitweave.live-step-parity-replay/v1", observed.Status, liveStep = context,
                         requestSha256 = requestPin, input.SnapshotSha256, plan.HwirSha256, observed.Plan,
@@ -115,7 +117,14 @@ internal static class CpuStepCirctCommand
                         nativeInvocationSha256 = observed.Native.ToolInvocationSha256,
                         circtInvocationSha256 = observed.Circt.ToolInvocationSha256,
                         observed.MatchedEdges, observation = "Matched", publication = "NotRun", qualification = "NotRun"
-                    }, JsonSerializerOptions.Web));
+                    }, JsonSerializerOptions.Web)!.AsObject();
+                    if (withMemory)
+                    {
+                        var memory = LiveCpuStepMemoryObservation.CheckCirct(observed, plan, input, options, token);
+                        report["schema"] = "circuitweave.live-step-parity-replay/v2";
+                        report["circtMemoryObservation"] = JsonSerializer.SerializeToNode(memory, JsonSerializerOptions.Web);
+                    }
+                    Console.WriteLine(report.ToJsonString(JsonSerializerOptions.Web));
                     return 0;
                 }
                 token.ThrowIfCancellationRequested();
