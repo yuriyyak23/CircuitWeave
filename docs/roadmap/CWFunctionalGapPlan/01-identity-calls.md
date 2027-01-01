@@ -6,7 +6,19 @@ Core Roslyn связывает методы, receiver, storage и memory backing
 
 Для скалярной памяти snapshot-bound BIR фиксирует образ, backing identity, версии и упорядоченные эффекты. Число портов, latency и допустимый календарь предоставляет владелец цели. Без такого профиля остаётся консервативное планирование или отказ. Зависимости и ближайшие адресные проверки собраны в [фазах памяти](02-control-memory.md#fg-04--память-от-c-до-birhwir) и [циклограммах](04-loop-banking.md).
 
-Ограниченный tuple value-copy path сегодня использует прямой HWIR lowering. Behavioral BIR admission отправляет тела с tuple/field operations на прямой lowering, поэтому typed scalar BIR и retain для такого случая пока не заявлены. В исходниках допущена перестановка полей точного ValueTuple2. Обе правые части читают старые значения до присваивания, а копия сохраняет собственные значения полей. SourceReviewed, адресная проверка NotRun. [Очередь](../../TEST_TODO.md#fg-0102--tuple-copy-lane-replacement).
+Первый ограниченный tuple value-copy path использовал прямой HWIR lowering. В исходниках допущена перестановка полей точного ValueTuple2. Обе правые части читают старые значения до присваивания, а копия сохраняет собственные значения полей. [Очередь](../../TEST_TODO.md#fg-0102--tuple-copy-lane-replacement).
+
+<a id="fg-0102--tuple-bidirectional-copy-update"></a>
+
+Точный bounded ValueTuple2 local-copy recognizer допускает присваивание новой пары исходному локалу или его копии и возврат `Item1`/`Item2` любого из них. Обе правые части вычисляются из старых снимков обеих локальных пар, после чего обновляется только выбранный локал. Сохраняются прежние ограничения формы и типов. [Очередь](../../TEST_TODO.md#fg-0102--tuple-bidirectional-copy-update)
+
+<a id="fg-0102--tuple-scalar-bir-projection"></a>
+
+`RoslynBehavioralScalarBuilder` и `RoslynAdmission` допускают этот точный профиль в typed source scalar BIR. Scalar lane bindings сохраняют независимость оригинала и копии. Обе replacement lanes читают старые snapshots до обновления выбранного receiver. Существующая canonical retained projection проверяется при открытии, независимый source verifier использует `RequiresSourceSwitch` для выбора behavioral boundary. SourceReviewed, Release CLI BuildConfirmed (2130 warnings, 0 errors), acceptance и retain execution NotRun. Kernel owner предоставляет независимые CLR-векторы для обеих целей присваивания и возврата; Core сверяет BIR и canonical projection. [Очередь](../../TEST_TODO.md#fg-0102--tuple-scalar-bir-projection)
+
+<a id="fg-0102--tuple-sequential-copy-updates"></a>
+
+Тот же точный профиль двух ValueTuple2 локалов допускает 1…16 присваиваний пары, всего 4…19 statements. Для каждого присваивания обе правые lanes читаются из текущих snapshots до обновления выбранного локала. Следующее присваивание видит уже обновлённые поля. Typed BIR, прежний direct consumer и preflight используют тот же recognizer с прежними ограничениями символов и типов. SourceReviewed, acceptance NotRun. Следующий результат — независимый CLR/BIR oracle для последовательностей с обновлением обоих локалов и возвратом каждой lane. [Очередь](../../TEST_TODO.md#fg-0102--tuple-sequential-copy-updates)
 
 ## FG-02 · GAP-02 — instance calls, межпроцедурный BIR и порядок эффектов
 

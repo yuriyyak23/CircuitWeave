@@ -8,9 +8,12 @@ namespace CircuitWeave.Cli;
 internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module, byte[] Rtl)
 {
     internal byte[]? ResetBank { get; init; }
+    internal bool IntentProbe { get; init; }
+    internal const string IntentPortName = "cw_write_intent";
     internal static string PortName(int chunk) => "cw_write_" + chunk.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    internal static GuardedRamWriteProbe Create(HwModule original, byte[] native, int bank, int cells, bool stateProbe = false)
+    internal static GuardedRamWriteProbe Create(HwModule original, byte[] native, int bank, int cells,
+        bool stateProbe = false, bool intentProbe = false)
     {
         const string wrapper = "cw_guarded_ram_probe";
         const string instance = "cw_probe_dut";
@@ -22,7 +25,7 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
             if (!condition) throw new InvalidDataException("FG14-RAM-PROBE: Unsupported native register-bank graph.");
         }
 
-        Require(bank >= 0 && cells is > 0 and <= 16 && native is { Length: > 0 and <= 8_388_608 } &&
+        Require((!intentProbe || stateProbe) && bank >= 0 && cells is > 0 and <= 16 && native is { Length: > 0 and <= 8_388_608 } &&
             Safe(original.Name) && original.Name != wrapper && original.Instances.Count == 0 &&
             original.Ports.All(p => Safe(p.Name) && p.Direction is HwPortDirection.Input or HwPortDirection.Output &&
                 p.Type.Width is >= 1 and <= 64 && !p.Type.FourState));
@@ -79,6 +82,11 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
             Require(names.Add(name) && !nodes.ContainsKey(name));
             ports.Add(new(name, HwPortDirection.Output, new HwBitVectorType(10 * Math.Min(6, cells - 6 * chunk))));
         }
+        if (intentProbe)
+        {
+            Require(names.Add(IntentPortName) && !nodes.ContainsKey(IntentPortName));
+            ports.Add(new(IntentPortName, HwPortDirection.Output, new HwBitVectorType(14)));
+        }
 
         string Ref(string id) => instance + "." + Id(id);
         var sv = new StringBuilder();
@@ -120,6 +128,26 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
             }
             sv.Append("    end\n  end\n");
         }
+        if (intentProbe)
+        {
+            // The samples contain the pre-edge mux data and flags registered above.
+            // Build the aggregate from those samples, never from the current bank Q.
+            string Sample(int cell, int bit, int width) => FormattableString.Invariant(
+                $"{PortName(cell / 6)}_sample[{10 * (cell % 6) + bit} +: {width}]");
+            var valid = Enumerable.Range(0, cells).Select(cell => Sample(cell, 8, 1)).ToArray();
+            var duplicate = Enumerable.Range(0, cells).Select(cell => Sample(cell, 9, 1)).ToArray();
+            var address = Enumerable.Range(0, cells).Select(cell =>
+                FormattableString.Invariant($"({valid[cell]} ? 4'd{cell} : 4'd0)"));
+            var data = Enumerable.Range(0, cells).Select(cell =>
+                $"({valid[cell]} ? {Sample(cell, 0, 8)} : 8'd0)");
+            var collisions = duplicate.Concat(from a in Enumerable.Range(0, cells)
+                from b in Enumerable.Range(a + 1, cells - a - 1)
+                select $"({valid[a]} & {valid[b]})");
+            sv.Append("  assign ").Append(IntentPortName).Append(" = {(")
+                .AppendJoin(" | ", collisions).Append("), (").AppendJoin(" | ", valid)
+                .Append("), (").AppendJoin(" | ", address).Append("), (").AppendJoin(" | ", data)
+                .Append(")};\n");
+        }
         sv.Append("endmodule\n");
         byte[] suffix = Encoding.UTF8.GetBytes(sv.ToString());
         byte[] rtl = new byte[checked(native.Length + suffix.Length)];
@@ -128,6 +156,7 @@ internal sealed record GuardedRamWriteProbe(int Bank, int Cells, HwModule Module
         var module = new HwModule(wrapper, wrapper, ports, [], []);
         return new(bank, cells, module, rtl)
         {
+            IntentProbe = intentProbe,
             ResetBank = stateProbe ? Enumerable.Range(0, cells).Select(cell =>
                 Convert.ToByte(((HwRegisterNode)nodes[FormattableString.Invariant($"cw_mem_{bank}_{cell}")]).Reset!.Value, 2)).ToArray() : null
         };

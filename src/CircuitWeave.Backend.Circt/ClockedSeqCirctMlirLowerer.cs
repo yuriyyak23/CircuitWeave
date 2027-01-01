@@ -16,13 +16,16 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         CancellationToken cancellationToken = default) => Lower(candidate, options, null, cancellationToken);
 
     internal HardwareMlirModule LowerGuardedRamProbeToMlir(HwValidatedDesign candidate, HardwareBackendOptions options,
-        int bank, int cells, CancellationToken token, bool stateProbe = false) => Lower(candidate, options, (bank, cells), token, stateProbe);
+        int bank, int cells, CancellationToken token, bool stateProbe = false, bool intentProbe = false) =>
+        Lower(candidate, options, (bank, cells), token, stateProbe, intentProbe);
 
     private HardwareMlirModule Lower(HwValidatedDesign candidate, HardwareBackendOptions options,
-        (int Bank, int Cells)? probe, CancellationToken cancellationToken, bool stateProbe = false)
+        (int Bank, int Cells)? probe, CancellationToken cancellationToken, bool stateProbe = false, bool intentProbe = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         static CirctScalarCandidateException Refusal(string reason) => new("HWC0710", reason);
+        if (intentProbe && (!stateProbe || probe is null))
+            throw Refusal("Intent probe requires a guarded RAM state probe.");
         if (options.BackendId != "circt-cli" || candidate.Design.Modules.Count != 1)
             throw Refusal("Expected one clocked module and explicit circt-cli backend.");
         HwModule original = candidate.Design.Modules.Single();
@@ -142,6 +145,11 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
                 string name = "cw_write_" + chunk.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (types.ContainsKey(name)) throw Refusal("Probe port collides with graph.");
                 probePorts.Add((name, 10 * Math.Min(6, spec.Cells - 6 * chunk)));
+            }
+            if (intentProbe)
+            {
+                if (types.ContainsKey("cw_write_intent")) throw Refusal("Probe port collides with graph.");
+                probePorts.Add(("cw_write_intent", 14));
             }
             if (module.Ports.Count + probePorts.Count > 64 ||
                 module.Ports.Where(p => p.Direction == HwPortDirection.Output).Sum(p => p.Type.Width) +
@@ -304,7 +312,7 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
             string zeroByte = Emit("hw.constant 0 : i8");
             string disabled = Emit($"comb.xor bin %{transactionInterface!.EnablePort}, {one} : i1");
             string clear = Emit($"comb.or bin %{resetName}, {disabled} : i1");
-            for (int chunk = 0; chunk < probePorts.Count; chunk++)
+            for (int chunk = 0; chunk < (probeChains.Count + 5) / 6; chunk++)
             {
                 int count = Math.Min(6, probeChains.Count - 6 * chunk);
                 List<string> fields = [];
@@ -354,6 +362,45 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
                 }
                 outputValueList.Add(sample);
                 outputTypeList.Add(FormattableString.Invariant($"i{packedWidth}"));
+            }
+            if (intentProbe)
+            {
+                // Observe the pre-edge write mux independently of the RAM Q outputs.
+                string active = zeroBit;
+                string collision = zeroBit;
+                string address = Emit("hw.constant 0 : i4");
+                string data = zeroByte;
+                string zeroAddress = address;
+                for (int cell = 0; cell < probeChains.Count; cell++)
+                {
+                    var chain = probeChains[cell];
+                    string any = chain.Count == 0 ? zeroBit : values[chain[0].Condition];
+                    if (chain.Count == 2)
+                    {
+                        string second = values[chain[1].Condition];
+                        string duplicate = Emit($"comb.and bin {any}, {second} : i1");
+                        collision = Emit($"comb.or bin {collision}, {duplicate} : i1");
+                        any = Emit($"comb.or bin {any}, {second} : i1");
+                    }
+                    string overlap = Emit($"comb.and bin {active}, {any} : i1");
+                    collision = Emit($"comb.or bin {collision}, {overlap} : i1");
+                    active = Emit($"comb.or bin {active}, {any} : i1");
+                    string cellAddress = Emit(FormattableString.Invariant($"hw.constant {cell} : i4"));
+                    string selectedAddress = Emit($"comb.mux bin {any}, {cellAddress}, {zeroAddress} : i4");
+                    address = Emit($"comb.or bin {address}, {selectedAddress} : i4");
+                    string cellData = zeroByte;
+                    for (int j = chain.Count - 1; j >= 0; j--)
+                        cellData = Emit($"comb.mux bin {values[chain[j].Condition]}, {values[chain[j].WhenTrue]}, {cellData} : i8");
+                    data = Emit($"comb.or bin {data}, {cellData} : i8");
+                }
+                string flags = Emit($"comb.concat {collision}, {active} : i1, i1");
+                string upper = Emit($"comb.concat {flags}, {address} : i2, i4");
+                string intent = Emit($"comb.concat {upper}, {data} : i6, i8");
+                string zero = Emit("hw.constant 0 : i14");
+                string sample = Fresh();
+                state.Append(FormattableString.Invariant($"    {sample} = seq.compreg.ce {intent}, %{prefix}clock, {one} reset {clear}, {zero} : i14\n"));
+                outputValueList.Add(sample);
+                outputTypeList.Add("i14");
             }
         }
         string outputValues = string.Join(", ", outputValueList);

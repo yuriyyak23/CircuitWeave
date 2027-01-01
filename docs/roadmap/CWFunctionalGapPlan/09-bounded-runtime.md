@@ -14,6 +14,10 @@ Closure проходит только достижимые local targets. Он �
 
 Для CFG-lowering builder передаёт validated source `SemanticModel` в scalar lowerer. Если CFG `IInvocationOperation` не содержит модели, immediate-delegate и direct-static-local resolvers повторно получают operation по точному source syntax, сравнивают target method с CFG target и только затем выполняют прежние owner/declaration checks. Подписи параметров, static/capture-free профиль, запреты escape и ref/out не меняются. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-15--cfg-static-local-source-model)
 
+<a id="fg-15o14--immediate-delegate-identity-conversion"></a>
+
+Immediate static method-group calls accept an explicit built-in identity conversion when it keeps the exact same delegate type around the freshly created delegate. Direct invocation and `.Invoke` use the shared resolver, source-closure walk, independent verifier and existing BIR lowering path. Non-identity or user-defined conversions, ref/out arguments, captures, stored delegates and escape remain refused. Dynamic delegate selection remains open. SourceReviewed, Release CLI BuildConfirmed with 2130 warnings and 0 errors, acceptance NotRun. Independent CLR assertions and runner are tracked in the [O14 queue](../../TEST_TODO.md#fg-15o14--immediate-delegate-identity-conversion).
+
 SourceReviewed, Release CLI BuildConfirmed. Runtime, RTL и внешнее исполнение NotRun. Владелец CPU предоставляет pinned source request и независимые expectations; Host/Linux предоставляет approved tools и capture для внешней проверки.
 
 [Immediate delegate](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1) · [Capture review](../../TEST_TODO.md#fg-15--immediate-static-delegate-capture-review) · [Static local delegate](../../TEST_TODO.md#fg-15--immediate-static-local-delegate) · [Direct local helper](../../TEST_TODO.md#fg-15--direct-static-local-helper) · [Sibling graph](../../TEST_TODO.md#fg-15--static-local-sibling-graph)
@@ -36,6 +40,14 @@ SourceReviewed. Acceptance, runtime and RTL execution NotRun. Vectors and indepe
 
 [Fresh bounded arrays](../../TEST_TODO.md#fg-16--fresh-bounded-zero-array-v1) · [Owned local arrays](../../TEST_TODO.md#fg-16--owned-local-bounded-zero-array-v1) · [Shape queries](../../TEST_TODO.md#fg-16--bounded-zero-array-shape-queries) · [Empty constant](../../TEST_TODO.md#fg-16--constant-empty-array-shape) · [Framework Empty](../../TEST_TODO.md#fg-16--framework-empty-array-shape) · [Framework helper planning](../../TEST_TODO.md#fg-16--framework-empty-array-structured-helpers) · [Zero initialized](../../TEST_TODO.md#fg-16--constant-zero-initialized-array) · [SZ Int64](../../TEST_TODO.md#fg-16--initialized-sz-table-int64-shape) · [Rectangular Int64](../../TEST_TODO.md#fg-16--initialized-rectangular-int64-shape) · [FG-16 acceptance queue](../../TEST_TODO.md#cw-functional-gap-acceptance)
 
+<a id="fg-16m02--fresh-bounded-rectangular-shape"></a>
+
+### FG-16/M02 · Форма свежего прямоугольного массива
+
+Запросы формы допускают точный fresh rectangular receiver ранга 2…4 со скалярным элементом и без initializer. Каждая размерность Int32 должна быть доказана в диапазоне 0…256, а верхняя граница произведения должна быть не больше 256. Допускаются нулевые оси, включая постоянную пустую форму. Положительные постоянные формы используют прежний путь.
+
+Preflight, проверка totality и lowering обходят все размерности по порядку исходника. BIR вычисляет произведение для Length и LongLength, выбирает константную ось для GetLength и GetLongLength и возвращает точные Rank, GetLowerBound и GetUpperBound. LongLength и GetLongLength дают Int64. В HWIR используются скалярные операции без размещения массива. SourceReviewed, acceptance и cold-open NotRun. [Очередь](../../TEST_TODO.md#fg-16m02--fresh-bounded-rectangular-shape)
+
 ### FG-16 · Fresh row helper totality
 
 Для проверки обоих плеч Select в structured helper метод OwnedScalarExpressions.Total допускает запрос формы строки свежей константной таблицы после доказательства диапазона. Селектор проходит отдельную проверку допустимости вычисления. Локальная таблица без контекста владения остаётся вне этого допуска. SourceReviewed, Release CLI BuildConfirmed. Владелец kernel передаёт исходник и эталон CLR. [Приёмка NotRun](../../TEST_TODO.md#fg-16--fresh-row-helper-totality)
@@ -45,3 +57,9 @@ SourceReviewed. Acceptance, runtime and RTL execution NotRun. Vectors and indepe
 ### FG-16 · Fresh bounded array helper totality
 
 В `OwnedScalarExpressions.Total` fresh bounded zero-array shape queries и element reads допускаются только после доказательства extent в 0..256 и доказанного positive in-range index для read. Перед speculative evaluation заново проверяются extent и index на вызовы, мутации и возможный fault. Lowering использует существующий exact bounded-array путь; локальная ownership-модель не расширяется. SourceReviewed, acceptance NotRun. Следующий результат — независимый CLR/HWIR vector replay для shape и element reads, включая refusal при неподтверждённом extent/index и speculative-unsafe выражениях. [Приёмка](../../TEST_TODO.md#fg-16--fresh-bounded-array-helper-totality)
+
+<a id="fg-021116--fresh-table-helper-rom"></a>
+
+### FG-02/11/16 · Fresh table helper ROM
+
+`OwnedScalarExpressions.Total` допускает чтение непосредственно из свежей initialized table. `TryBind` подтверждает точное создание массива, каждую координату и все элементы initializer. Индексы повторно проверяются на безопасность speculative evaluation. Локальные и field tables, а также escape остаются вне этого допуска. `ForkAndApply` передаёт существующий `emitRom` в копию scalar arm для прежнего ROM lowering. Контекст состояния и capture не расширяется. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимые CLR-векторы для ветвей и отказов, Core проверяет ROM и HWIR. [Total](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs) · [Lowerer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-021116--fresh-table-helper-rom)

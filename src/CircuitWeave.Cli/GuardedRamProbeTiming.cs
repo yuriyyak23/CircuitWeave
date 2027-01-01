@@ -58,10 +58,11 @@ internal static class GuardedRamProbeTiming
     private static Context ReadContext(JsonElement plan)
     {
         string? schema = plan.GetProperty("schema").GetString();
-        bool stateProbe = schema == "circuitweave.ram-guarded-pair-write-probe-plan/v2";
+        bool intentProbe = schema == "circuitweave.ram-guarded-pair-write-probe-plan/v3";
+        bool stateProbe = intentProbe || schema == "circuitweave.ram-guarded-pair-write-probe-plan/v2";
         if ((!stateProbe && schema != PlanSchema) ||
             plan.GetProperty("status").GetString() != "CandidateOnly" ||
-            plan.GetProperty("observationScope").GetString() != (stateProbe ? "return-valid-write-state-probe" : "return-valid-write-probe") ||
+            plan.GetProperty("observationScope").GetString() != (intentProbe ? "return-valid-write-intent-state-probe" : stateProbe ? "return-valid-write-state-probe" : "return-valid-write-probe") ||
             !ValidInvocations(plan))
             throw new InvalidDataException("FG14-GUARDED-PLAN-TIMING: Expected a native write probe plan.");
         return new(Pin(plan, "pinsSha256"), Pin(plan, "vectorsSha256"), Pin(plan, "requestSha256"),

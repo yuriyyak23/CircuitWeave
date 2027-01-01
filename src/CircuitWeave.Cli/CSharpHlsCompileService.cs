@@ -574,7 +574,8 @@ public sealed partial class CSharpHlsCompileService
             (temporalEdges is not (>= 4 and <= 18) || optional.GetValueOrDefault("--architecture") != "temporal" ||
              optional.GetValueOrDefault("--stop-after") != "hwir" || optional.ContainsKey("--architecture-unit")))
             return new(CompilerOutcome.Refused, "Invalid architecture search scope, priorities or bounds.", true);
-        bool guardedRamStateProbe = format == "ram-guarded-pair-write-probe-plan-v2";
+        bool guardedRamIntentProbe = format == "ram-guarded-pair-write-probe-plan-v3";
+        bool guardedRamStateProbe = guardedRamIntentProbe || format == "ram-guarded-pair-write-probe-plan-v2";
         bool guardedRamWriteProbe = guardedRamStateProbe || format == "ram-guarded-pair-write-probe-plan-v1";
         bool checkGuardedPlan = optional.ContainsKey("--ram-pair-check-plan");
         if (checkGuardedPlan != optional.ContainsKey("--ram-pair-check-plan-sha256") ||
@@ -971,7 +972,7 @@ public sealed partial class CSharpHlsCompileService
                         requestSha256, parsed.SnapshotDigest!, optional.GetValueOrDefault("--ram-pair-vectors"),
                         optional.GetValueOrDefault("--ram-pair-vectors-sha256"), guardedRamRtlPlan, guardedRamWriteProbe,
                         guardedRamCirctMlir, guardedRamCirctSv ? request : null,
-                        guardedRamCirctSv ? inputSpec.Workspace : null, optional, guardedRamStateProbe).ConfigureAwait(false);
+                        guardedRamCirctSv ? inputSpec.Workspace : null, optional, guardedRamStateProbe, guardedRamIntentProbe).ConfigureAwait(false);
                 if (writeback)
                 {
                     string parentHwirCheckpoint = stageResume!.ToLowerInvariant();

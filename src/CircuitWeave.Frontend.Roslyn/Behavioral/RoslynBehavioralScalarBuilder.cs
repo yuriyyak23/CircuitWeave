@@ -81,7 +81,32 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
             IBlockOperation? block = methodBody.BlockBody;
             IOperation? expression = methodBody.ExpressionBody;
             string? returned = null;
-            if (block is null)
+            if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(methodBody, method, out var tuple))
+            {
+                var shape = tuple!;
+                // Exact owned tuple fields are scalar bindings. Read both RHS
+                // lanes from the old value map before publishing either update.
+                var bindings = new Dictionary<ILocalSymbol, (string First, string Second)>(SymbolEqualityComparer.Default);
+                var initial = (First: Lower(shape.Initializer.Elements[0]), Second: Lower(shape.Initializer.Elements[1]));
+                bindings.Add(shape.Original, initial);
+                bindings.Add(shape.Copy, initial);
+                string ReadLane(IOperation value)
+                {
+                    if (value is IFieldReferenceOperation { Instance: ILocalReferenceOperation local } field &&
+                        bindings.TryGetValue(local.Local, out var pair))
+                        return field.Field.Name == "Item1" ? pair.First : pair.Second;
+                    return Lower(value);
+                }
+                foreach (var update in shape.Updates)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var replacement = (First: ReadLane(update.Replacement.Elements[0]),
+                        Second: ReadLane(update.Replacement.Elements[1]));
+                    bindings[update.Target] = replacement;
+                }
+                returned = ReadLane(shape.ReturnedField);
+            }
+            else if (block is null)
             {
                 if (expression is null) return BehavioralIrResult.Refuse("BIR0005", "Method has no supported body.");
                 returned = expression is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } expressionValue }] }

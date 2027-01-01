@@ -43,8 +43,8 @@ internal static class ImmediateStaticDelegate
     {
         target = null!;
         IOperation? receiver = invocation.Instance;
-        while (receiver is IParenthesizedOperation parenthesized)
-            receiver = parenthesized.Operand;
+        while (receiver is not null && DelegateOperand(receiver) is { } operand)
+            receiver = operand;
         if (invocation.TargetMethod is not { MethodKind: MethodKind.DelegateInvoke } invoke ||
             receiver is not IDelegateCreationOperation
             {
@@ -92,6 +92,21 @@ internal static class ImmediateStaticDelegate
         target = method;
         return true;
     }
+
+    // An identity conversion of the exact delegate type can only preserve the
+    // receiver. Any conversion that changes its type remains outside this profile.
+    private static IOperation? DelegateOperand(IOperation operation) => operation switch
+    {
+        IParenthesizedOperation group => group.Operand,
+        IConversionOperation
+        {
+            Type: { TypeKind: TypeKind.Delegate } type,
+            Operand: { Type: { } operandType } operand,
+            OperatorMethod: null,
+            Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false }
+        } when SymbolEqualityComparer.Default.Equals(type, operandType) => operand,
+        _ => null
+    };
 
     private static SemanticModel? ResolveLocalModel(IInvocationOperation invocation, IMethodSymbol method,
         SemanticModel? sourceModel, bool immediate)
@@ -182,8 +197,10 @@ internal static class ImmediateStaticDelegate
                 if (operation is IMethodReferenceOperation reference && reference.Method.MethodKind == MethodKind.LocalFunction)
                 {
                     IOperation receiver = reference;
-                    while (receiver.Parent is IParenthesizedOperation or IDelegateCreationOperation)
-                        receiver = receiver.Parent;
+                    while (receiver.Parent is { } parent &&
+                        (parent is IDelegateCreationOperation { Target: var target } && ReferenceEquals(target, receiver) ||
+                         ReferenceEquals(DelegateOperand(parent), receiver)))
+                        receiver = parent;
                     if (receiver.Parent is not IInvocationOperation call || !TryResolve(call, out var method) ||
                         !SymbolEqualityComparer.Default.Equals(method, reference.Method)) return false;
                 }

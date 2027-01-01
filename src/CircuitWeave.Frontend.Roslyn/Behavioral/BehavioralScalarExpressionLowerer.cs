@@ -94,6 +94,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                         out IOperation freshZeroShapeExtent, out var freshZeroShapeQuery):
                 string freshZeroShapeValue = Lower(freshZeroShapeExtent);
                 return LowerBoundedArrayQuery(freshZeroShapeQuery, freshZeroShapeValue, operation, type);
+            case IPropertyReferenceOperation or IInvocationOperation
+                when loadMemory is null &&
+                    OwnedConstantLookup.TryFreshBoundedRectangularQuery(operation, cancellationToken,
+                        out var rectangularExtents, out var rectangularQuery, out int rectangularAxis):
+                return LowerFreshRectangularQuery(rectangularExtents, rectangularQuery, rectangularAxis, operation, type);
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
                 OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
                 BoundedZeroArrays is { } zeroReadArrays && zeroReadArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
@@ -361,6 +366,27 @@ internal sealed class BehavioralScalarExpressionLowerer(
             type, source, null, null, null),
         _ => throw new BehavioralExpressionRefusalException("Unsupported bounded array shape query.")
     };
+
+    private string LowerFreshRectangularQuery(ImmutableArray<IOperation> extents,
+        OwnedConstantLookup.BoundedArrayQuery query, int axis, IOperation source, BehavioralScalarType type)
+    {
+        var values = new string[extents.Length];
+        for (int i = 0; i < extents.Length; i++)
+            values[i] = Lower(extents[i]);
+
+        if (query == OwnedConstantLookup.BoundedArrayQuery.Rank)
+            return emit(BehavioralOpcode.Constant, [], type, source, extents.Length, null, null);
+        if (axis >= 0)
+            return LowerBoundedArrayQuery(query, values[axis], source, type);
+
+        // All extents are signed Int32. With at most four extents bounded by
+        // 256 and a final product bounded by 256, every prefix product fits Int32.
+        BehavioralScalarType extentType = new("int", 32, true, false);
+        string length = values[0];
+        for (int i = 1; i < values.Length; i++)
+            length = emit(BehavioralOpcode.Multiply, [length, values[i]], extentType, source, null, null, null);
+        return LowerBoundedArrayQuery(query, length, source, type);
+    }
 
     internal static bool SupportsScalarSwitch(ISwitchExpressionOperation selection)
     {
@@ -1368,7 +1394,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
             activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
-            sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays, sourceModel: sourceModel);
+            emitRom: emitRom, sourceScalarBody: sourceScalarBody, boundedZeroArrays: BoundedZeroArrays, sourceModel: sourceModel);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)

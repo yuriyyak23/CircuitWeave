@@ -76,7 +76,8 @@ internal static class GuardedRamCirctProbeExport
             try
             {
                 result = await emitter.EmitGuardedRamProbeCandidateAsync(candidate.Design, work,
-                    candidate.HwirSha256, candidate.MlirSha256, probe.Bank, probe.Cells, token, probe.Native.StateProbe).ConfigureAwait(false);
+                    candidate.HwirSha256, candidate.MlirSha256, probe.Bank, probe.Cells, token,
+                    probe.Native.StateProbe, probe.Native.IntentProbe).ConfigureAwait(false);
             }
             finally
             {

@@ -1525,7 +1525,7 @@ internal sealed class BoundedScalarOperationLowerer
                 Dictionary<ISymbol, string> tupleSecond = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default);
                 tupleSecond[tupleShape.Original] = second;
                 tupleSecond[tupleShape.Copy] = second;
-                // Tuple assignment evaluates both lanes before changing the original.
+                // Tuple assignment evaluates both lanes before changing the selected local.
                 // Each dictionary is a snapshot of one old scalar lane, including
                 // the independent value-copy binding.
                 string ReplacementLane(IOperation element)
@@ -1538,11 +1538,15 @@ internal sealed class BoundedScalarOperationLowerer
                     }
                     return Value(element, values, method);
                 }
-                string replacementFirst = ReplacementLane(tupleShape.Reassignment.Elements[0]);
-                string replacementSecond = ReplacementLane(tupleShape.Reassignment.Elements[1]);
-                values[tupleShape.Original] = replacementFirst;
-                tupleSecond[tupleShape.Original] = replacementSecond;
-                return tupleShape.ReturnedField.Field.Name == "Item1" ? values[tupleShape.Copy] : tupleSecond[tupleShape.Copy];
+                foreach (var tupleUpdate in tupleShape.Updates)
+                {
+                    string replacementFirst = ReplacementLane(tupleUpdate.Replacement.Elements[0]);
+                    string replacementSecond = ReplacementLane(tupleUpdate.Replacement.Elements[1]);
+                    values[tupleUpdate.Target] = replacementFirst;
+                    tupleSecond[tupleUpdate.Target] = replacementSecond;
+                }
+                var returnedLocal = ((ILocalReferenceOperation)tupleShape.ReturnedField.Instance!).Local;
+                return tupleShape.ReturnedField.Field.Name == "Item1" ? values[returnedLocal] : tupleSecond[returnedLocal];
             }
             if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
                     out ILocalSymbol? accumulator, out IOperation? accumulatorInitializer,

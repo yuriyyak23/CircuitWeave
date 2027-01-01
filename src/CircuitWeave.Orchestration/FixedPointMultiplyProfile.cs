@@ -9,11 +9,12 @@ public sealed record FixedPointMultiplyAdmission
 {
     internal FixedPointMultiplyAdmission(string profile, int fraction, string symbol, string typedBodyDigest,
         string behavioralDigest, ImmutableArray<string> operationIds, string bir, string shiftCount,
-        (string SignCount, string BiasMask)? correction, string? roundingBias)
+        (string SignCount, string BiasMask)? correction, string? roundingBias,
+        (string QuotientCount, string ParityMask, string Bias)? tiesEven)
     {
         Profile = profile; Fraction = fraction; ExactSymbol = symbol; TypedBodyDigest = typedBodyDigest;
         BehavioralDigest = behavioralDigest; OperationIds = operationIds; Bir = bir;
-        ShiftCount = shiftCount; Correction = correction; RoundingBias = roundingBias;
+        ShiftCount = shiftCount; Correction = correction; RoundingBias = roundingBias; TiesEven = tiesEven;
     }
 
     public string Profile { get; }
@@ -27,6 +28,7 @@ public sealed record FixedPointMultiplyAdmission
     internal string ShiftCount { get; }
     internal (string SignCount, string BiasMask)? Correction { get; }
     internal string? RoundingBias { get; }
+    internal (string QuotientCount, string ParityMask, string Bias)? TiesEven { get; }
 }
 
 /// <summary>Admission for exact typed scalar Q-format multiplication and its issued fixed pipeline.</summary>
@@ -41,6 +43,7 @@ public static class FixedPointMultiplyProfile
         token.ThrowIfCancellationRequested();
         bool biasedRounding = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
             FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or FixedPointMultiplyProfiles.SignedCeilingWrap;
+        bool tiesEven = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap;
         bool signed = profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
             FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
@@ -55,7 +58,7 @@ public static class FixedPointMultiplyProfile
         string multiply = $"Multiply:{wide}({wide},{wide})";
         string shift = $"ShiftRight:{wide}({wide},int)";
         string truncate = $"Convert.Truncate:{narrow}({wide})";
-        if (p.Operations.Count != (clamp ? 9 : saturate ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
+        if (p.Operations.Count != (tiesEven || clamp ? 9 : saturate ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
             throw Refuse("Unexpected fixed-point operation count.");
         var shr = p.Operations[saturate || clamp ? 3 : p.Operations.Count - 2];
         if (p.Operations is not [var a, var b, var mul, .., var trunc] ||
@@ -72,8 +75,34 @@ public static class FixedPointMultiplyProfile
 
         (string SignCount, string BiasMask)? correction = null;
         string? roundingBias = null;
+        (string QuotientCount, string ParityMask, string Bias)? tiesEvenShape = null;
         HashSet<string> inputsAndConstants = new([av, bv, constant], StringComparer.Ordinal);
-        if (saturate)
+        if (tiesEven)
+        {
+            var quotient = p.Operations[3];
+            var parity = p.Operations[4];
+            var bias = p.Operations[5];
+            var sum = p.Operations[6];
+            if (quotient.Signature != shift ||
+                quotient.OperandValueIds is not [var product, var quotientCount] ||
+                product != mul.ResultValueId ||
+                parity.Signature != "BitwiseAnd:int(int,int)" ||
+                parity.OperandValueIds is not [var quotientValue, var parityMask] ||
+                quotientValue != quotient.ResultValueId ||
+                bias.Signature != "Add:int(int,int)" ||
+                bias.OperandValueIds is not [var biasedProduct, var biasValue] ||
+                biasedProduct != mul.ResultValueId ||
+                sum.Signature != "Add:int(int,int)" ||
+                sum.OperandValueIds is not [var biasedValue, var parityValue] ||
+                biasedValue != bias.ResultValueId || parityValue != parity.ResultValueId ||
+                lhs != sum.ResultValueId)
+                throw Refuse("Expected signed nearest ties-to-even parity and two ordered bias additions.");
+            tiesEvenShape = (quotientCount, parityMask, biasValue);
+            inputsAndConstants.Add(quotientCount);
+            inputsAndConstants.Add(parityMask);
+            inputsAndConstants.Add(biasValue);
+        }
+        else if (saturate)
         {
             var compare = p.Operations[4];
             var select = p.Operations[5];
@@ -130,7 +159,7 @@ public static class FixedPointMultiplyProfile
             roundingBias = bias;
             inputsAndConstants.Add(bias);
         }
-        else if (lhs != mul.ResultValueId)
+        else if (!tiesEven && lhs != mul.ResultValueId)
             throw Refuse("Expected the product directly at the floor shift.");
         if (p.InputValueIds.Count != inputsAndConstants.Count || !inputsAndConstants.SetEquals(p.InputValueIds))
             throw Refuse("Unexpected input or constant dependency.");
@@ -143,7 +172,7 @@ public static class FixedPointMultiplyProfile
             throw Refuse("Expected two 16-bit operands and one matching result.");
         string[] ids = p.Operations.Select(op => op.ResultValueId).ToArray();
         var admission = new FixedPointMultiplyAdmission(profile, fraction, p.ExactSymbol, p.TypedBodyDigest, p.BehavioralDigest,
-            [.. p.Operations.Select(op => op.OperationId)], graph.BirId, constant, correction, roundingBias);
+            [.. p.Operations.Select(op => op.OperationId)], graph.BirId, constant, correction, roundingBias, tiesEvenShape);
         CheckLogic(module, ids, inputs.Select(port => port.Name).ToArray(), output.Name, admission, null, token);
         return admission;
     }
@@ -221,6 +250,20 @@ public static class FixedPointMultiplyProfile
                 throw Refuse("Signed division correction wiring differs.");
             CheckConstant(correction.BiasMask, (1 << admission.Fraction) - 1);
             dividend = ids[5];
+        }
+        if (admission.TiesEven is { } tiesEven)
+        {
+            CheckShift(ids[3], dividend, tiesEven.QuotientCount, admission.Fraction);
+            var parity = Op(ids[4], "and", wide, 2);
+            var bias = Op(ids[5], "add", wide, 2);
+            var sum = Op(ids[6], "add", wide, 2);
+            if (Arg(parity, 0) != ids[3] || Arg(parity, 1) != tiesEven.ParityMask ||
+                Arg(bias, 0) != dividend || Arg(bias, 1) != tiesEven.Bias ||
+                Arg(sum, 0) != ids[5] || Arg(sum, 1) != ids[4])
+                throw Refuse("Ties-to-even parity, bias or sum wiring differs.");
+            CheckConstant(tiesEven.ParityMask, 1);
+            CheckConstant(tiesEven.Bias, (1 << (admission.Fraction - 1)) - 1);
+            dividend = ids[6];
         }
         if (admission.RoundingBias is { } roundingBias)
         {

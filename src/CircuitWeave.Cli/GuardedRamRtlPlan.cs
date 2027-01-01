@@ -48,6 +48,7 @@ internal sealed class GuardedRamRtlPlan(HwModule module, byte[] rtl, Transaction
         {
             if (reset && bankState is not null) probe.ResetBank!.CopyTo(bankState, 0);
             var cells = new ulong[probe.Cells];
+            ulong intent = 0;
             foreach (var write in writes ?? [])
             {
                 if (write.Bank != probe.Bank) continue;
@@ -56,6 +57,11 @@ internal sealed class GuardedRamRtlPlan(HwModule module, byte[] rtl, Transaction
                     cells[write.Address] != 0)
                     throw new InvalidDataException("FG14-GUARDED-PLAN: Invalid or repeated write for the selected probe bank.");
                 cells[write.Address] = 256UL | (ulong)write.Data;
+                if (probe.IntentProbe)
+                {
+                    if (intent != 0) throw new InvalidDataException("FG14-GUARDED-PLAN: Multiple write intents.");
+                    intent = 4096UL | ((ulong)write.Address << 8) | (uint)write.Data;
+                }
                 if (bankState is not null) bankState[write.Address] = (byte)write.Data;
             }
             if (bankState is not null)
@@ -67,6 +73,7 @@ internal sealed class GuardedRamRtlPlan(HwModule module, byte[] rtl, Transaction
                 for (int i = 0; i < count; i++) packed |= cells[first + i] << (10 * i);
                 previous.Add(GuardedRamWriteProbe.PortName(first / 6), Hex(packed, 10 * count));
             }
+            if (probe.IntentProbe) previous.Add("cw_write_intent", Hex(intent, 14));
         }
         samples.Add(new(levels, previous));
     }

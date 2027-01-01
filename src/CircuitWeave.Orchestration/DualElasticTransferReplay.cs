@@ -36,7 +36,7 @@ public static class DualElasticTransferReplay
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
         CancellationToken token = default) => ReplayCore(plan, plan, workers, edges, null, token);
 
-    /// <summary>Replay workers with independent core and output stage counts on a shared port contract.</summary>
+    /// <summary>Replay workers with independent stage counts, using first-worker port order for both tuples.</summary>
     public static DualElasticReplayResult Replay(ElasticHandshakePlan first, ElasticHandshakePlan second,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
         CancellationToken token = default) => ReplayCore(first, second, workers, edges, null, token);
@@ -65,8 +65,9 @@ public static class DualElasticTransferReplay
         ArgumentNullException.ThrowIfNull(second);
         token.ThrowIfCancellationRequested();
         ElasticHandshakePlan[] plans = [first, second];
-        if (!first.Ports.SequenceEqual(second.Ports) ||
-            workers.IsDefault || workers.Length != 2 || edges.IsDefaultOrEmpty || edges.Length > 65_536 ||
+        if (!DualElasticWorkers.HaveMatchingPortContracts(first, second))
+            throw new InvalidDataException("FG-DUAL-ELASTIC: The two issued workers must have identical port contracts by exact name.");
+        if (workers.IsDefault || workers.Length != 2 || edges.IsDefaultOrEmpty || edges.Length > 65_536 ||
             edges[0] is not { Reset: true } || plans.Any(plan => plan.ValidStages.IsDefaultOrEmpty ||
                 plan.ValidStages.Length > 64 || plan.OutputStages is < 0 or > 16))
             throw new InvalidDataException("Expected two workers and a bounded trace beginning with reset.");

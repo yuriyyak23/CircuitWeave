@@ -10,8 +10,9 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Shared, fail-closed predicates for scalar expression shapes admitted by the bounded frontend.</summary>
 internal static class RoslynScalarOperationFacts
 {
+    internal sealed record TupleLocalUpdate(ILocalSymbol Target, ITupleOperation Replacement, IOperation AssignmentValue);
     internal sealed record TupleLocalCopyShape(ILocalSymbol Original, ILocalSymbol Copy,
-        ITupleOperation Initializer, ITupleOperation Reassignment, IOperation ReassignmentValue,
+        ITupleOperation Initializer, ImmutableArray<TupleLocalUpdate> Updates,
         IFieldReferenceOperation ReturnedField);
 
     internal sealed record GuardedWordDivisionShape(
@@ -69,14 +70,12 @@ internal static class RoslynScalarOperationFacts
             IBlockOperation b => b.Operations.ToArray(),
             _ => null
         };
-        if (statements is not { Length: 4 } ||
+        if (statements is not { Length: >= 4 and <= 19 } ||
             statements[0] is not IVariableDeclarationGroupOperation { Declarations.Length: 1 } d0 ||
             d0.Declarations[0].Declarators.Length != 1 || d0.Declarations[0].Declarators[0] is not { Initializer.Value: ITupleOperation init } originalDecl ||
             statements[1] is not IVariableDeclarationGroupOperation { Declarations.Length: 1 } d1 ||
             d1.Declarations[0].Declarators.Length != 1 || d1.Declarations[0].Declarators[0] is not { Initializer.Value: ILocalReferenceOperation copySource } copyDecl ||
-            statements[2] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assign } || assign.IsRef ||
-            assign.Target is not ILocalReferenceOperation assignTarget ||
-            statements[3] is not IReturnOperation { ReturnedValue: IFieldReferenceOperation field } ||
+            statements[^1] is not IReturnOperation { ReturnedValue: IFieldReferenceOperation field } ||
             init.Elements.Length != 2 ||
             init.Type is not INamedTypeSymbol tupleType || !IsValueTuple2(tupleType) ||
             !SymbolEqualityComparer.Default.Equals(tupleType.OriginalDefinition,
@@ -85,12 +84,9 @@ internal static class RoslynScalarOperationFacts
             !SymbolEqualityComparer.Default.Equals(originalDecl.Symbol.Type, tupleType) ||
             !SymbolEqualityComparer.Default.Equals(copyDecl.Symbol.Type, tupleType) ||
             !SymbolEqualityComparer.Default.Equals(copySource.Local, originalDecl.Symbol) ||
-            !SymbolEqualityComparer.Default.Equals(assignTarget.Local, originalDecl.Symbol) ||
-            !TryGetTupleValue(assign.Value, out ITupleOperation? replacement) || replacement!.Elements.Length != 2 ||
-            replacement.Type is not INamedTypeSymbol replacementType ||
-            !IsValueTuple2(replacementType) ||
             field.Instance is not ILocalReferenceOperation fieldLocal ||
-            !SymbolEqualityComparer.Default.Equals(fieldLocal.Local, copyDecl.Symbol) ||
+            !(SymbolEqualityComparer.Default.Equals(fieldLocal.Local, originalDecl.Symbol) ||
+              SymbolEqualityComparer.Default.Equals(fieldLocal.Local, copyDecl.Symbol)) ||
             field.Field.ContainingType is not { } fieldContainer || !IsValueTuple2(fieldContainer) ||
             field.Field.Name is not ("Item1" or "Item2") ||
             fieldLocal.Local.RefKind != RefKind.None || originalDecl.Symbol.RefKind != RefKind.None || copyDecl.Symbol.RefKind != RefKind.None)
@@ -99,16 +95,26 @@ internal static class RoslynScalarOperationFacts
         ITypeSymbol firstType = tupleType.TypeArguments[0];
         ITypeSymbol secondType = tupleType.TypeArguments[1];
         if (!SymbolEqualityComparer.Default.Equals(field.Field.Type, tupleType.TypeArguments[returnedIndex]) ||
-            !SameTupleLanes(replacementType, tupleType) ||
             !SymbolEqualityComparer.Default.Equals(field.Type, tupleType.TypeArguments[returnedIndex]) ||
             !SymbolEqualityComparer.Default.Equals(method.ReturnType, tupleType.TypeArguments[returnedIndex]) ||
             !ParametersMatch(method.Parameters, firstType, secondType) ||
             !TupleElementMatches(init.Elements[0], firstType) ||
-            !TupleElementMatches(init.Elements[1], secondType) ||
-            !ReplacementElementMatches(replacement.Elements[0], firstType) ||
-            !ReplacementElementMatches(replacement.Elements[1], secondType) ||
-            !SymbolEqualityComparer.Default.Equals(assign.Value.Type, tupleType)) return false;
-        shape = new(originalDecl.Symbol, copyDecl.Symbol, init, replacement, assign.Value, field);
+            !TupleElementMatches(init.Elements[1], secondType)) return false;
+        var updates = ImmutableArray.CreateBuilder<TupleLocalUpdate>(statements.Length - 3);
+        for (int i = 2; i < statements.Length - 1; i++)
+        {
+            if (statements[i] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assign } ||
+                assign.IsRef || assign.Target is not ILocalReferenceOperation assignTarget ||
+                !(SymbolEqualityComparer.Default.Equals(assignTarget.Local, originalDecl.Symbol) ||
+                    SymbolEqualityComparer.Default.Equals(assignTarget.Local, copyDecl.Symbol)) ||
+                !TryGetTupleValue(assign.Value, out var replacement) || replacement!.Elements.Length != 2 ||
+                replacement.Type is not INamedTypeSymbol replacementType || !SameTupleLanes(replacementType, tupleType) ||
+                !ReplacementElementMatches(replacement.Elements[0], firstType) ||
+                !ReplacementElementMatches(replacement.Elements[1], secondType) ||
+                !SymbolEqualityComparer.Default.Equals(assign.Value.Type, tupleType)) return false;
+            updates.Add(new(assignTarget.Local, replacement, assign.Value));
+        }
+        shape = new(originalDecl.Symbol, copyDecl.Symbol, init, updates.MoveToImmutable(), field);
         return true;
 
         static bool ParametersMatch(IReadOnlyList<IParameterSymbol> parameters, ITypeSymbol firstType,
@@ -2788,6 +2794,7 @@ internal static class RoslynScalarOperationFacts
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
                 IFieldReferenceOperation { Field.IsConst: true, Field.HasConstantValue: true,
                     Instance: null } => true,
+                IConditionalOperation choice => IsPureConditionalValue(choice, depth),
                 IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
                     Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
@@ -2817,6 +2824,8 @@ internal static class RoslynScalarOperationFacts
             while (value is IParenthesizedOperation parenthesized)
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
+            if (value is IConditionalOperation choice)
+                return IsPureConditionalValue(choice, depth);
             if (value is IConversionOperation conversion &&
                 (IsScalarIdentityConversion(conversion) ||
                  BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)))
@@ -2857,6 +2866,17 @@ internal static class RoslynScalarOperationFacts
                     Instance: null } => true,
                 _ => false
             };
+        }
+
+        bool IsPureConditionalValue(IConditionalOperation choice, int depth)
+        {
+            if (choice.IsRef || choice.WhenFalse is not { } whenFalse ||
+                !BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) ||
+                !IsPureBooleanValue(choice.Condition, depth + 1))
+                return false;
+            return choice.Type?.SpecialType == SpecialType.System_Boolean
+                ? IsPureBooleanValue(choice.WhenTrue, depth + 1) && IsPureBooleanValue(whenFalse, depth + 1)
+                : IsPureScalarValue(choice.WhenTrue, depth + 1) && IsPureScalarValue(whenFalse, depth + 1);
         }
     }
 

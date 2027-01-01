@@ -32,7 +32,8 @@ public static class FixedPointPipelineReplay
     {
         ArgumentNullException.ThrowIfNull(rows);
         token.ThrowIfCancellationRequested();
-        bool signed = profile is FixedPointMultiplyProfiles.SignedFloorWrap or
+        bool nearestEven = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap;
+        bool signed = nearestEven || profile is FixedPointMultiplyProfiles.SignedFloorWrap or
             FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
             FixedPointMultiplyProfiles.SignedCeilingWrap || FixedPointMultiplyProfiles.IsSaturating(profile);
         bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);
@@ -91,7 +92,8 @@ public static class FixedPointPipelineReplay
             module.Nodes.Any(n => n is not (HwRegisterNode or HwOutputDriveNode or HwConstantNode or HwOperationNode)) ||
             module.Nodes.OfType<HwOperationNode>().Any(op =>
                 (op.Opcode is not ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") &&
-                    !(towardZero && (op.Opcode is "add" or "and")) && !((nearest || ceiling) && op.Opcode == "add") &&
+                    !((towardZero || nearestEven) && (op.Opcode is "add" or "and")) &&
+                    !((nearest || ceiling) && op.Opcode == "add") &&
                     !(saturate && (op.Opcode is "eq" or "mux" ||
                         profile == FixedPointMultiplyProfiles.SignedFloorSaturate && op.Opcode == "lt_signed"))) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
@@ -135,7 +137,14 @@ public static class FixedPointPipelineReplay
                 ? (long)unchecked((short)a) * unchecked((short)b)
                 : (long)a * b;
             long quotient = Math.DivRem(product, divisor, out long remainder);
-            if (nearest)
+            if (nearestEven)
+            {
+                long magnitude = Math.Abs(remainder);
+                long doubled = 2 * magnitude;
+                if (doubled > divisor || doubled == divisor && (quotient & 1) != 0)
+                    quotient += remainder < 0 ? -1 : 1;
+            }
+            else if (nearest)
             {
                 if (2 * remainder >= divisor) quotient++;
                 if (2 * remainder < -divisor) quotient--;

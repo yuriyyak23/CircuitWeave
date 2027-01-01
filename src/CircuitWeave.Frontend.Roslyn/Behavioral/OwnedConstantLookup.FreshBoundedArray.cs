@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -16,7 +17,7 @@ internal static partial class OwnedConstantLookup
         switch (operation)
         {
             case IPropertyReferenceOperation { Instance: { } source } property
-                when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
+                when IsSupportedBoundedArrayType(source.Type) &&
                     (IsLengthReceiver(property, source) || IsLongLengthReceiver(property, source)):
                 receiver = Unwrap(source);
                 query = property.Property.Name switch
@@ -27,7 +28,7 @@ internal static partial class OwnedConstantLookup
                 };
                 return true;
             case IInvocationOperation { Instance: { } source } invocation
-                when source.Type is IArrayTypeSymbol { IsSZArray: true, Rank: 1 } &&
+                when IsSupportedBoundedArrayType(source.Type) &&
                     (IsDimensionReceiver(invocation, source) || IsLongDimensionReceiver(invocation, source)):
                 receiver = Unwrap(source);
                 query = invocation.TargetMethod.Name switch
@@ -42,6 +43,9 @@ internal static partial class OwnedConstantLookup
                 return false;
         }
     }
+
+    private static bool IsSupportedBoundedArrayType(ITypeSymbol? type) => type is IArrayTypeSymbol array &&
+        (array.Rank == 1 && array.IsSZArray || array.Rank is >= 2 and <= 4 && !array.IsSZArray);
 
     internal static bool IsLongLengthReceiver(IPropertyReferenceOperation property, IOperation receiver) =>
         ReferenceEquals(property.Instance, receiver) && property.Arguments.IsEmpty &&
@@ -68,6 +72,42 @@ internal static partial class OwnedConstantLookup
         extent = null!;
         return TryBoundedArrayQuery(operation, out var receiver, out query) &&
             TryFreshBoundedExtent(receiver, token, out extent, out _);
+    }
+
+    internal static bool TryFreshBoundedRectangularQuery(IOperation operation, CancellationToken token,
+        out ImmutableArray<IOperation> extents, out BoundedArrayQuery query, out int axis)
+    {
+        extents = [];
+        axis = -1;
+        if (!TryBoundedArrayQuery(operation, out var receiver, out query) ||
+            Unwrap(receiver) is not IArrayCreationOperation
+            {
+                Type: IArrayTypeSymbol { Rank: >= 2 and <= 4, IsSZArray: false } array,
+                DimensionSizes: var dimensions,
+                Initializer: null
+            } creation || dimensions.Length != array.Rank ||
+            RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
+            TryReadShape(creation, out _, out _, out _, out _))
+            return false;
+
+        int budget = 2048;
+        long maximumElements = 1;
+        foreach (IOperation dimension in dimensions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (dimension.Type?.SpecialType != SpecialType.System_Int32 ||
+                !TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
+                bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
+                return false;
+            maximumElements *= (long)bounds.Max;
+        }
+        if (maximumElements > 256) return false;
+
+        if (operation is IInvocationOperation invocation && invocation.Arguments is
+            [{ Value.ConstantValue: { HasValue: true, Value: int requestedAxis } }])
+            axis = requestedAxis;
+        extents = dimensions;
+        return true;
     }
 
     // Only the immediate shape of the framework empty array is observable here.

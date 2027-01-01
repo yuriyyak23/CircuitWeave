@@ -99,6 +99,14 @@ SourceReviewed, BuildConfirmed, acceptance NotRun. Host/Linux предостав
 
 Для state probe `inspect-guarded-ram-rtl` и `inspect-guarded-ram-circt-probe-parity` добавляют `capturedBankState` в отчёты v2. Native отчёт содержит две стороны, CIRCT parity — четыре. После `ReplaySingle` проверенные stdout samples проецируются в per-side RTL и invocation SHA, `resetBank`, post-edge Q snapshots (base64) и write events с rising-edge index, cell и `postEdgeData`. Scope `registered-write-flags-and-post-edge-q` описывает зарегистрированные флаги и состояние после фронта. Независимые pre-edge write data относятся к отдельному v1 probe. SourceReviewed, BuildConfirmed, acceptance NotRun. Host/Linux предоставляет внешние captures и pins. [Projection](../../../src/CircuitWeave.Cli/GuardedRamCapturedState.cs) · [Очередь](../../TEST_TODO.md#t36rw54--public-state-capture-report-v2)
 
+<a id="t36rw54--public-intent-and-state-probe-v3"></a>
+
+## T36/RW54 · FG-07/11/14 · public intent and state probe v3
+
+`--result-format ram-guarded-pair-write-probe-plan-v3` выдаёт scope `return-valid-write-intent-state-probe`. Вместе с Q и flags из v2 выводится `cw_write_intent[13:0]`. Биты [7:0] содержат выбранные pre-edge write data, [11:8] — cell, [12] — valid, [13] — collision. Зарегистрированная выборка очищается при reset или disabled edge. Collision при нескольких активных ячейках или двойной записи одной ячейки отклоняется. Для 16 ячеек probe занимает 174 бита, общий выход — до 239 бит. V1/v2 сохраняют прежние bytes и schemas.
+
+Native и CIRCT prepare/inspect и timing receipt связывают v3 с закреплёнными планами. `capturedBankState` проецирует проверенные capture samples с `preEdgeData` и `postEdgeData` для write events и полными post-edge Q snapshots. Reader сверяет intent, независимые store events и состояние банка при reset, hold и записи. SourceReviewed, BuildConfirmed (6381 warnings, 0 errors), acceptance NotRun. Host/Linux предоставляет четыре captures и mapped netlist для проверки физического sharing. [План](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.GuardedRamPair.cs) · [Проекция](../../../src/CircuitWeave.Cli/GuardedRamCapturedState.cs) · [Очередь](../../TEST_TODO.md#t36rw54--public-intent-and-state-probe-v3)
+
 ### FG-11 · Masked XOR ROM
 
 Для `basis ^ (index & selector)` планировщик вычисляет selector побитовым OR всех различий с первым словом и сверяет каждое слово. Две константы и две операции должны стоить меньше текущего решения с учётом преобразований и проверки адреса. Потребитель RomHwirExpansion сохраняет проверку исходного адреса. SourceReviewed, Release CLI BuildConfirmed. Владелец kernel предоставляет эталон, Host/Linux — независимые захваты. [Приёмка NotRun](../../TEST_TODO.md#fg-11--masked-xor-rom)

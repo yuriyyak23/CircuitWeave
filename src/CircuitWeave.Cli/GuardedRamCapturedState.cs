@@ -43,12 +43,20 @@ internal static class GuardedRamCapturedState
             }
             snapshots[edge] = state;
             foreach (var (cell, data) in GuardedRamRtlInspectCommand.DecodeWriteProbe(observed, cells, stateProbe: true))
-                events.Add(new { risingEdge = edge, cell, postEdgeData = data });
+            {
+                if (native.IntentProbe)
+                {
+                    int intent = Convert.ToInt32(observed["cw_write_intent"], 16);
+                    events.Add(new { risingEdge = edge, cell, preEdgeData = intent & 255, postEdgeData = data });
+                }
+                else events.Add(new { risingEdge = edge, cell, postEdgeData = data });
+            }
         }
         return new
         {
             bank, cells, edges, rtlSha256 = request.RtlSetDigest, capture.ToolInvocationSha256, resetBank,
-            postEdge = snapshots, writeEvents = events, observationScope = "registered-write-flags-and-post-edge-q"
+            postEdge = snapshots, writeEvents = events, observationScope = native.IntentProbe
+                ? "registered-write-intent-and-post-edge-q" : "registered-write-flags-and-post-edge-q"
         };
     }
 }

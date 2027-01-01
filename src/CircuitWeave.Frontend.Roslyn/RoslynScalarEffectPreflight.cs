@@ -432,6 +432,11 @@ public sealed class RoslynScalarEffectPreflight
                         out IOperation freshExtent, out _):
                     Visit(freshExtent);
                     return;
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryFreshBoundedRectangularQuery(operation, cancellationToken,
+                        out var freshRectangularExtents, out _, out _):
+                    foreach (IOperation extent in freshRectangularExtents) Visit(extent);
+                    return;
                 case IArrayElementReferenceOperation freshRead when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken,
                         out IOperation freshReadExtent):
@@ -498,7 +503,7 @@ public sealed class RoslynScalarEffectPreflight
                             : "Expected a supported local update with exact operands or supported integer promotion.", operation);
                     break;
                 case ISimpleAssignmentOperation assignment:
-                    if (tupleLocalCopy && ReferenceEquals(assignment.Value, tupleShape!.ReassignmentValue)) break;
+                    if (tupleLocalCopy && tupleShape!.Updates.Any(update => ReferenceEquals(assignment.Value, update.AssignmentValue))) break;
                     if (assignment.Target is not ILocalReferenceOperation localTarget ||
                         assignment.IsRef || !Scalar(localTarget.Type) ||
                         !SymbolEqualityComparer.Default.Equals(localTarget.Type, assignment.Value.Type))
@@ -531,7 +536,7 @@ public sealed class RoslynScalarEffectPreflight
                     }
                     break;
                 case IConversionOperation conversion:
-                    if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;
+                    if (tupleLocalCopy && tupleShape!.Updates.Any(update => ReferenceEquals(conversion, update.AssignmentValue))) break;
                     if (requireBehavioralCfg && conversion.Operand is IDefaultValueOperation { Type: null } &&
                         conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                         conversion.OperatorMethod is null && !conversion.IsChecked && Scalar(conversion.Type))
@@ -678,14 +683,14 @@ public sealed class RoslynScalarEffectPreflight
                     // referenced metadata assembly is already byte-pinned by the input
                     // snapshot; admitting it does not create a runtime field read.
                     if (tupleLocalCopy && (ReferenceEquals(field, tupleShape!.ReturnedField) ||
-                        tupleShape.Reassignment.Elements.Any(element => ReferenceEquals(element, field)))) break;
+                        tupleShape.Updates.Any(update => update.Replacement.Elements.Any(element => ReferenceEquals(element, field))))) break;
                     if (!field.Field.IsConst || !field.Field.IsStatic || !field.Field.HasConstantValue ||
                         field.Instance is not null || !Scalar(field.Type))
                         Error("HWR0407", "Only static compile-time scalar constants are supported.", operation);
                     break;
                 case ITupleOperation tuple:
                     if (!tupleLocalCopy || (!ReferenceEquals(tuple, tupleShape!.Initializer) &&
-                                             !ReferenceEquals(tuple, tupleShape.Reassignment)))
+                                             !tupleShape.Updates.Any(update => ReferenceEquals(tuple, update.Replacement))))
                         Error("HWR0402", "Only the exact supported scalar tuple local copy shape is supported.", operation);
                     break;
                 case IDefaultValueOperation scalarDefault when requireBehavioralCfg && Scalar(scalarDefault.Type):

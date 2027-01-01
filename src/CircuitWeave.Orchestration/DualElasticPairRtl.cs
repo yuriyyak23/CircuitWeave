@@ -45,9 +45,8 @@ public static class DualElasticPairRtl
         ValidateWorker(first, firstCandidate, firstPlan, token);
         ValidateWorker(second, secondCandidate, secondPlan, token);
         if (firstPlan.Invocation == secondPlan.Invocation ||
-            firstPlan.Ports.IsDefaultOrEmpty ||
-            !firstPlan.Ports.AsSpan().SequenceEqual(secondPlan.Ports.AsSpan()))
-            throw Refuse("Expected two distinct invocations with identical ordered worker ports.");
+            !DualElasticWorkers.HaveMatchingPortContracts(firstPlan, secondPlan))
+            throw Refuse("Expected two distinct invocations with identical worker port contracts by exact name.");
 
         string topModule = topology.TopModule;
         string[] modules =

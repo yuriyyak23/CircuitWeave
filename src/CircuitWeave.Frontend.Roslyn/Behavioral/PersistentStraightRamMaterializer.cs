@@ -8,7 +8,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class PersistentStraightRamMaterializer
 {
     private readonly record struct AddressShape(int Ordinal, bool HasOffset,
-        System.Numerics.BigInteger OffsetBits, int Mask);
+        System.Numerics.BigInteger OffsetBits, int Mask, int? InnerMask);
 
     internal static HwValidationResult Materialize(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, string moduleName, string semanticId,
@@ -122,25 +122,43 @@ internal static class PersistentStraightRamMaterializer
             bool hasOffset = addressValue.Opcode == BehavioralOpcode.Add;
             System.Numerics.BigInteger offsetBits = default;
             BehavioralInstruction? argument = addressValue;
+            int? innerMask = null;
             if (hasOffset)
             {
                 if (addressValue.Operands.Count != 2 ||
                     addressValue.Type != new BehavioralScalarType("int", 32, true, false) ||
                     !definitions.TryGetValue(addressValue.Operands[0], out argument) ||
-                    argument.Opcode != BehavioralOpcode.Argument ||
                     !definitions.TryGetValue(addressValue.Operands[1], out BehavioralInstruction? offsetConstant) ||
                     offsetConstant.Opcode != BehavioralOpcode.Constant ||
                     offsetConstant.Type != new BehavioralScalarType("int", 32, true, false) ||
                     offsetConstant.ConstantBits is not { } bits || bits < 0 || bits > uint.MaxValue)
                     return false;
                 offsetBits = bits;
+                if (argument.Opcode == BehavioralOpcode.BitwiseAnd)
+                {
+                    if (argument.Type != new BehavioralScalarType("int", 32, true, false) ||
+                        argument.Operands.Count != 2 ||
+                        !definitions.TryGetValue(argument.Operands[1], out BehavioralInstruction? innerConstant) ||
+                        innerConstant.Opcode != BehavioralOpcode.Constant ||
+                        innerConstant.Type != new BehavioralScalarType("int", 32, true, false) ||
+                        innerConstant.ConstantBits is not { } innerBits || innerBits < 0 ||
+                        innerBits >= target.ElementCount ||
+                        !definitions.TryGetValue(argument.Operands[0], out BehavioralInstruction? maskedAddress))
+                        return false;
+                    argument = maskedAddress;
+                    int delta = unchecked((int)(uint)offsetBits);
+                    if (delta == 0 || (long)delta + (int)innerBits > int.MaxValue)
+                        return false;
+                    innerMask = (int)innerBits;
+                }
             }
             if (argument is null || argument.Opcode != BehavioralOpcode.Argument ||
                 argument.Type != new BehavioralScalarType("int", 32, true, false) ||
                 argument.ArgumentOrdinal is not int ordinal || (uint)ordinal >= (uint)orderedInputPorts.Count)
                 return false;
-            shape = new AddressShape(ordinal, hasOffset, offsetBits, (int)maskBits);
+            shape = new AddressShape(ordinal, hasOffset, offsetBits, (int)maskBits, innerMask);
             return true;
+
         }
         string Address(AddressShape shape, string role)
         {
@@ -152,13 +170,23 @@ internal static class PersistentStraightRamMaterializer
                     (writeAddressShape.HasOffset || writeAddressShape.Mask != target.ElementCount - 1));
             if (!shape.HasOffset && shape.Mask == target.ElementCount - 1 && !sourceNeedsS32) return port;
             string addressSource = port;
+            if (shape.InnerMask is int innerMask)
+            {
+                string innerConstant = Fresh(role + "_inner_mask_constant");
+                string innerAddress = Fresh(role + "_inner_masked_address");
+                nodes.Add(new HwConstantNode(innerConstant, new(32, HwSignedness.Signed),
+                    Convert.ToString(innerMask, 2).PadLeft(32, '0'), origin));
+                nodes.Add(new HwOperationNode(innerAddress, "and", [addressSource, innerConstant],
+                    new(32, HwSignedness.Signed), Origin: origin));
+                addressSource = innerAddress;
+            }
             if (shape.HasOffset)
             {
                 string offsetId = Fresh(role + "_offset_constant");
                 string addId = Fresh(role + "_offset_address");
                 nodes.Add(new HwConstantNode(offsetId, new(32, HwSignedness.Signed),
                     Convert.ToString((uint)shape.OffsetBits, 2).PadLeft(32, '0'), origin));
-                nodes.Add(new HwOperationNode(addId, "add", [port, offsetId],
+                nodes.Add(new HwOperationNode(addId, "add", [addressSource, offsetId],
                     new(32, HwSignedness.Signed), HwOverflowMode.Wrap, HwFaultSemantics.None, origin));
                 addressSource = addId;
             }

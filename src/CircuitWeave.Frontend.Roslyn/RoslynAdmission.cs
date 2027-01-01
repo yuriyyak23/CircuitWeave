@@ -163,8 +163,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             return matches.Length == 1 ? matches[0].OriginalDefinition : null;
         }
 
-        bool sourceSwitch = RequiresSourceSwitch(body, method);
-        bool useBehavioral = !RequiresDirectLowering(body, cancellationToken, retainSwitchTree: sourceSwitch);
+        bool tupleProjection = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out _);
+        bool sourceSwitch = tupleProjection || RequiresSourceSwitch(body, method);
+        bool useBehavioral = tupleProjection || !RequiresDirectLowering(body, cancellationToken, retainSwitchTree: sourceSwitch);
         Dictionary<IMethodSymbol, IOperation> ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
         RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
             .AnalyzeCore(method, body, cancellationToken, ResolveProjectSource, useBehavioral);
@@ -568,6 +569,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
     {
         // Roslyn's enclosing CFG does not contain a local function's body.
         // Keep the declaration on the source path and substitute its exact target.
+        if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out _))
+            return true;
         if (body is IBlockOperation block && block.Operations.Any(op => op is ILocalFunctionOperation))
             return true;
         // Keep linear table bodies on the source projection. An if statement
@@ -610,7 +613,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
     {
         if (graph.Blocks.Length > 66 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-            body is not IBlockOperation || OwnedScalarExpressions.SubstitutionBody(body, method, token) is null)
+            body is not IBlockOperation ||
+            (!RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out _) &&
+                OwnedScalarExpressions.SubstitutionBody(body, method, token) is null))
             return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
                 "Expected a bounded scalar source body with typed returns.");
         var built = new RoslynBehavioralScalarBuilder().Build(compilation, method, token, ownedExpressions);

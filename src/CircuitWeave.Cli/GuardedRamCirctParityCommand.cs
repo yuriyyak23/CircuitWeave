@@ -205,7 +205,8 @@ internal static class GuardedRamCirctParityCommand
                         p => GuardedRamCapturedState.Describe(stateProbe, p.Value, captures[p.Key], token),
                         StringComparer.Ordinal);
                     var enriched = JsonSerializer.SerializeToNode(response, JsonSerializerOptions.Web)!.AsObject();
-                    enriched["schema"] = "circuitweave.ram-guarded-circt-probe-parity-inspection/v2";
+                    enriched["schema"] = stateProbe.IntentProbe ? "circuitweave.ram-guarded-circt-probe-parity-inspection/v3"
+                        : "circuitweave.ram-guarded-circt-probe-parity-inspection/v2";
                     enriched["capturedBankState"] = JsonSerializer.SerializeToNode(state, JsonSerializerOptions.Web);
                     response = enriched;
                 }

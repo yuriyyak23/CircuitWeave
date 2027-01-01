@@ -553,11 +553,27 @@ internal static class OwnedScalarExpressions
                 pending.Push(extent);
                 continue;
             }
+            if (op is IPropertyReferenceOperation or IInvocationOperation &&
+                OwnedConstantLookup.TryFreshBoundedRectangularQuery(op, CancellationToken.None,
+                    out var extents, out _, out _))
+            {
+                foreach (IOperation dimension in extents.Reverse()) pending.Push(dimension);
+                continue;
+            }
             if (op is IArrayElementReferenceOperation read &&
                 OwnedConstantLookup.TryFreshBoundedRead(read, CancellationToken.None, out var readExtent))
             {
                 pending.Push(read.Indices[0]);
                 pending.Push(readExtent);
+                continue;
+            }
+            // Fresh initialized tables have no escaping storage. The existing
+            // binder proves every coordinate and every initializer word.
+            if (op is IArrayElementReferenceOperation tableRead &&
+                OwnedConstantLookup.Unwrap(tableRead.ArrayReference) is IArrayCreationOperation &&
+                OwnedConstantLookup.TryBind(tableRead, null, out _, out _, out _, out _, CancellationToken.None))
+            {
+                foreach (var index in tableRead.Indices) pending.Push(index);
                 continue;
             }
             // A fresh constant table with a proven row has no speculative load.

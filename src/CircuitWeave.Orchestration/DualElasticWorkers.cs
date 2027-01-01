@@ -39,6 +39,23 @@ public static class DualElasticWorkers
         return WrapCore(worker0, worker1, topModule, token, sameWorker: false);
     }
 
+    internal static bool HaveMatchingPortContracts(ElasticHandshakePlan first, ElasticHandshakePlan second)
+    {
+        if (first.Ports.IsDefaultOrEmpty || second.Ports.IsDefaultOrEmpty ||
+            first.Ports.Length > 64 || first.Ports.Length != second.Ports.Length ||
+            first.ResetPort != second.ResetPort)
+            return false;
+        var unmatched = new Dictionary<string, HwPortContract>(first.Ports.Length, StringComparer.Ordinal);
+        foreach (var port in first.Ports)
+            if (port is null || string.IsNullOrEmpty(port.Name) || !unmatched.TryAdd(port.Name, port))
+                return false;
+        foreach (var port in second.Ports)
+            if (port is null || string.IsNullOrEmpty(port.Name) ||
+                !unmatched.Remove(port.Name, out var expected) || expected != port)
+                return false;
+        return true;
+    }
+
     private static DualElasticCandidate WrapCore(ElasticPipelineCandidate worker0, ElasticPipelineCandidate worker1,
         string topModule, CancellationToken token, bool sameWorker)
     {
@@ -74,11 +91,13 @@ public static class DualElasticWorkers
             string[] modules = [plan0.WrapperModule, plan0.CoreModule, plan1.WrapperModule, plan1.CoreModule];
             if (modules.Distinct(StringComparer.Ordinal).Count() != modules.Length)
                 throw Refuse("The two issued workers must have distinct wrapper and core module names.");
-            if (!plan0.Ports.AsSpan().SequenceEqual(plan1.Ports.AsSpan()))
-                throw Refuse("The two issued workers must have identical ordered port contracts.");
+            if (!HaveMatchingPortContracts(plan0, plan1))
+                throw Refuse("The two issued workers must have identical port contracts by exact name.");
         }
         var plan = plan0;
 
+        // The first worker defines the external tuple and slot order. Child ports
+        // are wired by exact name and their complete contracts match on both workers.
         var ports = plan.Ports;
         if (ports.Any(p => !Identifier(p.Name) || p.Type.Width is < 1 or > 64 || p.Type.FourState ||
                 p.Direction == HwPortDirection.InOut || p.Type.Signedness == HwSignedness.Mixed) ||

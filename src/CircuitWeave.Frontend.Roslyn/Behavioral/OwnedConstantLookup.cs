@@ -97,7 +97,8 @@ internal static partial class OwnedConstantLookup
         if (source is IArrayCreationOperation fresh)
             return rowQuery
                 ? TryRowQuery(call, null, token, out _)
-                : IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _);
+                : IsTable(fresh) || TryFreshBoundedQuery(call, token, out _, out _) ||
+                    TryFreshBoundedRectangularQuery(call, token, out _, out _, out _);
         if (source is not ILocalReferenceOperation local ||
             call.SemanticModel is not { } model ||
             model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is not IMethodSymbol owner ||

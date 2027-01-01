@@ -87,11 +87,11 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
     /// <summary>Export the pinned, registered observer for a complete guarded RAM bank.</summary>
     public Task<CirctScalarCandidateArtifacts> EmitGuardedRamProbeCandidateAsync(
         HwValidatedDesign design, string workspace, string expectedHwirSha256, string expectedProbeMlirSha256,
-        int bank, int cells, CancellationToken cancellationToken = default, bool stateProbe = false) =>
+        int bank, int cells, CancellationToken cancellationToken = default, bool stateProbe = false, bool intentProbe = false) =>
         EmitCoreAsync(design, workspace, "firtool", null,
             expectedHwirSha256 ?? throw new ArgumentNullException(nameof(expectedHwirSha256)),
             expectedProbeMlirSha256 ?? throw new ArgumentNullException(nameof(expectedProbeMlirSha256)),
-            cancellationToken, (bank, cells), stateProbe: stateProbe);
+            cancellationToken, (bank, cells), stateProbe: stateProbe, intentProbe: intentProbe);
 
     /// <summary>Export the pinned fixed-pipeline core for an elastic candidate.</summary>
     public Task<CirctScalarCandidateArtifacts> EmitFixedPipelineCandidateAsync(
@@ -106,7 +106,7 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         HwValidatedDesign design, string workspace, string circtToolId,
         IReadOnlyDictionary<string, string>? environment, string? expectedHwirSha256, string? expectedMlirSha256,
         CancellationToken cancellationToken, (int Bank, int Cells)? probe = null, bool fixedPipeline = false,
-        bool stateProbe = false)
+        bool stateProbe = false, bool intentProbe = false)
     {
         bool clocked = expectedHwirSha256 is not null;
         ArgumentNullException.ThrowIfNull(bridge);
@@ -146,7 +146,7 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         HardwareMlirModule mlir;
         if (probe is { } guardedRam)
             mlir = clockedLowerer.LowerGuardedRamProbeToMlir(design, options, guardedRam.Bank,
-                guardedRam.Cells, cancellationToken, stateProbe);
+                guardedRam.Cells, cancellationToken, stateProbe, intentProbe);
         else if (clocked)
             mlir = clockedLowerer.LowerToMlir(design, options, cancellationToken);
         else

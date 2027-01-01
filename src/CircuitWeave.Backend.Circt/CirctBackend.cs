@@ -11,11 +11,11 @@ public sealed class CirctMlirLowerer : IHardwareMlirLowerer
 {
     /// <summary>Lower a bounded, emission-only observer of one guarded RAM bank.</summary>
     public HardwareMlirModule LowerGuardedRamProbeToMlir(HwValidatedDesign design, HardwareBackendOptions options,
-        int bank, int cells, CancellationToken token = default, bool stateProbe = false)
+        int bank, int cells, CancellationToken token = default, bool stateProbe = false, bool intentProbe = false)
     {
         ArgumentNullException.ThrowIfNull(design);
         ArgumentNullException.ThrowIfNull(options);
-        return new ClockedSeqCirctMlirLowerer().LowerGuardedRamProbeToMlir(design, options, bank, cells, token, stateProbe);
+        return new ClockedSeqCirctMlirLowerer().LowerGuardedRamProbeToMlir(design, options, bank, cells, token, stateProbe, intentProbe);
     }
 
     public HardwareMlirModule LowerToMlir(HwValidatedDesign design,

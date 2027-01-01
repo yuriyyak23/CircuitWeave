@@ -455,7 +455,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             }
             SourceMemorySsaReportV1 report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
                 cancellationToken, out ControlFlowGraph? graph, null, rootGraph, helpers: addressHelpers,
-                exactAddressMask: address => TryBindAddress(address, out _, out int mask, out _) ? mask : null);
+                exactAddressMask: address => TryBindAddress(address, out _, out int mask, out _, out _) ? mask : null);
             if (!report.Analysis.Accepted || graph is null)
                 return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
@@ -541,9 +541,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 writeElement.Type?.SpecialType != SpecialType.System_Byte ||
                 readElement.Indices is not [var readIndexExpression] || writeElement.Indices is not [var writeIndexExpression])
                 return Refuse("RAM controls or indices are ambiguous or do not preserve byte values.", source.Path);
-            if (!TryBindAddress(readIndexExpression, out IParameterSymbol? readAddress, out int readMask, out int readOffset))
+            if (!TryBindAddress(readIndexExpression, out IParameterSymbol? readAddress, out int readMask, out int readOffset, out int? readInnerMask))
                 return AddressRefusal(readIndexExpression);
-            if (!TryBindAddress(writeIndexExpression, out IParameterSymbol? writeAddress, out int writeMask, out int writeOffset))
+            if (!TryBindAddress(writeIndexExpression, out IParameterSymbol? writeAddress, out int writeMask, out int writeOffset, out int? writeInnerMask))
                 return AddressRefusal(writeIndexExpression);
             if (SymbolEqualityComparer.Default.Equals(readAddress, writeAddress))
                 return Refuse("RAM read and write addresses require distinct input formals.", source.Path);
@@ -613,9 +613,18 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 argumentIds.Add(parameter, id);
                 instructions.Add(new(id, BehavioralOpcode.Argument, [], type, null, birOrigin, i));
             }
-            string Address(IParameterSymbol parameter, int mask, int offset, string role)
+            string Address(IParameterSymbol parameter, int mask, int offset, int? innerMask, string role)
             {
                 string input = argumentIds[parameter];
+                if (innerMask is int inner)
+                {
+                    string innerLiteral = role + "_inner_mask";
+                    string narrowed = role + "_inner_address";
+                    instructions.Add(new(innerLiteral, BehavioralOpcode.Constant, [], intType, inner, birOrigin));
+                    instructions.Add(new(narrowed, BehavioralOpcode.BitwiseAnd, [input, innerLiteral], intType,
+                        null, birOrigin) { EffectOrder = order++ });
+                    input = narrowed;
+                }
                 if (offset != 0)
                 {
                     string offsetLiteral = role + "_offset";
@@ -633,8 +642,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     [input, literal], intType, null, birOrigin) { EffectOrder = order++ });
                 return address;
             }
-            string readIndex = Address(readAddress!, readMask, readOffset, "read");
-            string writeIndex = Address(writeAddress!, writeMask, writeOffset, "write");
+            string readIndex = Address(readAddress!, readMask, readOffset, readInnerMask, "read");
+            string writeIndex = Address(writeAddress!, writeMask, writeOffset, writeInnerMask, "write");
             BehavioralMemoryRegionTarget memoryTarget = new BehavioralMemoryRegionTarget(view.Id, region.Id, byteType, depth, 0, 0)
             {
                 InitialElements = initialBytes.ToArray().Select(value => (ulong)value).ToImmutableArray(),
@@ -762,23 +771,74 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
 
             HwValidationResult AddressRefusal(IOperation index) =>
-                Refuse("RAM index requires one signed Int32 input, an optional wrapping constant offset before masking, and an in-range mask.",
+                Refuse("RAM index requires one signed Int32 input and an in-range final mask. An inner mask before signed arithmetic requires a constant offset proven not to overflow.",
                     source.Path, index.Syntax.SpanStart, index.Syntax.Span.Length);
 
-            bool TryBindAddress(IOperation index, out IParameterSymbol? address, out int mask, out int offset)
+            bool TryBindAddress(IOperation index, out IParameterSymbol? address, out int mask, out int offset, out int? innerMask)
             {
                 address = null;
                 mask = -1;
                 offset = 0;
+                innerMask = null;
                 if (TryMaskedAddress(index, (ulong)depth, out address, out mask) &&
                     integers.Contains(address, SymbolEqualityComparer.Default)) return true;
+                // Preserve the inner mask before applying the signed offset.
+                // The intermediate range [0, inner] must fit after the offset,
+                // even when the source explicitly enables overflow checks.
+                IOperation expression = index;
+                IParameterSymbol? callerInput = null;
+                IParameterSymbol? helperInput = null;
+                if (OwnedConstantLookup.Unwrap(index) is IInvocationOperation
+                    {
+                        Instance: null, Arguments: [{ Parameter: { } formalInput, Value: { } actual }]
+                    } call && addressHelpers is not null &&
+                    addressHelpers.TryGetValue(call.TargetMethod, out var helper))
+                {
+                    if (OwnedConstantLookup.Unwrap(actual) is IParameterReferenceOperation reference &&
+                        integers.Contains(reference.Parameter, SymbolEqualityComparer.Default) &&
+                        (helper is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } returned }] }
+                            ? returned : helper is not IBlockOperation ? helper : null) is { } helperExpression)
+                    {
+                        callerInput = reference.Parameter;
+                        helperInput = formalInput;
+                        expression = helperExpression;
+                    }
+                }
+                IOperation core = expression;
+                if (TryStripAddressMasks(ref core, out int outer) && outer >= 0 && outer < depth &&
+                    core is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract,
+                        OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } arithmetic)
+                {
+                    IOperation value = arithmetic.LeftOperand;
+                    IOperation constant = arithmetic.RightOperand;
+                    bool subtract = arithmetic.OperatorKind == BinaryOperatorKind.Subtract;
+                    if (!subtract && value.ConstantValue.HasValue) (value, constant) = (constant, value);
+                    if (constant.ConstantValue is { HasValue: true, Value: int literal } && IsLiteralMask(constant) &&
+                        TryMaskedAddress(value, (ulong)depth, out var input, out int inner) &&
+                        (helperInput is null ? integers.Contains(input, SymbolEqualityComparer.Default) :
+                            SymbolEqualityComparer.Default.Equals(input, helperInput)))
+                    {
+                        long signedOffset = subtract ? -(long)literal : literal;
+                        if (signedOffset != 0 && signedOffset >= int.MinValue && signedOffset <= int.MaxValue - inner)
+                        {
+                            address = callerInput ?? input;
+                            mask = outer;
+                            offset = (int)signedOffset;
+                            innerMask = inner;
+                            if (!subtract && signedOffset > 0) return true;
+                        }
+                    }
+                }
                 int remaining = 128;
+                // Retain the old canonical address when it already proved the
+                // same signed source. Keep the explicit inner mask otherwise.
                 if (Summarize(index, 0, null) is not { Formal: { } formal, Bits: var bits, Offset: var delta, UnknownBits: 0 } ||
                     bits < 0 || bits >= depth || !integers.Contains(formal, SymbolEqualityComparer.Default))
-                    return false;
+                    return innerMask.HasValue;
                 address = formal;
                 mask = bits;
                 offset = delta;
+                innerMask = null;
                 return true;
 
                 RamAddressWord? Summarize(IOperation value, int nesting, Dictionary<ISymbol, RamAddressWord>? frame)
