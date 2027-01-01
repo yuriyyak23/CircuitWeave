@@ -189,7 +189,7 @@ public sealed partial class CSharpHlsCompileService
             return policyRefusal;
         if (optional.Values.Any(value => value is null))
             return new(CompilerOutcome.Refused, "Missing option value.", true);
-        if (optional.Keys.Any(key => key is not ("--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
+        if (optional.Keys.Any(key => key is not ("--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-pair-vectors" or "--ram-pair-vectors-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--clocked-firtool" or "--expected-hwir-sha256" or "--expected-mlir-sha256" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
                     "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
@@ -515,7 +515,15 @@ public sealed partial class CSharpHlsCompileService
             (temporalEdges is not (>= 4 and <= 18) || optional.GetValueOrDefault("--architecture") != "temporal" ||
              optional.GetValueOrDefault("--stop-after") != "hwir" || optional.ContainsKey("--architecture-unit")))
             return new(CompilerOutcome.Refused, "Invalid architecture search scope, priorities or bounds.", true);
-        bool guardedRamReplay = format == "ram-guarded-pair-replay-v1";
+        bool guardedRamRtlPlan = format == "ram-guarded-pair-rtl-plan-v1";
+        bool guardedRamTrace = guardedRamRtlPlan || format == "ram-guarded-pair-trace-v1";
+        bool guardedRamReplay = guardedRamTrace || format == "ram-guarded-pair-replay-v1";
+        if (guardedRamTrace != optional.ContainsKey("--ram-pair-vectors") ||
+            guardedRamTrace != optional.ContainsKey("--ram-pair-vectors-sha256") ||
+            guardedRamTrace && (string.IsNullOrWhiteSpace(optional.GetValueOrDefault("--ram-pair-vectors")) ||
+                optional.GetValueOrDefault("--ram-pair-vectors-sha256") is not { Length: 64 } vectorPin ||
+                !vectorPin.All(char.IsAsciiHexDigitLower)))
+            return new(CompilerOutcome.Refused, "Guarded RAM trace requires an exclusive vectors path and lowercase SHA-256 pin.", true);
         if (guardedRamReplay != optional.ContainsKey("--ram-pair-pins") ||
             guardedRamReplay != optional.ContainsKey("--ram-pair-pins-sha256") ||
             guardedRamReplay && (optional.GetValueOrDefault("--architecture") != "temporal" ||
@@ -526,6 +534,7 @@ public sealed partial class CSharpHlsCompileService
                     (CSharpHlsProduceCommand.SnapshotBoundMemoryBirFormat or CSharpHlsProduceCommand.FrontendPinnedMemoryBirFormat) ||
                 optional.Keys.Any(k => k is not ("--result-format" or "--architecture" or "--clocked-rtl" or
                     "--stop-after" or "--stage-store" or "--memory-bir-format" or "--ram-pair-pins" or "--ram-pair-pins-sha256" or
+                    "--ram-pair-vectors" or "--ram-pair-vectors-sha256" or
                     "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--snapshot-input" or
                     "--capture-receipt" or "--capture-receipt-sha256"))))
             return new(CompilerOutcome.Refused, "Guarded RAM pair replay requires a pinned pair, snapshot-bound BIR store and CandidateOnly RTL stop.", true);
@@ -886,7 +895,8 @@ public sealed partial class CSharpHlsCompileService
                 if (guardedRamReplay)
                     return await ReplayGuardedRamPairAsync(domain, memory, checkpointStore!,
                         optional["--ram-pair-pins"], optional["--ram-pair-pins-sha256"],
-                        requestSha256, parsed.SnapshotDigest!).ConfigureAwait(false);
+                        requestSha256, parsed.SnapshotDigest!, optional.GetValueOrDefault("--ram-pair-vectors"),
+                        optional.GetValueOrDefault("--ram-pair-vectors-sha256"), guardedRamRtlPlan).ConfigureAwait(false);
                 if (writeback)
                 {
                     string parentHwirCheckpoint = stageResume!.ToLowerInvariant();
@@ -1211,84 +1221,11 @@ public sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("Incomplete transition stage.");
                 if (clockedMlir)
                 {
-                    var design = candidate.OpenDesign();
-                    var mlir = new CirctMlirLowerer().LowerToMlir(design,
-                        new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>()), _token);
-                    if (clockedExport)
-                    {
-                        if (optional["--expected-hwir-sha256"].ToLowerInvariant() != candidate.HwirSha256 ||
-                            optional["--expected-mlir-sha256"].ToLowerInvariant() != mlir.ContentDigest)
-                            throw new InvalidDataException("Clocked export requires the previously inspected HWIR and MLIR pins.");
-                        if (!OperatingSystem.IsLinux() ||
-                            request.Toolchain.CirctExecutablePath is not { } executable ||
-                            executable != optional["--clocked-firtool"] ||
-                            request.Toolchain.CirctExecutableSha256 != CirctScalarCandidateEmitter.QualifiedExecutableSha256)
-                            throw new InvalidDataException("Clocked export requires the same qualified firtool path and SHA in the pinned request.");
-                        var bridge = new PinnedProcessToolBridge([new PinnedTool("firtool", executable,
-                            CirctScalarCandidateEmitter.QualifiedExecutableSha256)]);
-                        // Give each export an exclusive directory even for simultaneous identical requests.
-                        string work = Path.Combine(Path.GetFullPath(inputSpec.Workspace), "cw-clocked-" + Guid.NewGuid().ToString("N"));
-                        Directory.CreateDirectory(work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                        CirctScalarCandidateArtifacts export;
-                        try
-                        {
-                            export = await new CirctScalarCandidateEmitter(bridge)
-                                .EmitClockedCandidateAsync(design, work, candidate.HwirSha256, mlir.ContentDigest, _token)
-                                .ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            Directory.Delete(work, recursive: false);
-                        }
-                        _token.ThrowIfCancellationRequested();
-                        if (export.CanonicalHwirSha256 != design.CanonicalDigest ||
-                            export.MlirSha256 != mlir.ContentDigest || export.MlirText != mlir.Text ||
-                            export.VersionToolAudit is null || export.ExportToolAudit is null)
-                            throw new InvalidDataException("Unbound clocked CIRCT export.");
-                        var exportPayload = new
-                        {
-                            schema = clockedAuditedExport ? "circuitweave.clocked-circt-sv-result/v2" :
-                                "circuitweave.clocked-circt-sv-result/v1",
-                            status = "CandidateOnly",
-                            transitionResult.Invocation, transitionResult.RequestSha256, transitionResult.SnapshotSha256,
-                            producerImageSha256, producerSourceSnapshotSha256,
-                            candidate.HwirSha256, hwirBytes = candidate.CopyHwir(), design.CanonicalDigest,
-                            inputRequestSha256 = requestSha256, inputSnapshotSha256 = parsed.SnapshotDigest,
-                            export.ModuleName, export.MlirText, export.MlirSha256,
-                            nativeRtlBytes = candidate.CopyRtl(), candidate.RtlSha256,
-                            circtRtlBytes = System.Text.Encoding.UTF8.GetBytes(export.SystemVerilogText),
-                            export.SystemVerilogSha256, export.CirctExecutableSha256,
-                            release = CirctScalarCandidateEmitter.QualifiedRelease,
-                            export.VersionToolAudit, export.ExportToolAudit,
-                            publication = "NotRun", verification = "NotRun"
-                        };
-                        string result;
-                        if (clockedAuditedExport)
-                        {
-                            var document = JsonSerializer.SerializeToNode(exportPayload, JsonSerializerOptions.Web)!.AsObject();
-                            document["firtoolPath"] = executable;
-                            document["firtoolWorkingDirectory"] = work;
-                            document["firtoolVersionStdout"] = export.FirtoolVersionStdout;
-                            result = document.ToJsonString(JsonSerializerOptions.Web);
-                            if (Encoding.UTF8.GetByteCount(result) > 8 * 1024 * 1024)
-                                throw new InvalidDataException("Clocked export exceeds the parity reader limit.");
-                            using var encoded = JsonDocument.Parse(result);
-                            _ = ClockedParityExport.Open(encoded.RootElement);
-                            _token.ThrowIfCancellationRequested();
-                        }
-                        else
-                            result = JsonSerializer.Serialize(exportPayload, JsonSerializerOptions.Web);
-                        return new(CompilerOutcome.CandidateOnly, result) { TransitionStage = transitionResult };
-                    }
-                    string inspection = JsonSerializer.Serialize(new
-                    {
-                        schema = "circuitweave.clocked-mlir-result/v1", status = "CandidateOnly",
-                        transitionResult.Invocation, transitionResult.RequestSha256, transitionResult.SnapshotSha256,
-                        transitionResult.HwirSha256, hwirBytes = candidate.CopyHwir(),
-                        mlir.Text, mlir.ContentDigest, nativeRtlBytes = candidate.CopyRtl(), candidate.RtlSha256,
-                        verification = "NotRun", publication = "NotRun"
-                    }, JsonSerializerOptions.Web);
-                    return new(CompilerOutcome.CandidateOnly, inspection) { TransitionStage = transitionResult };
+                    string result = await ClockedResultAsync(transitionResult, candidate, request, requestSha256,
+                        parsed.SnapshotDigest!, producerImageSha256, producerSourceSnapshotSha256,
+                        inputSpec.Workspace, optional, clockedExport, clockedAuditedExport, null, _token)
+                        .ConfigureAwait(false);
+                    return new(CompilerOutcome.CandidateOnly, result) { TransitionStage = transitionResult };
                 }
                 string payload = JsonSerializer.Serialize(new
                 {

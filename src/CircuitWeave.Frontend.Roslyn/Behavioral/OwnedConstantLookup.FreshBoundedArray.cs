@@ -66,6 +66,57 @@ internal static partial class OwnedConstantLookup
             TryFreshBoundedExtent(receiver, token, out extent, out _);
     }
 
+    // Only the immediate shape of the framework empty array is observable here.
+    // A stored or escaping array is outside this scalar projection.
+    internal static bool TryEmptyArrayQuery(IOperation operation, out BoundedArrayQuery query)
+    {
+        query = default;
+        return TryBoundedArrayQuery(operation, out var receiver, out query) &&
+            receiver is IInvocationOperation invocation && IsFrameworkEmptyArray(invocation);
+    }
+
+    internal static bool IsOwnedEmptyArrayCall(IInvocationOperation invocation)
+    {
+        if (!IsFrameworkEmptyArray(invocation)) return false;
+        IOperation receiver = invocation;
+        while (receiver.Parent is IParenthesizedOperation parentheses) receiver = parentheses;
+        return receiver.Parent is { } query && TryEmptyArrayQuery(query, out _) &&
+            TryBoundedArrayQuery(query, out var exactReceiver, out _) && ReferenceEquals(exactReceiver, invocation);
+    }
+
+    // A semantic-model query for a syntax node need not return the same operation
+    // tree as a query for its parent. Match the exact source receiver across trees.
+    internal static bool IsOwnedEmptyArraySyntax(SemanticModel model, InvocationExpressionSyntax syntax,
+        CancellationToken token)
+    {
+        if (!(syntax.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Empty" } or
+                GenericNameSyntax { Identifier.ValueText: "Empty" }) ||
+            model.GetOperation(syntax, token) is not IInvocationOperation invocation ||
+            !IsFrameworkEmptyArray(invocation)) return false;
+        ExpressionSyntax receiver = syntax;
+        while (receiver.Parent is ParenthesizedExpressionSyntax parentheses) receiver = parentheses;
+        if (receiver.Parent is not MemberAccessExpressionSyntax member || member.Expression != receiver)
+            return false;
+        SyntaxNode querySyntax = member.Parent is InvocationExpressionSyntax call && call.Expression == member
+            ? call : member;
+        return model.GetOperation(querySyntax, token) is { } query && TryEmptyArrayQuery(query, out _) &&
+            TryBoundedArrayQuery(query, out var exactReceiver, out _) &&
+            exactReceiver.Syntax.SyntaxTree == syntax.SyntaxTree && exactReceiver.Syntax.Span == syntax.Span;
+    }
+
+    private static bool IsFrameworkEmptyArray(IInvocationOperation invocation)
+    {
+        if (invocation.Instance is not null || !invocation.Arguments.IsEmpty ||
+            invocation.TargetMethod is not { IsStatic: true, MethodKind: MethodKind.Ordinary, Name: "Empty",
+                Arity: 1, ContainingType.SpecialType: SpecialType.System_Array,
+                TypeArguments: [var element], ReturnType: IArrayTypeSymbol { IsSZArray: true, Rank: 1 } array } method ||
+            RoslynBehavioralScalarBuilder.ScalarType(element) is null ||
+            !SymbolEqualityComparer.Default.Equals(array.ElementType, element))
+            return false;
+        return method.ContainingType.GetMembers("Empty").OfType<IMethodSymbol>().Any(candidate =>
+            SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, method.OriginalDefinition));
+    }
+
     internal static bool TryFreshBoundedRead(IArrayElementReferenceOperation read,
         CancellationToken token, out IOperation extent)
     {
@@ -124,12 +175,18 @@ internal static partial class OwnedConstantLookup
         if (Unwrap(receiver) is not IArrayCreationOperation
             {
                 Type: IArrayTypeSymbol { IsSZArray: true, Rank: 1 } array,
-                Initializer: null, DimensionSizes: [var dimension]
-            } ||
+                DimensionSizes: [var dimension]
+            } creation ||
             RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
-            dimension.Type?.SpecialType != SpecialType.System_Int32 || dimension.ConstantValue.HasValue)
+            dimension.Type?.SpecialType != SpecialType.System_Int32 ||
+            dimension.ConstantValue is { HasValue: true, Value: not 0 } ||
+            creation.Initializer is not null &&
+                (creation.Initializer.ElementValues.Length != 0 ||
+                 dimension.ConstantValue is not { HasValue: true, Value: 0 }))
             return false;
 
+        // An empty initializer contributes no evaluations. Only its exact constant
+        // zero extent may be projected, so nonempty tables retain their own path.
         int budget = 2048;
         if (!TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
             bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)

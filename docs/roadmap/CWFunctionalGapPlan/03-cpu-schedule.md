@@ -59,6 +59,12 @@ Core Semantic и Scheduling владеют одной схемой HWIR и по�
 
 План `circuitweave.live-cpu-step-bus-plan/v1` строится из фактической трассы HWIR. Первый фронт выполняет reset, disabled edge удерживает состояние. При пропуске, неподдержанном или лишнем ответе проверяются sticky fault, отсутствие записи и retirement, повторный start в fault и восстановление через reset. Отдельно проверяется повторный старт после cooldown. Недостижимый fault probe получает отказ. До 4096 фронтов дают до 8191 samples с низким уровнем между фронтами. План содержит native SV bytes и SHA, pins HWIR, plan, clock, harness и inert driver. Source scope `HWIR-derived` ограничивает происхождение ожидаемых Q. Независимые RTL-наблюдения и запуск EXT03 остаются NotRun. Владелец CPU предоставляет закреплённый request и независимые ожидания, Host/Linux — утверждённые инструменты и захваты. [План](../../../src/CircuitWeave.Cli/LiveCpuStepBusPlan.cs) · [Повтор](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#t29rw48--live-step-bus-plan-v1).
 
+### T29/RW48 · Busy start
+
+`pipeline preview-cpu-step --step-bus-plan busy-start` удерживает `start=1` на каждом активном фронте STA и NOP. Replay сопоставляет все наблюдаемые регистры с переходом при `start=0` из того же состояния и с тем же ответом памяти, отдельно для disabled и enabled. В образ памяти попадает только реальная принятая запись. На каждом такте cooldown отключённый фронт удерживает регистры, включая импульс retirement, а разрешённый уменьшает gap ровно на один. При нулевом gap ещё один разрешённый фронт со снятым start проверяет, что контроллер не поставил повторный запуск в очередь. Следующая явная команда начинает один fetch с архитектурного PC.
+
+Штатный reader `pipeline inspect-cpu-step-rtl` повторяет профиль по закреплённому Host profile и сверяет прежние pins и samples. Лимит 4096 фронтов сохраняется. SourceReviewed, внешний обмен NotRun. CPU/Host владеет ordinary request и независимыми STA/NOP ожиданиями, владелец цели закрепляет серийный календарь, Host/Linux предоставляет независимый захват. [Очередь](../../TEST_TODO.md#t29rw48--busy-start).
+
 ## T29/RW48 · Live Step EXT03 capture v1
 
 `pipeline inspect-cpu-step-rtl --request <absolute-json> --request-sha256 <pin> --cpu-input <absolute-json> --cpu-input-sha256 <pin> --host-profile <absolute-json> --host-profile-sha256 <pin> --rtl-capture <absolute-json> --rtl-capture-sha256 <pin>` холодно проверяет одну native RTL ветвь. Четыре файла закрепляются внешними SHA-256. Core повторно строит исходный HWIR и план из request и CPU input, сверяет контекст попытки, snapshot, ожидания и pins артефактов. Результат `circuitweave.live-cpu-step-rtl-inspection/v1` имеет статус CandidateOnly.
@@ -66,6 +72,20 @@ Core Semantic и Scheduling владеют одной схемой HWIR и по�
 Host предоставляет `circuitweave.live-cpu-step-host/v1` с AttemptId, pins request, CPU input, snapshot, expectations, HWIR, native RTL, plan и clock, профилем шины, рабочим каталогом и путями и pins iverilog/vvp. `CaptureLiveCpuStepRtlAsync` принимает approved IHardwareToolBridge на Linux. В рабочем каталоге Host размещает точные `step.cs` и `candidate.sv`. Провайдер получает восстановленный план и проверяет исходник и RTL. Параметры инструментов, версии, fingerprints, harness, driver и фронты сверяются при открытии наблюдения.
 
 Receipt `circuitweave.live-cpu-step-rtl-capture/v1` сохраняет hostProfileSha256 и полное observation EXT03. Host profile ограничен 8 KiB, receipt — 16 MiB и 160 000 JSON tokens. Профиль допускает до 4096 фронтов и 8191 samples. Ожидаемые Q имеют источник HWIR-derived, архитектурные эффекты сверяются с закреплёнными ожиданиями CPU. SourceReviewed, Release CLI BuildConfirmed. Реальный Linux запуск и холодное чтение capture остаются NotRun. Host/Linux владеет custody и утверждёнными инструментами, владелец CPU — исходным request и независимыми ожиданиями. [Host entry](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.LiveCpuStepRtl.cs) · [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#t29rw48--live-step-ext03-capture-v1).
+
+## T29/RW48 · Live Step CIRCT v1
+
+`pipeline inspect-cpu-step-mlir` использует закреплённые request, CPU input и `--step-bus-plan`. Команда `pipeline export-cpu-step-circt` повторяет подготовку Step и проверяет ожидаемые SHA HWIR, MLIR и bus plan перед Linux firtool export. `pipeline inspect-cpu-step-circt` холодно открывает закреплённый export, пересоздаёт Step и сверяет attempt, профиль, pins входа, план, HWIR и native RTL. Результат CandidateOnly. Поддержанные bus profiles, включая `busy-start`, используют один контекст `circuitweave.live-step-circt-context/v1`.
+
+SourceReviewed, внешний экспорт и проверка parity NotRun. CPU/Host предоставляет закреплённый запрос и независимые ожидания, Host/Linux утверждает firtool и workspace. [CLI](../../../src/CircuitWeave.Cli/CpuStepCirctCommand.cs) · [Очередь](../../TEST_TODO.md#t29rw48--live-step-circt-v1).
+
+Профиль `parity-reset` проверяет reset с enable, fetch, hold с `start=0`, disabled reset и штатный запуск. Для него холодный `inspect-cpu-step-circt` требует `--expected <absolute-json> --expected-sha256 <pin>` с независимым `circuitweave.clocked-expectations/v1`. Профили без reset-пробы допускают открытие без таблицы со статусом expectations NotRun. При её передаче все фронты должны совпасть с планом. SourceReviewed, внешнее исполнение NotRun.
+
+Профиль `reset-stale-fetch` требует положительную latency памяти. Reset отменяет ожидающий fetch на слоте ответа, после чего replay проверяет поведение запоздалого ответа. Для `parity-reset` и `reset-stale-fetch` cold inspect требует независимые expected pins. `pipeline reopen-cpu-step-parity` всегда принимает закреплённые expectations, Host profile и парный receipt. SourceReviewed, запуск NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1).
+
+## T29/RW48 · Live Step store stall
+
+`pipeline preview-cpu-step --step-bus-plan store-stall` удерживает активный STA store на двух disabled edges с изменёнными входами. Replay проверяет сохранение выходов, принимает запись на разрешённом фронте и удерживает состояние после записи. Сверка образа и retirement выполняется штатным replay. `inspect-cpu-step-circt` требует независимые `--expected` и `--expected-sha256` для этого профиля. SourceReviewed, внешнее исполнение и parity NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-store-stall).
 
 ## C593 · RW-47/T28 · оси сравнения v3
 

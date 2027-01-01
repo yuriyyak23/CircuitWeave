@@ -16,8 +16,20 @@ Core отвечает за контракт шины, адаптер и пров
 
 SourceReviewed, Release CLI BuildConfirmed. Независимое исполнение EXT03 NotRun. Для сквозного результата нужны закреплённые CPU request и image, target latency/port profile, Host pins инструментов и независимый oracle ошибки. Это остаётся STA/NOP fault profile, не добавляет новый интерфейс памяти. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Host reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--late-high-response).
 
+## FG-12/T29 · Повторный запуск
+
+Профиль `busy-start` проверяет одинаковые запросы и retirement при удержанном start во время активной инструкции. После завершения отключённые фронты сохраняют оставшееся время резервирования ресурсов. При исчерпании gap контроллер ждёт нового разрешённого запуска. Обычный Host reader реконструирует этот план по тем же полям v1. SourceReviewed, независимое исполнение NotRun. [Фаза 03](03-cpu-schedule.md#t29rw48--busy-start) · [Очередь](../../TEST_TODO.md#t29rw48--busy-start).
+
 ## FG-12/T29 · Ответ после записи
 
 `pipeline preview-cpu-step --step-bus-plan post-store-response` расширяет STA/NOP fault profiles. После принятой первой записи STA replay до retirement ждёт следующий enabled edge и подаёт старое значение старшего байта с `response_valid=1`, когда активного запроса памяти уже нет. Все поля HWIR сравниваются с чистым переходом на том же фронте. Затем проверяются плановый retirement и архитектурный образ. Запоздалый ответ не должен менять принятую запись, образ или retirement.
 
 Профиль использует прежние схемы T29 bus plan и Host reader. SourceReviewed, Release CLI BuildConfirmed. Внешнее исполнение остаётся NotRun до появления закреплённых CPU входов, target timing и Host tool/custody. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response).
+
+## T29/RW48 · Store stall
+
+Для `store-stall` холодный `inspect-cpu-step-circt` также требует независимые `--expected` и `--expected-sha256`. Replay удерживает запрос записи при изменении start и ответа на двух отключённых фронтах, затем проверяет состояние после принятой записи. `reopen-cpu-step-parity` связывает обе трассы с закреплёнными ожиданиями и Host profile. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-store-stall).
+
+## T29/RW48 · Reset with stale fetch
+
+`pipeline preview-cpu-step --step-bus-plan reset-stale-fetch` требует положительную latency памяти. Fetch остаётся в ожидании при stall. Enabled reset отменяет его на слоте ответа, затем replay проверяет запоздалый ответ и дальнейший запуск. Для cold inspect нужны независимые `--expected` и `--expected-sha256`. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1).

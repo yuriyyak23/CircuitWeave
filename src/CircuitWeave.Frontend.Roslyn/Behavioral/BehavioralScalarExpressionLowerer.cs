@@ -70,6 +70,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
+            case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
+                OwnedConstantLookup.TryEmptyArrayQuery(operation, out var emptyQuery):
+                int emptyValue = emptyQuery switch
+                {
+                    OwnedConstantLookup.BoundedArrayQuery.Rank => 1,
+                    OwnedConstantLookup.BoundedArrayQuery.UpperBound => -1,
+                    _ => 0
+                };
+                return emit(BehavioralOpcode.Constant, [], type, operation, emptyValue, null, null);
             case IPropertyReferenceOperation or IInvocationOperation
                 when loadMemory is null &&
                     OwnedConstantLookup.TryBoundedArrayQuery(operation, out var localZeroShapeReceiver,

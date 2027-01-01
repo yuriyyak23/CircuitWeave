@@ -27,7 +27,8 @@ public static class LiveCpuStepReplay
     }
 
     public static bool SupportsBusProfile(string? profile) => profile is
-        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start";
+        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
+        or "reset-stale-fetch" or "store-stall";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -76,7 +77,6 @@ public static class LiveCpuStepReplay
         bool recording = profile is not null;
         bool capturedProbe = false;
         bool busyStart = profile == "busy-start";
-        int busyStartFrames = 0;
         ImmutableDictionary<string, ulong> Evaluate(IReadOnlyDictionary<string, ulong> busInputs,
             bool enabled, bool reset, IReadOnlyDictionary<string, ulong> prior)
         {
@@ -96,6 +96,75 @@ public static class LiveCpuStepReplay
 
         state = Evaluate(inputs, enabled: false, reset: true, state);
         var resetState = state;
+        if (profile is "parity-reset" or "store-stall")
+        {
+            // Exercise both reset priorities on a pending read before the first
+            // architectural frame. No response is consumed or store issued.
+            inputs["start"] = 1;
+            var priority = Evaluate(inputs, enabled: true, reset: true, state);
+            Require(SameOutputs(priority, resetState), "Reset did not dominate start.");
+            state = Evaluate(inputs, enabled: true, reset: false, priority);
+            Require(state["request"] == 1 && state["write"] == 0 && state["address"] == resetState["pc"] &&
+                state["retired"] == 0 && state["fault"] == 0, "Expected one fetch before reset.");
+            inputs["start"] = 0;
+            Hold();
+            state = Evaluate(inputs, enabled: false, reset: true, state);
+            Require(SameOutputs(state, resetState), "Disabled reset did not cancel the pending fetch.");
+            capturedProbe = profile == "parity-reset";
+        }
+        if (profile == "reset-stale-fetch")
+        {
+            Require(latency > 0, "A cancelled outstanding fetch requires positive memory latency.");
+            inputs["start"] = 1;
+            var issued = Evaluate(inputs, enabled: true, reset: false, state);
+            Require(issued["request"] == 1 && issued["write"] == 0 && issued["address"] == resetState["pc"],
+                "Expected a fetch before cancellation.");
+            inputs["start"] = 0;
+            // The memory accepts the request here and retains its response across reset.
+            var pending = Evaluate(inputs, enabled: true, reset: false, issued);
+            Require(pending["phase"] == 2 && pending["request"] == 0 && pending["fault"] == 0 &&
+                pending["retired"] == 0 && pending["write"] == 0 &&
+                pending["pc"] == resetState["pc"], "Fetch did not remain pending before reset.");
+            inputs["start"] = 1;
+            var stalled = Evaluate(inputs, enabled: false, reset: false, pending);
+            Require(SameOutputs(stalled, pending), "Pending fetch changed while start was held under stall.");
+            inputs["start"] = 0;
+            // Keep the response outstanding until its scheduled edge, counting
+            // only enabled slots. Reset wins on the slot where data was due.
+            var waiting = stalled;
+            for (int slot = 1; slot < latency; slot++)
+            {
+                waiting = Evaluate(inputs, enabled: true, reset: false, waiting);
+                Require(waiting["phase"] == (ulong)slot + 2 && waiting["request"] == 0 &&
+                    waiting["write"] == 0 && waiting["retired"] == 0 && waiting["fault"] == 0 &&
+                    waiting["pc"] == resetState["pc"], "Cancelled fetch advanced before its response.");
+            }
+            var cancelled = Evaluate(inputs, enabled: true, reset: true, waiting);
+            Require(SameOutputs(cancelled, resetState), "Enabled reset did not cancel the fetch.");
+            var cleanHeld = graph.Evaluate(cancelled, inputs, enabled: false, reset: false, token);
+            var clean = graph.Evaluate(cancelled, inputs, enabled: true, reset: false, token);
+            inputs["response_valid"] = 1;
+            inputs["read_data"] = image[checked((ushort)issued["address"])];
+            var held = Evaluate(inputs, enabled: false, reset: false, cancelled);
+            Require(SameOutputs(held, cleanHeld) && SameOutputs(held, cancelled),
+                "Stale fetch response changed disabled state.");
+            var ignored = Evaluate(inputs, enabled: true, reset: false, cancelled);
+            Require(SameOutputs(ignored, clean) && ignored["request"] == 0 && ignored["write"] == 0 &&
+                ignored["retired"] == 0 && ignored["fault"] == 0,
+                "Stale fetch response affected the reset controller.");
+            inputs["response_valid"] = inputs["read_data"] = 0;
+            inputs["start"] = 1;
+            var restarted = Evaluate(inputs, enabled: true, reset: false, ignored);
+            Require(restarted["request"] == 1 && restarted["write"] == 0 && restarted["retired"] == 0 &&
+                restarted["fault"] == 0 && restarted["address"] == resetState["pc"] && restarted["ordinal"] == 0,
+                "Step did not restart after the stale fetch response.");
+            inputs["start"] = 0;
+            var restartHold = Evaluate(inputs, enabled: false, reset: false, restarted);
+            Require(SameOutputs(restartHold, restarted), "Restarted fetch changed during hold.");
+            state = Evaluate(inputs, enabled: false, reset: true, restartHold);
+            Require(SameOutputs(state, resetState), "Reset after the fetch probe did not restore the initial state.");
+            capturedProbe = true;
+        }
         ImmutableDictionary<string, ulong> Hold()
         {
             var held = Evaluate(inputs, enabled: false, reset: false, state);
@@ -188,6 +257,7 @@ public static class LiveCpuStepReplay
             inputs["start"] = 1;
             for (int wait = 0; i > 0 && wait < cooldown; wait++)
             {
+                if (busyStart) Hold();
                 state = Evaluate(inputs, enabled: true, reset: false, state);
                 Require(state["phase"] == 0 && state["request"] == 0 && state["write"] == 0 &&
                     state["fault"] == 0 && state["retired"] == 0 && state["ordinal"] == (ulong)i &&
@@ -195,6 +265,17 @@ public static class LiveCpuStepReplay
                     state["pc"] == pc && state["accumulator"] == accumulator, "Live Step started during resource cooldown.");
             }
 
+            if (busyStart && i > 0)
+            {
+                // Once the last reservation expires, the earlier busy start must
+                // not have been queued. Only a new start can issue the next fetch.
+                inputs["start"] = 0;
+                var idle = Evaluate(inputs, enabled: true, reset: false, state);
+                Require(SameOutputs(state, idle), $"Busy start queued a second Step before frame {i}.");
+                state = idle;
+                inputs["start"] = 1;
+                capturedProbe = true;
+            }
             Hold();
             state = Evaluate(inputs, enabled: true, reset: false, state);
             Require(state["request"] == 1 && state["write"] == 0 && state["address"] == pc,
@@ -283,6 +364,22 @@ public static class LiveCpuStepReplay
                 }
                 inputs["response_valid"] = valid ? 1UL : 0UL;
                 inputs["read_data"] = data;
+                // While stalled the request remains visible, but memory samples it only
+                // on an enabled edge. Change both inputs without changing any Q.
+                bool stallStore = profile == "store-stall" && !capturedProbe && acceptedWrite is not null;
+                if (stallStore)
+                {
+                    Require(!valid && responses.Count == 0 && write is null,
+                        "Store stall requires a single outstanding write and no memory response.");
+                    inputs["start"] = 1;
+                    inputs["response_valid"] = 1;
+                    inputs["read_data"] = (byte)(accumulator ^ byte.MaxValue);
+                    Hold();
+                    inputs["start"] = 0;
+                    inputs["read_data"] = accumulator;
+                    Hold();
+                    inputs["response_valid"] = inputs["read_data"] = 0;
+                }
                 bool afterStore = profile == "post-store-response" && i == 0 && write is not null;
                 ImmutableDictionary<string, ulong>? clean = null;
                 ImmutableDictionary<string, ulong>? cleanHeld = null;
@@ -320,6 +417,16 @@ public static class LiveCpuStepReplay
                 {
                     write = store;
                     image[store.Address] = store.Value;
+                    if (stallStore)
+                    {
+                        Require(state["write"] == 0 && state["request"] == 0 && state["retired"] == 0,
+                            "The accepted store issued another request or retired early.");
+                        inputs["start"] = inputs["response_valid"] = 1;
+                        inputs["read_data"] = (byte)(store.Value ^ byte.MaxValue);
+                        Hold();
+                        inputs["start"] = inputs["response_valid"] = inputs["read_data"] = 0;
+                        capturedProbe = true;
+                    }
                 }
                 if (state["retired"] == 1) break;
             }
@@ -342,12 +449,10 @@ public static class LiveCpuStepReplay
                 Cycles = checked((int)state["cycles"]), Reads = observedReads, Write = write,
                 InitialImageSha256 = before, ResultImageSha256 = after
             });
-            if (busyStart) busyStartFrames++;
             inputs["response_valid"] = inputs["read_data"] = 0;
         }
         token.ThrowIfCancellationRequested();
-        if (busyStart) capturedProbe = busyStartFrames == witness.Frames.Length;
-        Require(profile is null or "sta-nop" || capturedProbe, "The selected fault probe is unreachable in this calendar.");
+        Require(profile is null or "sta-nop" || capturedProbe, "The selected bus probe is unreachable in this calendar.");
         return (frames.MoveToImmutable(), edges.ToImmutable());
     }
 }

@@ -85,6 +85,82 @@ public sealed class RamHwirTrace
             }
             // All next-state equations see the same pre-edge register file.
             next = registers.ToDictionary(r => r.Id, r => Read(r.NextValue, 0), StringComparer.Ordinal);
+            if (plan.Opcode is "v1-r1w1" or "v1-r1w2" && plan.MemorySchedule is { } writeSchedule &&
+                plan.Units.All(unit => unit.Timing is null))
+            {
+                // A matching value does not establish that the architectural
+                // result was captured only at completion. Inspect the hold
+                // mux even if the old and new result bits happen to match.
+                if (nodes.GetValueOrDefault(result) is not HwRegisterNode resultRegister ||
+                    nodes.GetValueOrDefault(resultRegister.NextValue) is not HwMuxNode resultMux ||
+                    resultMux.WhenFalse != result ||
+                    (!Read(resultMux.Condition, 0).Bits.IsZero) != reference.Logical.OutValid)
+                    throw new InvalidDataException($"RAM result capture differs at phase {Reference.Phase}.");
+                foreach (int ordinal in reference.Logical.FieldOrdinals.Values)
+                {
+                    string id = $"cw_state_{ordinal}";
+                    if (nodes.GetValueOrDefault(id) is not HwRegisterNode field)
+                        throw new InvalidDataException($"Missing RAM state register {id}.");
+                    // Unchanged fields may be materialized as a direct hold.
+                    if (field.NextValue == id) continue;
+                    if (nodes.GetValueOrDefault(field.NextValue) is not HwMuxNode fieldMux ||
+                        fieldMux.WhenFalse != id ||
+                        (!Read(fieldMux.Condition, 0).Bits.IsZero) != reference.Logical.OutValid)
+                        throw new InvalidDataException($"RAM state capture differs on {id} at phase {Reference.Phase}.");
+                }
+                // Follow the physical hold chain even when a write leaves the
+                // byte unchanged. Comparing next values alone misses that case.
+                foreach (RamRegisterBank bank in plan.Banks)
+                {
+                    var expected = new List<(int Cell, ulong Data)>();
+                    if (Reference.Phase > 0 && Reference.Phase <= plan.Phases.Length)
+                    {
+                        string block = plan.Phases[Reference.Phase - 1].Block;
+                        foreach (var lane in writeSchedule.Accesses.Where(row => row.Bank == bank.Ordinal &&
+                            row.Phase == Reference.Phase && row.OutputVersion.HasValue).GroupBy(row => row.Lane).OrderBy(g => g.Key))
+                        {
+                            bool used = false;
+                            foreach (RamScheduledMemoryAccess write in lane)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                ulong Source(string id) => reference.Logical.TryReadLastValue(block, id, out ulong bits)
+                                    ? bits : throw new InvalidDataException($"Missing RAM write source {id} in {block}.");
+                                if (write.Cycle != plan.CommitOffset(write.Phase))
+                                    throw new InvalidDataException("RAM write is outside the block commit.");
+                                if (write.Guard is { } guard && Source(guard) == 0) continue;
+                                if (used) throw new InvalidDataException("Multiple active writes on one RAM lane.");
+                                used = true;
+                                ulong address = Source(write.Address), data = Source(write.Data);
+                                if (address >= (ulong)bank.Elements || data > 255)
+                                    throw new InvalidDataException("RAM write address or data exceeds its bank width.");
+                                expected.Add(((int)address, data));
+                            }
+                        }
+                    }
+                    for (int cell = 0; cell < bank.Elements; cell++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        string id = $"cw_mem_{bank.Ordinal}_{cell}";
+                        if (nodes.GetValueOrDefault(id) is not HwRegisterNode reg || reg.Type != new HwBitVectorType(8))
+                            throw new InvalidDataException("Invalid RAM cell register.");
+                        string wire = reg.NextValue;
+                        List<ulong> actual = new();
+                        int depth = 0;
+                        while (wire != id)
+                        {
+                            if (++depth > 512 || nodes.GetValueOrDefault(wire) is not HwMuxNode mux ||
+                                mux.ResultType != reg.Type)
+                                throw new InvalidDataException($"RAM cell {id} lacks its physical hold chain.");
+                            if (!Read(mux.Condition, 0).Bits.IsZero)
+                                actual.Add((ulong)Read(mux.WhenTrue, 0).Bits);
+                            wire = mux.WhenFalse;
+                        }
+                        actual.Reverse();
+                        if (!actual.SequenceEqual(expected.Where(write => write.Cell == cell).Select(write => write.Data)))
+                            throw new InvalidDataException($"RAM physical write differs on {id} at phase {Reference.Phase}.");
+                    }
+                }
+            }
             for (int i = 0; i < inputs.Length; i++)
             {
                 string id = $"cw_arg_{i}";

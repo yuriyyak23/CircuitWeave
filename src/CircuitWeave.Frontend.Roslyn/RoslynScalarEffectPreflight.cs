@@ -413,6 +413,9 @@ public sealed class RoslynScalarEffectPreflight
                     tables.TryAdd(table.Symbol, creation):
                     return;
                 case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryEmptyArrayQuery(operation, out _):
+                    return;
+                case IPropertyReferenceOperation or IInvocationOperation when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.TryBoundedArrayQuery(operation, out var localZeroReceiver, out _) &&
                     localZeroReceiver is ILocalReferenceOperation localZeroArray &&
                     boundedZeroArrays.ContainsKey(localZeroArray.Local):

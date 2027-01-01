@@ -8,6 +8,8 @@ using CircuitWeave.Orchestration;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.External.Simulation;
 using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Backend.Circt;
+using CircuitWeave.ToolBridge;
 using Microsoft.CodeAnalysis.CSharp;
 
 namespace CircuitWeave.Cli;
@@ -39,13 +41,16 @@ public sealed partial class CSharpHlsCompileService
 {
     private sealed record BoundCpuWindowCapture(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
         HardwareBindingSource Step, HardwareBindingSource ProcessOp, HardwareBindingSource Sta, HardwareBindingSource? Nop,
-        byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts)
+        byte[] InitialImage, ImmutableArray<CpuWindowArtifact> Artifacts, CSharpHlsRequestV2 Request)
     {
         public HardwareBindingSource? Cma { get; init; }
     }
 
     private sealed record CpuCaptureSources(BoundedRoslynHardwareFrontend Frontend, HwToolchainIdentity Toolchain,
-        HardwareBindingSource Step, HardwareBindingSource[] Callees);
+        HardwareBindingSource Step, HardwareBindingSource[] Callees)
+    {
+        internal required CSharpHlsRequestV2 Request { get; init; }
+    }
 
     /// <summary>Connect the ordinary pinned C# request reader to the bounded CPU pair and its stage store.</summary>
     public static Task<CpuWindowCheckpointHandle> CompareAndRetainCapturedCpuWindowPairAsync(
@@ -135,7 +140,33 @@ public sealed partial class CSharpHlsCompileService
     }
 
     internal sealed record LiveCpuStepPrepared(string SemanticId, string HwirSha256, byte[] Hwir,
-        ImmutableArray<CpuWindowFrame> Frames, LiveCpuStepBusArtifacts? BusPlan);
+        ImmutableArray<CpuWindowFrame> Frames, LiveCpuStepBusArtifacts? BusPlan, HwValidationResult Validation,
+        BoundedRoslynHardwareFrontend Frontend, CSharpHlsRequestV2 Request);
+
+    internal static async Task<(CompilationResult<ClockedCompilationOutcome> Result, ClockedCandidate Candidate)>
+        CompileLiveCpuStepForCirctAsync(LiveCpuStepPrepared prepared, string requestSha256, string snapshotSha256,
+            CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+        token.ThrowIfCancellationRequested();
+        if (prepared.BusPlan is not { } bus || !prepared.Validation.Accepted || prepared.Validation.Validated is null)
+            throw new VerificationRefusal("FG-CPU-LIVE-STEP-CIRCT", "Expected an accepted live Step and bus plan.");
+        using var work = new BoundedManagedWorkScheduler(1);
+        var emitter = new ClockedRegisterSystemVerilogEmitter();
+        var compiler = new HardwareCompiler(requestSha256, snapshotSha256, prepared.Frontend, work, emitter.Emit);
+        var result = await compiler.CompileAsync(new ClockedCompilationRequest(prepared.Validation, true), token)
+            .ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (result.Outcome != CompilerOutcome.CandidateOnly || result.ManifestSha256 is not null)
+            throw new VerificationRefusal("FG-CPU-LIVE-STEP-CIRCT", "Live Step candidate compilation refused.");
+        var (candidate, _) = result.OpenClockedPublication(requestSha256, snapshotSha256);
+        if (candidate.HwirSha256 != prepared.HwirSha256 || candidate.HwirSha256 != bus.HwirSha256 ||
+            !candidate.CopyHwir().AsSpan().SequenceEqual(prepared.Hwir) ||
+            candidate.CopyRtl() is not { } rtl || !rtl.AsSpan().SequenceEqual(bus.NativeRtl) ||
+            candidate.RtlSha256 != bus.NativeRtlSha256)
+            throw new VerificationRefusal("FG-CPU-LIVE-STEP-CIRCT", "Compiled HWIR or native RTL differs from the prepared bus plan.");
+        return (result, candidate);
+    }
 
     internal static LiveCpuStepPrepared PrepareCapturedLiveCpuStep(ReadOnlyMemory<byte> requestBytes,
         string expectedRequestSha256, CpuWindowCapturedInput input, string? busPlan, CancellationToken token)
@@ -168,7 +199,8 @@ public sealed partial class CSharpHlsCompileService
             throw new VerificationRefusal(refusal, "Observed effects differ from the independent trace.");
 
         return new(graph.SemanticId, sha, bytes, observed, busPlan is null ? null :
-            LiveCpuStepBusPlan.Build(validation.Validated, bytes, sha, busPlan, busEdges, token));
+            LiveCpuStepBusPlan.Build(validation.Validated, bytes, sha, busPlan, busEdges, token),
+            validation, bound.Frontend, bound.Request);
     }
 
     private static BoundCpuWindowCapture BindCpuWindowCapture(ReadOnlyMemory<byte> requestBytes,
@@ -186,8 +218,9 @@ public sealed partial class CSharpHlsCompileService
         var calleeBindings = new List<HardwareBindingSource> { input.ProcessOp, input.Sta };
         if (input.Nop is { } nopBinding) calleeBindings.Add(nopBinding);
         if (input.Cma is { } cmaBinding) calleeBindings.Add(cmaBinding);
-        var (frontend, toolchain, step, callees) = BindCpuCaptureSources(requestBytes, expectedRequestSha256,
+        var sources = BindCpuCaptureSources(requestBytes, expectedRequestSha256,
             input.SnapshotSha256, input.Step, token, calleeBindings.ToArray());
+        var (frontend, toolchain, step, callees) = sources;
         var processOp = callees[0];
         var sta = callees[1];
         var nop = input.Nop is null ? null : callees[2];
@@ -197,10 +230,10 @@ public sealed partial class CSharpHlsCompileService
         {
             var derived = frontend.DerivePinnedCpuWindowArtifacts(input.AttemptId, step, processOp, sta, nop,
                 image, input.Frames, input.ExpectationSha256, token, cma, toolchain);
-            return new(frontend, toolchain, step, processOp, sta, nop, image, derived) { Cma = cma };
+            return new(frontend, toolchain, step, processOp, sta, nop, image, derived, sources.Request) { Cma = cma };
         }
 
-        return BindCpuWindowArtifacts(input, frontend, toolchain, step, processOp, sta, nop, image, token) with { Cma = cma };
+        return BindCpuWindowArtifacts(input, sources, processOp, sta, nop, image, token) with { Cma = cma };
     }
 
     private static CpuCaptureSources BindCpuCaptureSources(ReadOnlyMemory<byte> requestBytes, string expectedRequestSha256,
@@ -246,11 +279,12 @@ public sealed partial class CSharpHlsCompileService
             step.SymbolDigest != selected.SymbolDigest ||
             !step.ParameterTypes.SequenceEqual(selected.ParameterTypes, StringComparer.Ordinal))
             throw new VerificationRefusal("FG-CPU-WINDOW-CAPTURE-BINDING", "The independent Step binding differs from the selected exact companion.");
-        return new(new BoundedRoslynHardwareFrontend(inputs), toolchain, step, callees.Select(FreezeBinding).ToArray());
+        return new(new BoundedRoslynHardwareFrontend(inputs), toolchain, step, callees.Select(FreezeBinding).ToArray())
+            { Request = request };
     }
 
     private static BoundCpuWindowCapture BindCpuWindowArtifacts(CpuWindowCapturedInput input,
-        BoundedRoslynHardwareFrontend frontend, HwToolchainIdentity toolchain, HardwareBindingSource step,
+        CpuCaptureSources sources,
         HardwareBindingSource processOp, HardwareBindingSource sta, HardwareBindingSource? nop, byte[] image, CancellationToken token)
     {
         var artifacts = ImmutableArray.CreateBuilder<CpuWindowArtifact>(input.Artifacts.Length);
@@ -275,7 +309,8 @@ public sealed partial class CSharpHlsCompileService
             artifacts.Add(new(ImmutableArray.CreateRange(bir), pins));
         }
 
-        return new(frontend, toolchain, step, processOp, sta, nop, image, artifacts.MoveToImmutable());
+        return new(sources.Frontend, sources.Toolchain, sources.Step, processOp, sta, nop, image,
+            artifacts.MoveToImmutable(), sources.Request);
     }
 
     private static bool RequiresGeneratorAuthority(CSharpHlsProjectNodeSnapshotV1 node) =>

@@ -49,3 +49,21 @@ SourceReviewed, Release CLI BuildConfirmed (2120 предупреждений, 0
 Fresh and exact owned-local bounded arrays admit `Length`, `LongLength`, `Rank`, `GetLength(0)`, `GetLongLength(0)`, `GetLowerBound(0)` and `GetUpperBound(0)` for exact instance `System.Array` members with literal/compile-time constant Int32 axis 0. Extent is 0..256; lowering returns the captured Int32 extent for Length/GetLength and a typed Int64 sign extension for LongLength/GetLongLength, plus rank 1, lower bound 0, and upper bound extent minus 1 (therefore −1 for an empty array). Fresh-array queries lower the dimension expression once per query; local queries reuse the CFG-captured extent SSA. Element reads still require positive proven minimum length. Exact type, same-owner, symbol, no-alias, no-escape and no-write constraints remain in force; nonzero or dynamic axes and casts that break the exact receiver are rejected.
 
 SourceReviewed, Release CLI BuildConfirmed. Внешнее исполнение NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Linear gate](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs) · [Lowerer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Zero-length shape](../../TEST_TODO.md#fg-16--zero-length-array-shape) · [Int64 shape](../../TEST_TODO.md#fg-16--int64-bounded-array-shape).
+
+## FG-16 · Constant empty array shape
+
+Fresh and exact owned-local `new int[0]` allocations (including an empty initializer with an exact constant Int32 zero extent) now use the same scalar shape projection as bounded dynamic arrays. A compile-time Int32 dimension is admitted by this path only when it is zero; nonzero constant tables retain their previous path. The CFG captures the zero extent without materializing memory. Length and LongLength are zero, Rank is one, lower bound is zero, and upper bound is minus one. Element reads still require a positive minimum and therefore refuse for an empty array. Ownership and escape checks remain in force.
+
+SourceReviewed. Acceptance and external execution NotRun. Runtime allocation and the general allocator remain open. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--constant-empty-array-shape).
+
+## FG-16 · Framework empty array shape
+
+Scalar behavioral lowering projects direct shape queries on exact `System.Array.Empty<T>()` calls when T is a supported scalar. Length and LongLength are zero, Rank is one, and the axis-0 dimension queries yield zero except for the upper bound, which is minus one. The resolver checks the framework method and matching SZ array type. The source closure removes the call only when it is the immediate receiver of a supported shape query. Stored or escaping arrays, element reads, unsupported types and other axes remain outside this profile. Structured helper planning may still refuse expressions containing property queries.
+
+SourceReviewed. Acceptance and external execution NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Lowerer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-16--framework-empty-array-shape).
+
+## FG-16 · Framework empty array structured helpers
+
+The structured scalar helper planner treats a proven direct `System.Array.Empty<T>()` shape query as total when planning branches and returns. `OwnedScalarExpressions.Total` skips only the exact query subtree after the shared resolver proves the framework method, scalar element type and supported constant axis. Other expressions retain their existing effect and fault checks. Stored arrays, element reads, escaping values and unsupported queries remain outside the profile. The normal scalar lowering emits the same typed shape constants.
+
+SourceReviewed. Acceptance and external execution NotRun. [Planner](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs) · [Очередь](../../TEST_TODO.md#fg-16--framework-empty-array-structured-helpers).

@@ -111,16 +111,49 @@ internal static class RamAllocationPlanner
             if (policy is null) return result;
             token.ThrowIfCancellationRequested();
             RamMemorySchedule.Prepared prepared;
-            if (program is not null) prepared = program.PortSchedule;
+            Dictionary<string, TransactionBlockOrder> orders;
+            if (program is not null)
+            {
+                orders = program.Orders;
+                prepared = program.PortSchedule;
+            }
             else
             {
-                Dictionary<string, TransactionBlockOrder> orders = TransactionMemoryVersions.Check(boundary, token);
+                orders = TransactionMemoryVersions.Check(boundary, token);
                 prepared = new RamMemorySchedule.Prepared(
                     BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, phases, orders, token),
                     TransactionLoopBound.Derive(boundary, pin, null),
                     (phase, earlier, later) => TransactionBlockOrder.AreWriteGuardsDisjoint(phases, orders, phase, earlier, later));
             }
             RamMemorySchedule schedule = result.BindMemoryPorts(prepared, policy, token, exploring && retained is null);
+            // A shared physical write lane needs an independent check against the
+            // admitted BIR, including the version chain and every guard pair.
+            // Lane numbers and distinct guard IDs alone do not prove exclusion.
+            var sharedWrites = schedule.Accesses.Where(a => a.OutputVersion.HasValue)
+                .GroupBy(a => (a.Phase, a.Bank, a.Lane)).Where(group => group.Count() > 1).ToArray();
+            foreach (var group in sharedWrites)
+            {
+                token.ThrowIfCancellationRequested();
+                if (group.Key.Phase < 1 || group.Key.Phase > phases.Length ||
+                    group.Key.Bank < 0 || group.Key.Bank >= banks.Length)
+                    throw Invalid();
+                string block = phases[group.Key.Phase - 1].Block;
+                if (!orders.TryGetValue(block, out var order)) throw Invalid();
+                var ordered = group.OrderBy(access => access.Order).ToArray();
+                for (int i = 0; i < ordered.Length; i++)
+                {
+                    var access = ordered[i];
+                    if (order.Effects.GetValueOrDefault(access.Order) is not BehavioralMemoryWriteOperation write ||
+                        write.TargetId != banks[group.Key.Bank].Target || access.Region != write.TargetId ||
+                        access.Address != write.IndexValueId || access.Data != write.ValueId ||
+                        access.Guard != write.GuardValueId || access.InputVersion != write.InputVersion ||
+                        access.OutputVersion != write.OutputVersion || string.IsNullOrWhiteSpace(access.Guard))
+                        throw new InvalidDataException("FG11 shared write lane differs from its pinned BIR version or guard.");
+                    for (int j = 0; j < i; j++)
+                        if (!order.WritesDisjoint(ordered[j].Order, access.Order))
+                            throw new InvalidDataException("FG11 shared write lane lacks pairwise BIR guard exclusion.");
+                }
+            }
             if (retained is not null && !schedule.SameSchedule(retained.MemorySchedule)) throw Invalid();
             return result with { MemorySchedule = schedule };
         }

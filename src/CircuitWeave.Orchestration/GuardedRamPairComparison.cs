@@ -82,6 +82,29 @@ public static class GuardedRamPairComparison
                     string.IsNullOrWhiteSpace(writes[0].Guard) || string.IsNullOrWhiteSpace(writes[1].Guard) ||
                     writes[0].Guard == writes[1].Guard)
                     throw Refuse("Shared lane lacks distinct guarded writes in one cycle.");
+
+                // Reads observe the active version without defining one. Each
+                // write defines a fresh SSA version even when its guard is false.
+                var accesses = a.Accesses.Where(row => row.Phase == group.Key.Phase &&
+                    row.Bank == group.Key.Bank).ToArray();
+                int version = accesses[0].InputVersion;
+                if (version < 0)
+                    throw Refuse("Shared lane has an invalid entry memory version.");
+                var definitions = new HashSet<int> { version };
+                int previousOrder = -1;
+                foreach (var access in accesses)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (access.Order <= previousOrder || access.InputVersion != version)
+                        throw Refuse("Shared lane memory versions or access order are discontinuous.");
+                    previousOrder = access.Order;
+                    if (access.OutputVersion is int output)
+                    {
+                        if (output < 0 || !definitions.Add(output))
+                            throw Refuse("Shared lane write does not define a fresh memory version.");
+                        version = output;
+                    }
+                }
                 actualSharing = true;
             }
         }

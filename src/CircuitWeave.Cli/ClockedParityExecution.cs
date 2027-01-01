@@ -118,13 +118,8 @@ public sealed partial class CSharpHlsCompileService
     {
         ArgumentNullException.ThrowIfNull(approved);
         ArgumentNullException.ThrowIfNull(approvedBridge);
-        if (iverilog is not { ToolId: "iverilog" } || vvp is not { ToolId: "vvp" } ||
-            !ExternalSimulationDigests.IsSha256(iverilog.BinarySha256) ||
-            !ExternalSimulationDigests.IsSha256(vvp.BinarySha256) ||
-            !ExternalSimulationDigests.IsSha256(iverilog.VersionTranscriptSha256) ||
-            !ExternalSimulationDigests.IsSha256(vvp.VersionTranscriptSha256) ||
-            string.IsNullOrWhiteSpace(iverilog.ExactVersion) || string.IsNullOrWhiteSpace(vvp.ExactVersion))
-            throw new InvalidDataException("FG14-CLOCKED-TOOLS: Both approved tool identities are required.");
+        ClockedParityReceipt.RequireTool(iverilog, "iverilog");
+        ClockedParityReceipt.RequireTool(vvp, "vvp");
 
         byte[] exportBytes = CpuWindowInspectCommand.ReadPinnedJson(exportPath, approved.ExportSha256, 8 * 1024 * 1024, token);
         byte[] expectations = CpuWindowInspectCommand.ReadPinnedJson(expectationsPath, approved.ExpectedSha256, 8 * 1024 * 1024, token);

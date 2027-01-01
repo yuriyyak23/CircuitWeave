@@ -536,16 +536,28 @@ internal static class OwnedScalarExpressions
 
     // Callers with a stronger local proof may whitelist specific invocations while
     // retaining every other totality restriction below.
-    internal static bool Total(IOperation value, Func<IInvocationOperation, bool> allowInvocation) =>
-        !value.DescendantsAndSelf().Any(op =>
-        op is IInvocationOperation invocation && !allowInvocation(invocation) ||
-        op is IPropertyReferenceOperation or IFieldReferenceOperation or
-        IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
-        op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
-            !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) &&
-            !RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _) &&
-            !RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) &&
-            !RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division));
+    internal static bool Total(IOperation value, Func<IInvocationOperation, bool> allowInvocation)
+    {
+        Stack<IOperation> pending = new();
+        pending.Push(value);
+        while (pending.TryPop(out IOperation? op))
+        {
+            // This exact query has already proved its receiver and constant axis.
+            // Its scalar projection has no memory or call effects to speculate.
+            if (OwnedConstantLookup.TryEmptyArrayQuery(op, out _)) continue;
+            if (op is IInvocationOperation invocation && !allowInvocation(invocation) ||
+                op is IPropertyReferenceOperation or IFieldReferenceOperation or
+                IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
+                op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
+                    !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) &&
+                    !RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _) &&
+                    !RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) &&
+                    !RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division))
+                return false;
+            foreach (IOperation child in op.ChildOperations) pending.Push(child);
+        }
+        return true;
+    }
 
     internal static LocalChoice? PlanChoice(IConditionalOperation branch, IMethodSymbol method,
         ref int remaining, int depth = 1)

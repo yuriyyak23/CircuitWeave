@@ -21,12 +21,11 @@ internal static class ClockedParityReceipt
     {
         var host = JsonSerializer.Deserialize<HostProfile>(bytes, Wire)
             ?? throw new InvalidDataException("Missing Host approval.");
-        ValidateTool(host.Iverilog);
-        ValidateTool(host.Vvp);
+        RequireTool(host.Iverilog, "iverilog");
+        RequireTool(host.Vvp, "vvp");
         if (host.Schema != "circuitweave.clocked-pair-host/v1" || host.Approved is null ||
             JsonSerializer.Deserialize<JsonElement>(bytes, Wire).GetProperty("approved").GetProperty("schema").GetString()
                 != host.Approved.Schema ||
-            host.Iverilog is not { ToolId: "iverilog" } || host.Vvp is not { ToolId: "vvp" } ||
             host.IverilogPath == host.VvpPath || !ClockedParityObservation.CanonicalLinuxPath(host.Workspace) ||
             !ClockedParityObservation.CanonicalLinuxPath(host.IverilogPath) ||
             !ClockedParityObservation.CanonicalLinuxPath(host.VvpPath) ||
@@ -35,13 +34,13 @@ internal static class ClockedParityReceipt
         return host;
     }
 
-    private static void ValidateTool(ExternalSimulationToolPin tool)
+    internal static void RequireTool(ExternalSimulationToolPin? tool, string toolId)
     {
-        if (tool is null || !ExternalSimulationDigests.IsSha256(tool.BinarySha256) ||
+        if (tool is null || tool.ToolId != toolId || !ExternalSimulationDigests.IsSha256(tool.BinarySha256) ||
             !ExternalSimulationDigests.IsSha256(tool.VersionTranscriptSha256) ||
             string.IsNullOrWhiteSpace(tool.ExactVersion) || tool.ExactVersion.Length is < 4 or > 128 ||
             tool.ExactVersion.Any(char.IsControl))
-            throw new InvalidDataException("Incomplete Host tool approval.");
+            throw new InvalidDataException("FG14-CLOCKED-TOOLS: Incomplete approved " + toolId + " identity.");
     }
 
     private static string StageDirectory(string root, string? artifactDirectory)

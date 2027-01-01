@@ -37,6 +37,19 @@ internal static class ClockedParityExport
                 "Export snapshot pin differs from the admitted input.");
             _ = Digest(export, "producerImageSha256");
             _ = Digest(export, "producerSourceSnapshotSha256");
+            if (export.TryGetProperty("liveStep", out var liveStep))
+            {
+                Require(audited && liveStep.ValueKind == JsonValueKind.Object &&
+                    liveStep.EnumerateObject().Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() == 6 &&
+                    liveStep.EnumerateObject().Count() == 6 &&
+                    Text(liveStep, "schema") == "circuitweave.live-step-circt-context/v1" &&
+                    liveStep.GetProperty("attemptId").GetGuid() != Guid.Empty &&
+                    CircuitWeave.Verification.IndependentLadder.LiveCpuStepReplay.SupportsBusProfile(Text(liveStep, "profile")),
+                    "Invalid live Step CIRCT context.");
+                _ = Digest(liveStep, "cpuInputSha256");
+                _ = Digest(liveStep, "expectationSha256");
+                _ = Digest(liveStep, "planSha256");
+            }
 
             byte[] hwir = Bytes(export, "hwirBytes", MaximumArtifactBytes);
             byte[] native = Bytes(export, "nativeRtlBytes", MaximumArtifactBytes);

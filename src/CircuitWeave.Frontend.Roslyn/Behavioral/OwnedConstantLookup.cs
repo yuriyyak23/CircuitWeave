@@ -70,12 +70,15 @@ internal static partial class OwnedConstantLookup
     // after proving its exact source allocation in the same semantic model.
     internal static bool IsOwnedDimensionCall(SemanticModel model, InvocationExpressionSyntax syntax,
         CancellationToken token) =>
-        syntax.Expression is MemberAccessExpressionSyntax
-            { Name.Identifier.ValueText: "GetLength" or "GetLowerBound" or "GetUpperBound" or "GetLongLength" } &&
+        IsOwnedEmptyArraySyntax(model, syntax, token) ||
+        (syntax.Expression is MemberAccessExpressionSyntax
+            { Name.Identifier.ValueText: "GetLength" or "GetLowerBound" or "GetUpperBound" or "GetLongLength" or "Empty" } ||
+         syntax.Expression is GenericNameSyntax { Identifier.ValueText: "Empty" }) &&
         model.GetOperation(syntax, token) is IInvocationOperation call && IsOwnedDimensionCall(call, token);
 
     internal static bool IsOwnedDimensionCall(IInvocationOperation call, CancellationToken token)
     {
+        if (IsOwnedEmptyArrayCall(call) || TryEmptyArrayQuery(call, out _)) return true;
         bool longQuery = call.TargetMethod.Name == "GetLongLength";
         if (call.Instance is not { } receiver ||
             (longQuery

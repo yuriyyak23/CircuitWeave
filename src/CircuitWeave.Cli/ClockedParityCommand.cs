@@ -32,13 +32,16 @@ internal static class ClockedParityCommand
     internal static Inputs Open(byte[] exportBytes, string exportPin, byte[] expectations)
     {
         JsonElement export = JsonSerializer.Deserialize<JsonElement>(exportBytes, Strict);
+        return Open(export, ClockedParityExport.Open(export), exportPin, expectations);
+    }
+
+    internal static Inputs Open(JsonElement export, HwValidatedDesign design, string exportPin, byte[] expectations)
+    {
         var expected = JsonSerializer.Deserialize<Expectations>(expectations, Strict)
             ?? throw new InvalidDataException("Missing clocked expectations.");
         Guid invocation = export.GetProperty("invocation").GetGuid();
         if (invocation == Guid.Empty)
             throw new InvalidDataException("Missing clocked export invocation.");
-
-        var design = ClockedParityExport.Open(export);
         var module = design.Design.Modules.Single();
         var registers = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id);
         var first = registers.Values.First();
@@ -55,7 +58,14 @@ internal static class ClockedParityCommand
             var register = registers[d.Value];
             return new ClockedParityRegister(d.OutputPort, register.Type.Width, register.Reset!.Value, register.Enable!);
         }).ToArray();
-        return new(export, invocation, module, clock, reset, expected.Edges, inputs, outputs);
+        var pair = new Inputs(export, invocation, module, clock, reset, expected.Edges, inputs, outputs);
+        if (export.TryGetProperty("liveStep", out var context))
+        {
+            var plan = ClockedParityExecution.Prepare(pair, exportPin, ExternalSimulationDigests.Sha256(expectations));
+            if (plan.PlanSha256 != context.GetProperty("planSha256").GetString())
+                throw new InvalidDataException("Independent expectations differ from the exported live Step plan.");
+        }
+        return pair;
     }
 
     internal static int Run(string[] args)
