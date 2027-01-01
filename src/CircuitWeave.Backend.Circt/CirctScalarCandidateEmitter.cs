@@ -23,6 +23,7 @@ public sealed record CirctScalarCandidateArtifacts(
     public string ModuleName { get; init; } = "";
     public int CirctVersionExitCode { get; init; }
     public int CirctExportExitCode { get; init; }
+    public string FirtoolVersionStdout { get; init; } = "";
     // P10 process observations are descriptive, never independent proof.
     // Materialization requires these from a real audited ToolBridge.
     public ToolAuditRecord? VersionToolAudit { get; init; }
@@ -38,10 +39,15 @@ public sealed record CirctScalarCandidateArtifacts(
 public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
 {
     public const string QualifiedRelease = "firtool-1.160.0";
-    public const string QualifiedExecutableSha256 =
-        "bf8e606a0bae8d059a369f4dd3047e490143f0803deb0baf55af08368e6ee8b2";
+    public const string QualifiedExecutableSha256 = ToolAuditReplay.ClockedFirtoolExecutableSha256;
     public const string QualifiedCirctOptExecutableSha256 =
         "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e";
+
+    /// <summary>Reconstructs the clocked success audit from external pins without starting a tool.</summary>
+    public static string ReplayClockedAudit(bool version, string executable, string workspace,
+        string mlirSha256, string stdoutSha256, string stderrSha256) =>
+        ToolAuditReplay.ClockedFirtoolSuccessDigest(version, executable, workspace,
+            mlirSha256, stdoutSha256, stderrSha256);
 
     public Task<CirctScalarCandidateArtifacts> EmitCandidateAsync(
         HwValidatedDesign design, string workspace, string circtToolId,
@@ -106,15 +112,11 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                 "Canonical HWIR identity was refused: " + ex.Code);
         }
 
-        async Task<ToolInvocationResult> InvokeAsync(IReadOnlyList<string> arguments,
-            int maxCharacters)
+        async Task<ToolInvocationResult> InvokeAsync(ToolInvocation invocation)
         {
             try
             {
-                return await bridge.InvokeAsync(
-                    new ToolInvocation(circtToolId, arguments, workspace,
-                        TimeSpan.FromMinutes(2), maxCharacters, environment),
-                    cancellationToken).ConfigureAwait(false);
+                return await bridge.InvokeAsync(invocation, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -136,7 +138,10 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
 
         // The tool's own version banner AND its fixed release executable hash
         // are mandatory. The CLI alone cannot verify the distribution archive.
-        ToolInvocationResult version = await InvokeAsync(["--version"], 16_384).ConfigureAwait(false);
+        ToolInvocationResult version = await InvokeAsync(clocked
+            ? ToolAuditReplay.ClockedFirtoolInvocation(true, workspace, mlir.ContentDigest)
+            : new ToolInvocation(circtToolId, ["--version"], workspace,
+                TimeSpan.FromMinutes(2), 16_384, environment)).ConfigureAwait(false);
         if (!version.Succeeded || version.ToolId != circtToolId ||
             clocked && (version.Audit is null || version.Audit.ExecutableSha256 != expectedExecutableSha256 ||
                 version.Audit.StdoutSha256 != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(version.StandardOutput)))) ||
@@ -176,8 +181,10 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
             IReadOnlyList<string> exportArguments = circtToolId == "firtool"
                 ? ["--format=mlir", "--verilog", fileName, "-o", "-"]
                 : ["--export-verilog", fileName, "-o", "/dev/null"];
-            ToolInvocationResult result = await InvokeAsync(exportArguments,
-                1_048_576).ConfigureAwait(false);
+            ToolInvocationResult result = await InvokeAsync(clocked
+                ? ToolAuditReplay.ClockedFirtoolInvocation(false, workspace, mlir.ContentDigest)
+                : new ToolInvocation(circtToolId, exportArguments, workspace,
+                    TimeSpan.FromMinutes(2), 1_048_576, environment)).ConfigureAwait(false);
             if (!string.Equals(result.ExecutableSha256, expectedExecutableSha256,
                     StringComparison.OrdinalIgnoreCase) ||
                 result.ToolId != circtToolId)
@@ -215,6 +222,7 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                 ModuleName = module.Name,
                 CirctVersionExitCode = version.ExitCode,
                 CirctExportExitCode = result.ExitCode,
+                FirtoolVersionStdout = clocked ? version.StandardOutput : "",
                 VersionToolAudit = version.Audit,
                 ExportToolAudit = result.Audit
             };

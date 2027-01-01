@@ -49,10 +49,10 @@ internal static class ClockedParityExecution
             name.Length == 0 || !char.IsAsciiLetter(name[0]) && name[0] != '_' ||
             name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_');
 
-        if (InvalidIdentifier(pair.Module.Name) || pair.Clock != "clk" || pair.Outputs.Sum(q => q.Width) > 256 ||
+        if (InvalidIdentifier(pair.Module.Name) || pair.Outputs.Sum(q => q.Width) > 256 ||
             pair.Module.Name is "cw_ext03_tb" or { Length: > 128 } ||
             pair.Module.Ports.Any(p => InvalidIdentifier(p.Name) || p.Name is "cw_ext03_tb" or "dut" or { Length: > 64 }))
-            throw new InvalidDataException("FG14-CLOCKED-PLAN: EXT03 requires clk, bounded non-reserved names and at most 256 output bits.");
+            throw new InvalidDataException("FG14-CLOCKED-PLAN: EXT03 requires bounded non-reserved module and port names and at most 256 output bits.");
 
         var edges = ClockedParityEdges.Validate(pair.Edges, pair.Clock, pair.Reset, pair.InputWidths, pair.Outputs);
         var ports = pair.Module.Ports.Select(p => new ExternalSimulationPort(p.Name, p.Type.Width,

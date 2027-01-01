@@ -62,6 +62,71 @@ internal static class ToolInvocationFingerprint
 /// <summary>Replays the successful EXT03 ToolBridge audit fingerprint from pinned inputs.</summary>
 public static class ToolAuditReplay
 {
+    /// <summary>Builds the bounded Sky130HD Yosys mapping invocation from content pins.</summary>
+    public static ToolInvocation Sky130HdMappingInvocation(string workspace, string rtlSha256,
+        string libertySha256, string abcExecutablePath)
+    {
+        if (!CanonicalLinuxPath(workspace, allowRoot: true) || !IsDigest(rtlSha256) ||
+            !IsDigest(libertySha256) || !CanonicalLinuxPath(abcExecutablePath, allowRoot: false) ||
+            !abcExecutablePath.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '.' or '_' or '-'))
+            throw new ArgumentException("Expected canonical Linux paths, an ASCII ABC path and lowercase SHA-256 pins.");
+
+        string script = $"read_verilog -sv rtl_{rtlSha256}.sv; synth -top cw_cpu_window -noabc; " +
+            $"dfflibmap -liberty lib_{libertySha256}.lib; abc -exe {abcExecutablePath} -liberty lib_{libertySha256}.lib; " +
+            "clean; write_verilog -noattr -noexpr /dev/stdout";
+        // PinnedProcessToolBridge bounds each argument at 8192 characters and total at 65536.
+        if (script.Length > 8192)
+            throw new ArgumentException("Sky130HD mapping script exceeds the ToolBridge argument limit.");
+        return new ToolInvocation("yosys", ["-Q", "-T", "-q", "-p", script], workspace,
+            TimeSpan.FromSeconds(120), 8_388_608, new Dictionary<string, string>());
+    }
+
+    /// <summary>Replays the successful mapping audit using lexical pins only.</summary>
+    public static string Sky130HdMappingSuccessDigest(string executable, string executableSha256,
+        string workspace, string rtlSha256, string libertySha256, string abcExecutablePath,
+        string stdoutSha256, string stderrSha256)
+    {
+        if (!CanonicalLinuxPath(executable, allowRoot: false) || !IsDigest(executableSha256) ||
+            !IsDigest(stdoutSha256) || !IsDigest(stderrSha256))
+            throw new ArgumentException("Expected a canonical Linux executable and lowercase SHA-256 pins.");
+        ToolInvocation invocation = Sky130HdMappingInvocation(workspace, rtlSha256, libertySha256, abcExecutablePath);
+        string input = ToolInvocationFingerprint.InvocationDigest(invocation.ToolId, executable,
+            executableSha256, invocation.Arguments, invocation.WorkingDirectory, invocation.Environment!,
+            invocation.Timeout, invocation.MaxCapturedCharacters);
+        return ToolInvocationFingerprint.AuditDigest(new ToolAuditRecord(invocation.ToolId,
+            executableSha256, input, stdoutSha256, stderrSha256, 0, ToolBridgeDiagnosticCodes.Success, false, 0));
+    }
+
+    /// <summary>Executable pin for the clocked firtool profile.</summary>
+    public const string ClockedFirtoolExecutableSha256 =
+        "bf8e606a0bae8d059a369f4dd3047e490143f0803deb0baf55af08368e6ee8b2";
+
+    /// <summary>Builds the exact invocation shared by clocked export and cold audit replay.</summary>
+    public static ToolInvocation ClockedFirtoolInvocation(bool version, string workspace, string mlirSha256)
+    {
+        if (!CanonicalLinuxPath(workspace, allowRoot: true) || !IsDigest(mlirSha256))
+            throw new ArgumentException("Expected a canonical Linux workspace and a lowercase MLIR SHA-256.");
+        IReadOnlyList<string> arguments = version
+            ? ["--version"] : ["--format=mlir", "--verilog", "cw_" + mlirSha256 + ".mlir", "-o", "-"];
+        return new ToolInvocation("firtool", arguments, workspace, TimeSpan.FromSeconds(120),
+            version ? 16_384 : 1_048_576, new Dictionary<string, string>());
+    }
+
+    /// <summary>Replays a successful, untruncated clocked firtool audit without filesystem access.</summary>
+    public static string ClockedFirtoolSuccessDigest(bool version, string executable, string workspace,
+        string mlirSha256, string stdoutSha256, string stderrSha256)
+    {
+        if (!CanonicalLinuxPath(executable, allowRoot: false) || !IsDigest(stdoutSha256) || !IsDigest(stderrSha256))
+            throw new ArgumentException("Expected canonical Linux executable and lowercase output SHA-256 pins.");
+        ToolInvocation invocation = ClockedFirtoolInvocation(version, workspace, mlirSha256);
+        string input = ToolInvocationFingerprint.InvocationDigest(invocation.ToolId, executable,
+            ClockedFirtoolExecutableSha256, invocation.Arguments, invocation.WorkingDirectory,
+            invocation.Environment!, invocation.Timeout, invocation.MaxCapturedCharacters);
+        return ToolInvocationFingerprint.AuditDigest(new ToolAuditRecord(invocation.ToolId,
+            ClockedFirtoolExecutableSha256, input, stdoutSha256, stderrSha256, 0,
+            ToolBridgeDiagnosticCodes.Success, false, 0));
+    }
+
     /// <summary>
     /// Computes the same digest as ToolAuditRecord.DeterministicDigest for an
     /// untruncated successful invocation with an empty child environment.

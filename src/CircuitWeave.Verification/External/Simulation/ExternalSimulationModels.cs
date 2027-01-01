@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CircuitWeave.Verification.External.Simulation;
 
@@ -30,7 +31,12 @@ public sealed record ExternalSimulationScenario(
 }
 
 /// <summary>EXT03 rising clock and synchronous active-high reset port identities.</summary>
-public sealed record ExternalClockedPairContract(string ClockPort, string ResetPort);
+public sealed record ExternalClockedPairContract(string ClockPort, string ResetPort)
+{
+    /// <summary>Allow combinational low-phase observations after changing handshake inputs.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreEdgeHandshake { get; init; }
+}
 
 /// <summary>Logical IDs must be iverilog and vvp. Version transcript is independently pinned.</summary>
 public sealed record ExternalSimulationToolPin(
@@ -69,7 +75,8 @@ public static class ExternalSimulationDigests
 {
     /// <summary>Timing identity for a pair of synchronous RTL candidates.</summary>
     public static string ClockedPairContractText(ExternalClockedPairContract contract) =>
-        $"posedge-{contract.ClockPort};active-high-synchronous-reset={contract.ResetPort};sample=1ns;cw-clocked-pair/v1";
+        $"posedge-{contract.ClockPort};active-high-synchronous-reset={contract.ResetPort};sample=1ns;" +
+        (contract.PreEdgeHandshake ? "cw-clocked-handshake/v1" : "cw-clocked-pair/v1");
 
     public const string CpuWindowClockContract =
         "posedge-clk;active-high-synchronous-reset=reset;sample=1ns;cw-cpu-window/v1";
@@ -157,7 +164,7 @@ public static class ExternalSimulationDigests
         if (scenario.ClockedPair is { } pair)
             return JsonSerializer.Serialize(new
             {
-                schema = "cw-ext03/clocked-pair-plan-v1",
+                schema = pair.PreEdgeHandshake ? "cw-ext03/clocked-handshake-plan-v1" : "cw-ext03/clocked-pair-plan-v1",
                 pair.ClockPort, pair.ResetPort, clocked = scenario.Clocked, ports, vectors
             });
         var material = new

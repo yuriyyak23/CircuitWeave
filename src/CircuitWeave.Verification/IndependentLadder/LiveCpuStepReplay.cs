@@ -4,12 +4,31 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Verification.IndependentLadder;
 
+/// <summary>One sampled clock edge of the live Step bus.</summary>
+public sealed record LiveCpuStepBusEdge(bool Enabled, bool Reset, IReadOnlyDictionary<string, ulong> Inputs,
+    IReadOnlyDictionary<string, ulong> Outputs);
+
 /// <summary>Executes a pinned STA/NOP controller while deriving bus data from live memory.</summary>
 public static class LiveCpuStepReplay
 {
     /// <summary>Drive the byte bus from the observed requests and match the resulting retirements to the witness.</summary>
     public static ImmutableArray<CpuWindowFrame> Observe(ClockedStateEvaluator graph,
-        CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage, CancellationToken token = default)
+        CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage, CancellationToken token = default) =>
+        ObserveCore(graph, witness, initialImage, null, token).Frames;
+
+    /// <summary>Observe the normal retirements and a bounded normal or fault-probe bus trace.</summary>
+    public static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
+        ObserveWithBusPlan(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
+            string profile, CancellationToken token = default)
+    {
+        if (profile is not ("sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response"))
+            throw new VerificationRefusal("FG03-LIVE-STEP", "Unsupported live Step bus profile.");
+        return ObserveCore(graph, witness, initialImage, profile, token);
+    }
+
+    private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
+        ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
+            string? profile, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(witness);
@@ -50,25 +69,44 @@ public static class LiveCpuStepReplay
         static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         var state = requiredOutputs.Keys.ToImmutableDictionary(name => name, _ => 0UL, StringComparer.Ordinal);
         var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(witness.Frames.Length);
+        var edges = ImmutableArray.CreateBuilder<LiveCpuStepBusEdge>();
+        bool recording = profile is not null;
+        bool capturedProbe = false;
+        ImmutableDictionary<string, ulong> Evaluate(IReadOnlyDictionary<string, ulong> busInputs,
+            bool enabled, bool reset, IReadOnlyDictionary<string, ulong> prior)
+        {
+            var next = graph.Evaluate(prior, busInputs, enabled, reset, token);
+            if (recording)
+            {
+                Require(edges.Count < 4096, "Live Step bus trace exceeds 4096 edges.");
+                edges.Add(new(enabled, reset, busInputs.ToImmutableDictionary(StringComparer.Ordinal),
+                    next));
+            }
+            return next;
+        }
         var inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
         {
             ["start"] = 0, ["response_valid"] = 0, ["read_data"] = 0
         };
 
-        state = graph.Evaluate(state, inputs, enabled: false, reset: true, token);
+        state = Evaluate(inputs, enabled: false, reset: true, state);
+        var resetState = state;
         void Hold()
         {
-            var held = graph.Evaluate(state, inputs, enabled: false, reset: false, token);
+            var held = Evaluate(inputs, enabled: false, reset: false, state);
             Require(state.All(pair => held[pair.Key] == pair.Value), "Live Step changed state on a disabled edge.");
         }
 
-        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle)
+        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile, bool fetch = false)
         {
             var probe = new Dictionary<string, ulong>(StringComparer.Ordinal)
             {
                 ["start"] = 0, ["response_valid"] = valid, ["read_data"] = data
             };
-            var held = graph.Evaluate(state, probe, enabled: false, reset: false, token);
+            bool capture = recording && !capturedProbe && profile == probeProfile &&
+                (probeProfile != "missing-fetch-response" || fetch);
+            var held = capture ? Evaluate(probe, false, false, state) :
+                graph.Evaluate(state, probe, enabled: false, reset: false, token);
             Require(state.All(pair => held[pair.Key] == pair.Value),
                 $"Invalid response changed disabled Step {frame} at edge {cycle}.");
 
@@ -83,12 +121,28 @@ public static class LiveCpuStepReplay
                     $"Invalid response did not stop Step {frame} at edge {cycle}.");
             }
 
-            var faulted = graph.Evaluate(state, probe, enabled: true, reset: false, token);
+            var faulted = capture ? Evaluate(probe, true, false, state) :
+                graph.Evaluate(state, probe, enabled: true, reset: false, token);
             RequireFaulted(faulted);
             probe["start"] = 1;
             probe["response_valid"] = 0;
             probe["read_data"] = 0;
-            RequireFaulted(graph.Evaluate(faulted, probe, enabled: true, reset: false, token));
+            var retried = capture ? Evaluate(probe, true, false, faulted) :
+                graph.Evaluate(faulted, probe, enabled: true, reset: false, token);
+            RequireFaulted(retried);
+            if (capture)
+            {
+                var recovered = Evaluate(probe, false, true, retried);
+                Require(resetState.All(p => recovered[p.Key] == p.Value), "Live Step reset did not recover from fault.");
+                var restarted = Evaluate(probe, true, false, recovered);
+                Require(restarted["request"] == 1 && restarted["write"] == 0 &&
+                    restarted["retired"] == 0 && restarted["fault"] == 0 &&
+                    restarted["address"] == resetState["pc"] && restarted["pc"] == resetState["pc"] &&
+                    restarted["accumulator"] == resetState["accumulator"] && restarted["ordinal"] == 0,
+                    "Live Step did not restart from its reset state.");
+                capturedProbe = true;
+                recording = false;
+            }
         }
 
         Require(witness.Schedules[0] is not null, "Missing initial STA calendar for live replay.");
@@ -125,7 +179,7 @@ public static class LiveCpuStepReplay
             inputs["start"] = 1;
             for (int wait = 0; i > 0 && wait < cooldown; wait++)
             {
-                state = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
+                state = Evaluate(inputs, enabled: true, reset: false, state);
                 Require(state["phase"] == 0 && state["request"] == 0 && state["write"] == 0 &&
                     state["fault"] == 0 && state["retired"] == 0 && state["ordinal"] == (ulong)i &&
                     state["gap"] == (ulong)(cooldown - wait - 1) &&
@@ -133,7 +187,7 @@ public static class LiveCpuStepReplay
             }
 
             Hold();
-            state = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
+            state = Evaluate(inputs, enabled: true, reset: false, state);
             Require(state["request"] == 1 && state["write"] == 0 && state["address"] == pc,
                 "Live Step must begin with a fetch at architectural PC.");
             inputs["start"] = 0;
@@ -202,19 +256,19 @@ public static class LiveCpuStepReplay
                 // advances the trace or commits a store to the image.
                 if (valid)
                 {
-                    RequireResponseFault(0, data, i, cycle);
+                    RequireResponseFault(0, data, i, cycle, "missing-fetch-response", cycle == latency);
                     if (cycle == latency)
-                        RequireResponseFault(1, 0xFF, i, cycle);
+                        RequireResponseFault(1, 0xFF, i, cycle, "unsupported-opcode", true);
                 }
                 else if (cycle < staStoreSlot && !checkedUnsolicitedResponse)
                 {
-                    RequireResponseFault(1, 0, i, cycle);
+                    RequireResponseFault(1, 0, i, cycle, "unsolicited-response");
                     checkedUnsolicitedResponse = true;
                 }
                 inputs["response_valid"] = valid ? 1UL : 0UL;
                 inputs["read_data"] = data;
                 Hold();
-                state = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
+                state = Evaluate(inputs, enabled: true, reset: false, state);
                 Require(state["fault"] == 0, $"The live controller refused the response at Step {i}, edge {cycle}.");
                 Require((state["retired"] == 1) == (cycle == retirementSlot),
                     $"Live Step retirement differs from the certified calendar at Step {i}, edge {cycle}.");
@@ -247,6 +301,7 @@ public static class LiveCpuStepReplay
             inputs["response_valid"] = inputs["read_data"] = 0;
         }
         token.ThrowIfCancellationRequested();
-        return frames.MoveToImmutable();
+        Require(profile is null or "sta-nop" || capturedProbe, "The selected fault probe is unreachable in this calendar.");
+        return (frames.MoveToImmutable(), edges.ToImmutable());
     }
 }

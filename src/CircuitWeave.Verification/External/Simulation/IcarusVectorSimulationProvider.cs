@@ -343,8 +343,10 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             (waveforms.Count == 1 &&
              waveforms[0] != "vcd"))
             throw new SimulationRefusal("CWEXT03-WAVEFORM", "Only no waveform or vcd is supported.");
-        if (paired && (cpu || pair!.ClockPort != "clk" || string.IsNullOrEmpty(pair.ResetPort) ||
+        if (paired && (cpu || string.IsNullOrEmpty(pair!.ClockPort) || pair.ClockPort.Length > 64 || !Identifier.IsMatch(pair.ClockPort) ||
+                string.IsNullOrEmpty(pair.ResetPort) || pair.ResetPort.Length > 64 ||
                 pair.ResetPort == pair.ClockPort || !Identifier.IsMatch(pair.ResetPort) ||
+                pair.PreEdgeHandshake && topModule == "cw_ext03_tb" ||
                 scenario.ClockContractText != ExternalSimulationDigests.ClockedPairContractText(pair)))
             throw new SimulationRefusal("CWEXT03-PLAN", "Unsupported paired clock contract.");
         if (!cpu && !paired && scenario.ClockContractText != (scenario.Clocked
@@ -365,7 +367,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
                     ports.Where(p => p.Direction == ExternalSimulationDirection.Output).Sum(p => p.Width) > 256 :
                 ports.Count(p => p.Direction == ExternalSimulationDirection.Output) != 1) ||
             ports.All(p => p.Direction != ExternalSimulationDirection.Input) ||
-            ports.Any(p => p.Name == "cw_ext03_tb"))
+                ports.Any(p => p.Name == "cw_ext03_tb" || scenario.ClockedPair?.PreEdgeHandshake == true && p.Name == "dut"))
             throw new SimulationRefusal("CWEXT03-PORTS",
                 "Expected unique flat 1..64-bit ports matching the selected simulation profile.");
         Dictionary<string, int> inputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Input)
@@ -373,7 +375,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
         Dictionary<string, int> outputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Output)
             .ToDictionary(p => p.Name, p => p.Width, StringComparer.Ordinal);
         if (scenario.Clocked &&
-            (!inputs.TryGetValue("clk", out int clk) || clk != 1 ||
+            (!inputs.TryGetValue(pair?.ClockPort ?? "clk", out int clk) || clk != 1 ||
              !inputs.TryGetValue(pair?.ResetPort ?? (cpu ? "reset" : "rst"), out int rst) || rst != 1 ||
              scenario.Vectors.Count < 3))
             throw new SimulationRefusal("CWEXT03-CLOCK", "Clock/reset trace is incomplete.");
@@ -394,18 +396,19 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             if (paired)
             {
                 var vectors = scenario.Vectors;
-                if (vectors[0].Inputs["clk"] != "1" || vectors[0].Inputs[resetName] != "1")
+                string clockName = pair!.ClockPort;
+                if (vectors[0].Inputs[clockName] != "1" || vectors[0].Inputs[resetName] != "1")
                     throw new SimulationRefusal("CWEXT03-CLOCK", "Paired trace must begin with a reset rising edge.");
                 for (int i = 1; i < vectors.Count; i += 2)
                 {
                     var low = vectors[i];
                     var high = vectors[i + 1];
                     var previous = vectors[i - 1];
-                    if (low.Inputs["clk"] != "0" || high.Inputs["clk"] != "1" ||
-                        low.ExpectedOutputs.Any(p => previous.ExpectedOutputs[p.Key] != p.Value) ||
-                        low.Inputs.Any(p => p.Key != "clk" && high.Inputs[p.Key] != p.Value))
+                    if (low.Inputs[clockName] != "0" || high.Inputs[clockName] != "1" ||
+                        !pair.PreEdgeHandshake && low.ExpectedOutputs.Any(p => previous.ExpectedOutputs[p.Key] != p.Value) ||
+                        low.Inputs.Any(p => p.Key != clockName && high.Inputs[p.Key] != p.Value))
                         throw new SimulationRefusal("CWEXT03-CLOCK",
-                            "Paired trace requires stable setup, a held low sample and alternating rising edges.");
+                            "Paired trace requires stable setup and alternating rising edges; legacy pairs also hold the low sample.");
                 }
                 return;
             }
@@ -504,23 +507,25 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
 
     private static string BuildHarness(string top, ExternalSimulationScenario scenario, bool vcd)
     {
+        bool handshake = scenario.ClockedPair?.PreEdgeHandshake == true;
+        string Id(string name) => handshake ? "\\" + name + " " : name;
         ExternalSimulationPort[] ports = scenario.Ports.OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
         ExternalSimulationPort[] outputs = ports.Where(p => p.Direction == ExternalSimulationDirection.Output).ToArray();
-        string output = outputs.Length == 1 ? outputs[0].Name : "{" + string.Join(",", outputs.Select(p => p.Name)) + "}";
+        string output = outputs.Length == 1 ? Id(outputs[0].Name) : "{" + string.Join(",", outputs.Select(p => Id(p.Name))) + "}";
         StringBuilder sb = new StringBuilder("`timescale 1ns/1ps\nmodule cw_ext03_tb;\n");
         foreach (ExternalSimulationPort? port in ports)
             sb.Append(port.Direction == ExternalSimulationDirection.Input ? "reg " : "wire ")
-                .Append('[').Append(port.Width - 1).Append(":0] ").Append(port.Name)
+                .Append('[').Append(port.Width - 1).Append(":0] ").Append(Id(port.Name))
                 .Append(";\n");
-        sb.Append(top).Append(" dut (");
-        sb.Append(string.Join(", ", ports.Select(p => "." + p.Name + "(" + p.Name + ")")));
+        sb.Append(Id(top)).Append(" dut (");
+        sb.Append(string.Join(", ", ports.Select(p => "." + Id(p.Name) + "(" + Id(p.Name) + ")")));
         sb.Append(");\ninitial begin\n");
         if (vcd) sb.Append(" $dumpfile(\"trace.vcd\"); $dumpvars(0, cw_ext03_tb);\n");
         for (int i = 0; i < scenario.Vectors.Count; i++)
         {
             foreach (ExternalSimulationPort? port in ports.Where(p => p.Direction == ExternalSimulationDirection.Input)
-                .OrderBy(p => scenario.Clocked && p.Name == "clk" ? 1 : 0))
-                sb.Append(' ').Append(port.Name).Append(" = ").Append(port.Width)
+                .OrderBy(p => scenario.Clocked && p.Name == (scenario.ClockedPair?.ClockPort ?? "clk") ? 1 : 0))
+                sb.Append(' ').Append(Id(port.Name)).Append(" = ").Append(port.Width)
                     .Append("'h").Append(scenario.Vectors[i].Inputs[port.Name]).Append(";\n");
             sb.Append(" #1; $display(\"CWEXT03|").Append(i)
                 .Append("|%h\", ").Append(output).Append(");\n");

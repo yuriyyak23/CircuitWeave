@@ -20,7 +20,11 @@ internal static class ClockedParityExport
     {
         try
         {
-            Require(Text(export, "schema") == "circuitweave.clocked-circt-sv-result/v1" &&
+            Require(export.ValueKind == JsonValueKind.Object && export.EnumerateObject().Select(p => p.Name)
+                .Distinct(StringComparer.Ordinal).Count() == export.EnumerateObject().Count(), "Duplicate export fields.");
+            string schema = Text(export, "schema");
+            bool audited = schema == "circuitweave.clocked-circt-sv-result/v2";
+            Require((audited || schema == "circuitweave.clocked-circt-sv-result/v1") &&
                 Text(export, "status") == "CandidateOnly" &&
                 Text(export, "publication") == "NotRun" && Text(export, "verification") == "NotRun" &&
                 Text(export, "release") == CirctScalarCandidateEmitter.QualifiedRelease &&
@@ -41,6 +45,28 @@ internal static class ClockedParityExport
                 Digest(export.GetProperty("exportToolAudit"), "inputSha256"), "Reused tool invocation.");
             CheckAudit(export.GetProperty("versionToolAudit"), null);
             CheckAudit(export.GetProperty("exportToolAudit"), Sha(circt));
+            if (audited)
+            {
+                string executable = Text(export, "firtoolPath");
+                string workspace = Text(export, "firtoolWorkingDirectory");
+                Require(ClockedParityObservation.CanonicalLinuxPath(executable) && executable != "/" &&
+                    ClockedParityObservation.CanonicalLinuxPath(workspace) && executable != workspace,
+                    "Invalid firtool invocation paths.");
+                string versionStdout = Text(export, "firtoolVersionStdout", 16_384);
+                Require(versionStdout.Split('\n').Any(line => line.TrimEnd('\r') == "CIRCT " + CirctScalarCandidateEmitter.QualifiedRelease),
+                    "Unqualified firtool version banner.");
+                string versionSha = Sha(new UTF8Encoding(false, true).GetBytes(versionStdout));
+                JsonElement versionAudit = export.GetProperty("versionToolAudit");
+                JsonElement exportAudit = export.GetProperty("exportToolAudit");
+                Require(Digest(versionAudit, "stdoutSha256") == versionSha, "Version stdout pin differs.");
+                CheckInvocation(versionAudit, true, executable, workspace, mlirSha);
+                CheckInvocation(exportAudit, false, executable, workspace, mlirSha);
+            }
+            else
+            {
+                Require(!export.TryGetProperty("firtoolPath", out _) && !export.TryGetProperty("firtoolWorkingDirectory", out _) &&
+                    !export.TryGetProperty("firtoolVersionStdout", out _), "Mixed v1 and v2 audit fields.");
+            }
 
             var codec = new CanonicalHwirSerializer();
             HwDesign design = codec.Deserialize(hwir);
@@ -109,6 +135,8 @@ internal static class ClockedParityExport
 
     private static void CheckAudit(JsonElement audit, string? stdoutSha)
     {
+        Require(audit.ValueKind == JsonValueKind.Object && audit.EnumerateObject().Select(p => p.Name)
+            .Distinct(StringComparer.Ordinal).Count() == audit.EnumerateObject().Count(), "Duplicate tool audit fields.");
         Require(Text(audit, "toolId") == "firtool" &&
             Digest(audit, "executableSha256") == CirctScalarCandidateEmitter.QualifiedExecutableSha256 &&
             audit.GetProperty("exitCode").GetInt32() == 0 &&
@@ -122,6 +150,13 @@ internal static class ClockedParityExport
         ToolAuditRecord record = audit.Deserialize<ToolAuditRecord>(JsonSerializerOptions.Web)
             ?? throw new InvalidDataException("Missing tool audit.");
         Require(record.DeterministicDigest == Digest(audit, "deterministicDigest"), "Tool audit digest differs.");
+    }
+
+    private static void CheckInvocation(JsonElement audit, bool version, string executable, string workspace, string mlirSha)
+    {
+        string replayed = CirctScalarCandidateEmitter.ReplayClockedAudit(version, executable, workspace, mlirSha,
+            Digest(audit, "stdoutSha256"), Digest(audit, "stderrSha256"));
+        Require(replayed == Digest(audit, "deterministicDigest"), "Firtool invocation differs from its pinned plan.");
     }
 
     private static byte[] Bytes(JsonElement element, string property, int limit)

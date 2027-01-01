@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Verification.External.Simulation;
 using CircuitWeave.Verification.IndependentLadder;
 
 namespace CircuitWeave.Cli;
@@ -56,10 +57,23 @@ internal static partial class CpuWindowInspectCommand
         var optionNames = args.Where((_, i) => i >= 2 && i % 2 == 0).ToArray();
         bool includeRtl = optionNames.Any(name => name is "--rtl-capture" or "--rtl-capture-sha256");
         bool requireRetentionReport = optionNames.Any(name => name is "--retention-report" or "--retention-report-sha256");
+        bool requireReceipt = optionNames.Any(name => name is "--runtime-receipt" or "--runtime-receipt-sha256" or
+            "--runtime-context" or "--runtime-context-sha256");
+        bool retainEvidence = optionNames.Contains("--retain-runtime-evidence", StringComparer.Ordinal);
+        bool openEvidence = optionNames.Contains("--runtime-evidence-manifest-sha256", StringComparer.Ordinal);
+        if (retainEvidence && openEvidence || (retainEvidence || openEvidence) && !requireReceipt || requireReceipt && !includeRtl)
+            throw new InvalidDataException("A runtime receipt requires a paired RTL capture and at most one retention mode.");
         List<string> files = ["--runtime-state", "--step-trace"];
         if (includeRtl) files.Add("--rtl-capture");
         if (requireRetentionReport) files.Add("--retention-report");
-        var options = CaptureOptions(args, files.ToArray());
+        if (requireReceipt) files.AddRange(["--runtime-receipt", "--runtime-context"]);
+        string[] evidenceOptions = retainEvidence ? ["--retain-runtime-evidence"] :
+            openEvidence ? ["--runtime-evidence-manifest-sha256"] : [];
+        var options = PinnedFileOptions(args, true, files.ToArray(), evidenceOptions);
+        string? evidenceManifest = options.GetValueOrDefault("--runtime-evidence-manifest-sha256");
+        if (retainEvidence && options["--retain-runtime-evidence"] != "true" ||
+            openEvidence && !ExternalSimulationDigests.IsSha256(evidenceManifest ?? ""))
+            throw new InvalidDataException("Expected --retain-runtime-evidence true or a lowercase evidence manifest SHA-256.");
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
         {
@@ -75,7 +89,7 @@ internal static partial class CpuWindowInspectCommand
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
             string address = options["--manifest-sha256"];
-            var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, pins, out _, token);
+            var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, pins, out var graph, token);
             var (initial, trace) = ReadRuntimeFiles(options, token);
             token.ThrowIfCancellationRequested();
             int Compare(System.Collections.Immutable.ImmutableArray<CpuWindowFrame> frames) =>
@@ -118,7 +132,35 @@ internal static partial class CpuWindowInspectCommand
                 sourceTraceMatch = true, liveCapture = "NotRun", qualification = "NotRun"
             };
             string json;
-            if (requireRetentionReport)
+            DateTimeOffset? checkedDeadline = null;
+            if (requireReceipt)
+            {
+                string receiptSha = options["--runtime-receipt-sha256"];
+                string contextSha = options["--runtime-context-sha256"];
+                var receipt = ReadPinnedJson(options["--runtime-receipt"], receiptSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
+                var context = ReadPinnedJson(options["--runtime-context"], contextSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
+                string? retentionReportSha = options.GetValueOrDefault("--retention-report-sha256");
+                checkedDeadline = CpuWindowRuntimeReceipt.Verify(receipt, receiptSha, context, contextSha, snapshot.Handle,
+                    options["--runtime-state-sha256"], options["--step-trace-sha256"], options["--rtl-capture-sha256"],
+                    retentionReportSha, DateTimeOffset.UtcNow);
+                var dependency = CpuWindowRuntimeEvidenceStore.Bind(store, snapshot.Handle, graph, receipt, receiptSha,
+                    contextSha, retainEvidence, evidenceManifest, token);
+                json = JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw.cpu-window-runtime-inspection/v4",
+                    scope = "CandidateOnly", runtime = report, rtlObservations,
+                    retentionReportSha256 = retentionReportSha,
+                    runtimeEvidence = new
+                    {
+                        evidenceScope = "whole-cpu-window-runtime", receiptSha256 = receiptSha, contextSha256 = contextSha,
+                        deadlineUtc = checkedDeadline, manifestSha256 = dependency.ManifestSha256,
+                        stage = dependency.Key.Step.ToString(), keySha256 = dependency.Key.Digest,
+                        dependencies = dependency.Key.Dependencies
+                    },
+                    publication = "NotRun", qualification = "NotRun", physicalPpa = "NotRun"
+                });
+            }
+            else if (requireRetentionReport)
                 json = JsonSerializer.Serialize(new
                 {
                     schemaVersion = "cw.cpu-window-runtime-inspection/v3",
@@ -136,6 +178,8 @@ internal static partial class CpuWindowInspectCommand
             else
                 json = JsonSerializer.Serialize(report);
             CpuWindowCheckpointStore.Recheck(store, address, token);
+            if (checkedDeadline is { } deadline && deadline <= DateTimeOffset.UtcNow)
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED", "The receipt context expired during verification.");
             token.ThrowIfCancellationRequested();
             Console.WriteLine(json);
             return 0;

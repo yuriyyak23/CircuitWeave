@@ -54,7 +54,10 @@ internal static partial class CpuWindowInspectCommand
 
     internal static int RunPhysical(string[] args)
     {
-        var options = CaptureOptions(args, "--dedicated-physical", "--shared-physical");
+        bool mapping = args.Where((_, i) => i >= 2 && i % 2 == 0)
+            .Any(name => name is "--mapping-capture" or "--mapping-capture-sha256");
+        var options = mapping ? CaptureOptions(args, "--dedicated-physical", "--shared-physical", "--mapping-capture")
+            : CaptureOptions(args, "--dedicated-physical", "--shared-physical");
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
         {
@@ -89,12 +92,20 @@ internal static partial class CpuWindowInspectCommand
             };
             var profile = dedicated.Target.Sky130HdProfile!;
             var target = dedicated.Target.Descriptor!;
-            string json = JsonSerializer.Serialize(new
+            object? mappingEvidence = null;
+            if (mapping)
             {
-                schemaVersion = "cw.cpu-window-physical-inspection/v1",
+                string capturePin = options["--mapping-capture-sha256"];
+                byte[] capture = ReadPinnedJson(options["--mapping-capture"], capturePin, PhysicalMappingLimit, token);
+                mappingEvidence = CheckPhysicalMapping(capture, capturePin, comparison, dedicated,
+                    options["--dedicated-physical-sha256"], shared, options["--shared-physical-sha256"], token);
+            }
+            var report = new
+            {
+                schemaVersion = mapping ? "cw.cpu-window-physical-inspection/v2" : "cw.cpu-window-physical-inspection/v1",
                 manifestSha256 = address, attemptId = expected.AttemptId,
                 scope = comparison.SharedMinusDedicated is null ? "Blocked" : "ReportOnly",
-                rtlToMappedNetlist = "Unverified", qualification = "NotRun", tapeoutReady = false,
+                rtlToMappedNetlist = mapping ? "PinnedMappingCaptureMatched" : "Unverified", qualification = "NotRun", tapeoutReady = false,
                 conditions = new
                 {
                     target.Part, target.ClockPeriodNs, profile.Corner, profile.PdkRevision,
@@ -106,7 +117,16 @@ internal static partial class CpuWindowInspectCommand
                 dedicated = Describe(comparison.Dedicated, dedicated),
                 shared = Describe(comparison.Shared, shared),
                 sharedMinusDedicated = comparison.SharedMinusDedicated
-            });
+            };
+            string json;
+            if (mapping)
+            {
+                var document = JsonSerializer.SerializeToNode(report)!.AsObject();
+                document["mappingEvidence"] = JsonSerializer.SerializeToNode(mappingEvidence);
+                json = document.ToJsonString();
+            }
+            else
+                json = JsonSerializer.Serialize(report);
             CpuWindowCheckpointStore.Recheck(store, address, token);
             token.ThrowIfCancellationRequested();
             Console.WriteLine(json);

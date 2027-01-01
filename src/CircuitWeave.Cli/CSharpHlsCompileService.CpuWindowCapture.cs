@@ -107,9 +107,41 @@ public sealed partial class CSharpHlsCompileService
     }
 
     internal static object PreviewCapturedLiveCpuStep(ReadOnlyMemory<byte> requestBytes,
-        string expectedRequestSha256, CpuWindowCapturedInput input, CancellationToken token)
+        string expectedRequestSha256, CpuWindowCapturedInput input, CancellationToken token, string? busPlan = null)
+    {
+        var prepared = PrepareCapturedLiveCpuStep(requestBytes, expectedRequestSha256, input, busPlan, token);
+        var preview = new
+        {
+            schemaVersion = "cw.cpu-live-step-preview/v1",
+            status = "PreviewOnly",
+            input.AttemptId,
+            RequestSha256 = expectedRequestSha256,
+            input.SnapshotSha256,
+            input.ExpectationSha256,
+            prepared.SemanticId,
+            prepared.HwirSha256,
+            hwir = Convert.ToBase64String(prepared.Hwir),
+            retirements = prepared.Frames
+        };
+        if (prepared.BusPlan is null) return preview;
+
+        return new
+        {
+            schemaVersion = "cw.cpu-live-step-preview/v2",
+            status = "PreviewOnly",
+            candidate = preview,
+            busPlan = prepared.BusPlan.Describe()
+        };
+    }
+
+    internal sealed record LiveCpuStepPrepared(string SemanticId, string HwirSha256, byte[] Hwir,
+        ImmutableArray<CpuWindowFrame> Frames, LiveCpuStepBusArtifacts? BusPlan);
+
+    internal static LiveCpuStepPrepared PrepareCapturedLiveCpuStep(ReadOnlyMemory<byte> requestBytes,
+        string expectedRequestSha256, CpuWindowCapturedInput input, string? busPlan, CancellationToken token)
     {
         const string refusal = "FG-CPU-LIVE-STEP";
+        ArgumentNullException.ThrowIfNull(input);
         if (input.Cma is not null || !string.IsNullOrEmpty(input.SharedHwirSha256) ||
             !string.IsNullOrEmpty(input.DedicatedHwirSha256) &&
                 !ExternalSimulationDigests.IsSha256(input.DedicatedHwirSha256))
@@ -129,23 +161,14 @@ public sealed partial class CSharpHlsCompileService
             !string.IsNullOrEmpty(input.DedicatedHwirSha256) && sha != input.DedicatedHwirSha256)
             throw new VerificationRefusal(refusal, "Live Step HWIR exceeds its budget or differs from its pin.");
         var graph = ClockedStateEvaluator.Open(bytes, sha, token);
-        var observed = LiveCpuStepReplay.Observe(graph, witness, bound.InitialImage, token);
+        var (observed, busEdges) = busPlan is null
+            ? (LiveCpuStepReplay.Observe(graph, witness, bound.InitialImage, token), ImmutableArray<LiveCpuStepBusEdge>.Empty)
+            : LiveCpuStepReplay.ObserveWithBusPlan(graph, witness, bound.InitialImage, busPlan, token);
         if (CpuWindowPlan.ExpectationDigest(input.AttemptId, observed) != input.ExpectationSha256)
             throw new VerificationRefusal(refusal, "Observed effects differ from the independent trace.");
 
-        return new
-        {
-            schemaVersion = "cw.cpu-live-step-preview/v1",
-            status = "PreviewOnly",
-            input.AttemptId,
-            RequestSha256 = expectedRequestSha256,
-            input.SnapshotSha256,
-            input.ExpectationSha256,
-            graph.SemanticId,
-            HwirSha256 = sha,
-            hwir = Convert.ToBase64String(bytes),
-            retirements = observed
-        };
+        return new(graph.SemanticId, sha, bytes, observed, busPlan is null ? null :
+            LiveCpuStepBusPlan.Build(validation.Validated, bytes, sha, busPlan, busEdges, token));
     }
 
     private static BoundCpuWindowCapture BindCpuWindowCapture(ReadOnlyMemory<byte> requestBytes,

@@ -228,7 +228,7 @@ public sealed class HardwareSemanticGraph
     internal ImmutableArray<BehavioralScheduleProjectionResult> Sources { get; }
 }
 
-public enum CompilerStep { Semantic, Bir, Architecture, Schedule, Hwir, Rtl, Publication, Elastic }
+public enum CompilerStep { Semantic, Bir, Architecture, Schedule, Hwir, Rtl, Publication, Elastic, RuntimeEvidence }
 
 public sealed record CompilerStageKey(CompilerStep Step, string Digest, ImmutableArray<string> Dependencies);
 
@@ -326,6 +326,10 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
                 CompilerStep.Elastic when seen.ContainsKey(CompilerStep.Schedule) && !seen.ContainsKey(CompilerStep.Publication) => [CompilerStep.Rtl],
                 CompilerStep.Publication when seen.ContainsKey(CompilerStep.Rtl) => [CompilerStep.Hwir, CompilerStep.Rtl],
                 CompilerStep.Publication => [CompilerStep.Hwir],
+                CompilerStep.RuntimeEvidence when seen.Count == 6 && seen.ContainsKey(CompilerStep.Semantic) &&
+                    seen.ContainsKey(CompilerStep.Bir) && seen.ContainsKey(CompilerStep.Architecture) &&
+                    seen.ContainsKey(CompilerStep.Schedule) && seen.ContainsKey(CompilerStep.Hwir) &&
+                    seen.ContainsKey(CompilerStep.Rtl) => [CompilerStep.Rtl],
                 _ => throw new InvalidDataException("Unknown compiler stage.")
             };
             if (parents.Any(parent => !seen.ContainsKey(parent)) ||

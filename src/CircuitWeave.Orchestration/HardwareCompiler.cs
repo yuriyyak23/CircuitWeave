@@ -196,6 +196,26 @@ public sealed partial class HardwareCompiler
             .ConfigureAwait(false));
     }
 
+    /// <summary>Replay exactly the selected HWIR checkpoint and emit its RTL.</summary>
+    public async Task<(MemoryBirCheckpointResult Checkpoint, CompilationResult<ClockedCompilationOutcome> Result)>
+        ReplayExactRamHwirAsync(HardwareMemoryBirRequest input, CompilerStageStore store, string checkpoint,
+            RamStagedPolicy policy, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        PersistentHardwareMemoryStages stages = persistentMemory ??
+            throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
+        string? opcode = policy.Selection();
+        MemoryBirCheckpointResult saved = await stages.ResumePhysicalAsync(input, snapshot, request, store,
+            checkpoint, opcode, token, requireHwir: true).ConfigureAwait(false);
+        if (saved.CheckpointSha256 != checkpoint || saved.ReplayedHwirSha256 is not { } hwir ||
+            !HardwareBuildSession.IsSha256(hwir))
+            throw new InvalidDataException("Exact replay replaced the selected HWIR checkpoint or lost its pin.");
+        token.ThrowIfCancellationRequested();
+        CompilationResult<ClockedCompilationOutcome> result = await CompilePhysicalAsync(Variants(null), saved,
+            opcode, true, token).ConfigureAwait(false);
+        return (saved, result);
+    }
+
     /// <summary>Emit one approved HWIR row from SDK exploration. The caller pins
     /// the row independently. The stored lineage and bounds are replayed before
     /// invoking the backend. A prior candidate never transfers run authority.</summary>

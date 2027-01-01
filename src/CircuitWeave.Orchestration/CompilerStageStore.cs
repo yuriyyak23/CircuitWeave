@@ -40,6 +40,8 @@ public sealed class CompilerStageStore
 
     private readonly Func<string, CancellationToken, byte[]?>? openRetained;
 
+    internal bool HasExternalRetention => commitRetained is not null || openRetained is not null;
+
     public CompilerStageStore(string directory) : this(directory, null) { }
 
     public CompilerStageStore(string directory,

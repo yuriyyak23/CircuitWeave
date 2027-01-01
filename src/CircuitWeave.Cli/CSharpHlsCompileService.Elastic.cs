@@ -146,6 +146,44 @@ public sealed partial class CSharpHlsCompileService
         return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
     }
 
+    private static async Task<CSharpHlsCompileResponse> DualElasticResultAsync(HardwareCompiler domain,
+        CompilationResult<HardwareVariantResult> core, string top, int stages,
+        string semanticId, string birId, string scheduleInputSha256, string producerImageSha256,
+        string producerSourceSnapshotSha256, CancellationToken token, IReadOnlyDictionary<string, string>? inspectionOptions)
+    {
+        string workerName = top + "_worker";
+        var worker = await (stages == 0 ? domain.LowerElasticAsync(core, workerName, token) :
+            domain.LowerBufferedElasticAsync(core, workerName, stages, token)).ConfigureAwait(false);
+        var plan = worker.HandshakePlan ?? throw new InvalidDataException("Missing worker handshake plan.");
+        var dual = DualElasticWorkers.Wrap(worker, top, token);
+        byte[] coreRtl = core.Profile.Candidate!.CopyRtl()!;
+        byte[] workerRtl = Encoding.UTF8.GetBytes(worker.WrapperSystemVerilog);
+        byte[] topRtl = Encoding.UTF8.GetBytes(dual.SystemVerilog);
+        byte[] sidecar = plan.EncodeCheckpoint();
+        const int limit = CSharpHlsProducerReceiptContractV1.MaximumBytes - 2;
+        if ((long)coreRtl.Length + workerRtl.Length + topRtl.Length + sidecar.Length > limit * 3 / 4)
+            throw new InvalidDataException("Dual elastic artifacts exceed the inline response budget.");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.elastic-dual-stage-result/v1", status = "CandidateOnly",
+            core.Invocation, core.RequestSha256, core.SnapshotSha256, semanticId, birId,
+            producerImageSha256, producerSourceSnapshotSha256, scheduleInputSha256,
+            coreHwirSha256 = core.HwirSha256, coreRtlSha256 = plan.RtlSha256,
+            coreRtlBase64 = coreRtl, workerModule = plan.WrapperModule, workerSha256 = worker.WrapperSha256,
+            workerBase64 = workerRtl, handshakeSha256 = Sha(sidecar), handshakeBase64 = sidecar,
+            topModule = top, topSha256 = dual.Sha256, topBase64 = topRtl, ports = dual.Ports,
+            workerCount = 2, workerOutputStages = stages,
+            maximumInflight = checked(2 * plan.MaximumInflight + 1),
+            arbitration = "RoundRobinRegisteredOutput", publication = "NotRun", verification = "NotRun"
+        }, JsonSerializerOptions.Web);
+        if (bytes.Length > limit)
+            throw new InvalidDataException("Dual elastic stage report exceeds the response budget.");
+        if (inspectionOptions is not null)
+            return InspectDualElastic(bytes, plan, dual, inspectionOptions, token);
+        token.ThrowIfCancellationRequested();
+        return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(bytes));
+    }
+
     private static ElasticTransferInputs ReadElasticTransferInputs(byte[] bytes)
     {
         using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 32 });

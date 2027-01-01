@@ -83,7 +83,7 @@ public static class ProductionPipelineCommand
     // Commands are intentionally opt-in; the historical CandidateCliWorkflow is unchanged.
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "compare-cpu-window" or "inspect-cpu-rtl" or "inspect-cpu-physical" or "inspect-cpu-runtime" or "prepare-cpu-expectations" or "prepare-cpu-rtl" or "retain-cpu-window" or "preview-cpu-window" or "preview-cpu-cma" or "preview-cpu-mixed" or "preview-cpu-step"))
+        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate" or "inspect-cpu-window" or "compare-cpu-window" or "inspect-cpu-rtl" or "inspect-cpu-step-rtl" or "inspect-cpu-physical" or "inspect-cpu-runtime" or "prepare-cpu-expectations" or "prepare-cpu-rtl" or "retain-cpu-window" or "preview-cpu-window" or "preview-cpu-cma" or "preview-cpu-mixed" or "preview-cpu-step"))
             return 2;
 
         try
@@ -102,6 +102,8 @@ public static class ProductionPipelineCommand
                 return CpuWindowInspectCommand.RunPhysical(args);
             if (args[1] == "inspect-cpu-rtl")
                 return await CpuWindowInspectCommand.RunRtlAsync(args).ConfigureAwait(false);
+            if (args[1] == "inspect-cpu-step-rtl")
+                return CpuLiveStepInspectCommand.Run(args);
             if (args[1] == "retain-cpu-window")
                 return await CpuWindowRetainCommand.RunAsync(args).ConfigureAwait(false);
             if (args[1] == "preview-cpu-mixed")

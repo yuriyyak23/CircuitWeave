@@ -82,6 +82,36 @@ internal static class ClockedParityObservation
             "Missing tool steps, arguments or samples.");
     }
 
+    /// <summary>Cold-check one externally supplied observation without executing tools.</summary>
+    internal static int ReplaySingle(ExternalSimulationRequest request, ExternalSimulationObservation observation,
+        string iverilogPath, string vvpPath)
+    {
+        Require(request?.Scenario is { Clocked: true, ClockedPair: not null } && observation is not null,
+            "Missing clocked observation.");
+        RequireCollections(observation!);
+        var scenario = request!.Scenario!;
+        var pair = scenario.ClockedPair!;
+        string plan = ExternalSimulationDigests.PlanSha256(scenario);
+        string clock = ExternalSimulationDigests.ClockSha256(scenario);
+        Require(pair.ClockPort != pair.ResetPort && scenario.ClockContractText ==
+            ExternalSimulationDigests.ClockedPairContractText(pair) && request.TestPlanDigest == plan &&
+            request.TimingContractDigest == clock && ExternalSimulationDigests.IsSha256(request.SourceSha256) &&
+            ExternalSimulationDigests.IsSha256(request.RtlSetDigest) && request.RequestedWaveformFormats is { Count: 0 } &&
+            CanonicalLinuxPath(request.SourcePath) && CanonicalLinuxPath(request.RtlPath) &&
+            request.SourcePath != request.RtlPath && CanonicalLinuxPath(request.WorkingDirectory) &&
+            CanonicalLinuxPath(iverilogPath) && CanonicalLinuxPath(vvpPath) && iverilogPath != vvpPath,
+            "Single request identities differ.");
+        // The provider validates port coverage, widths, clock alternation and held low samples.
+        var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(request.TopModule, scenario);
+        Require(observation!.HarnessSha256 == artifacts.HarnessSha256 &&
+            observation.CocotbDriverSha256 == artifacts.DriverSha256, "Generated artifact digest differs.");
+        CheckObservation(request, observation, scenario, plan, clock);
+        CheckInvocations(observation, iverilogPath, vvpPath);
+        Require(observation.Steps.Select(s => s.InvocationSha256).Distinct(StringComparer.Ordinal).Count() ==
+            observation.Steps.Count, "Tool invocation reused within run.");
+        return (scenario.Vectors.Count + 1) / 2;
+    }
+
     /// <summary>Replays the approved ToolBridge audit and generated artifact digests after comparison.</summary>
     internal static void CheckReceipt(ExternalSimulationObservation native, ExternalSimulationObservation circt,
         string iverilogPath, string vvpPath, string moduleName, ExternalSimulationScenario scenario)

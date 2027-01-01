@@ -9,7 +9,7 @@ namespace CircuitWeave.Cli;
 
 internal static class CpuWindowRetainCommand
 {
-    private const int MaximumCpuInputBytes = 48 * 1024 * 1024;
+    internal const int MaximumCpuInputBytes = 48 * 1024 * 1024;
     private static readonly JsonSerializerOptions CpuInputJson = new()
     {
         AllowDuplicateProperties = false,
@@ -17,6 +17,10 @@ internal static class CpuWindowRetainCommand
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 24
     };
+
+    internal static CpuWindowCapturedInput DecodeCpuInput(byte[] bytes) =>
+        JsonSerializer.Deserialize<CpuWindowCapturedInput>(bytes, CpuInputJson) ??
+            throw new InvalidDataException("Expected exact CPU window capture input.");
 
     internal static async Task<int> RunAsync(string[] args, bool preview = false)
     {
@@ -28,6 +32,9 @@ internal static class CpuWindowRetainCommand
         bool withEvidence = args.Where((_, i) => i >= 2 && i % 2 == 0)
             .Any(name => evidenceKeys.Contains(name, StringComparer.Ordinal));
         if (withEvidence) required = [.. required, .. evidenceKeys];
+        bool withBusPlan = preview && liveStep && args.Where((_, i) => i >= 2 && i % 2 == 0)
+            .Contains("--step-bus-plan", StringComparer.Ordinal);
+        if (withBusPlan) required = [.. required, "--step-bus-plan"];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
@@ -43,6 +50,9 @@ internal static class CpuWindowRetainCommand
             throw new InvalidDataException(preview
                 ? "Expected request, CPU input and lowercase SHA-256 pins."
                 : "Expected stage root, request, CPU input and lowercase SHA-256 pins.");
+        string? busPlan = options.GetValueOrDefault("--step-bus-plan");
+        if (busPlan is not (null or "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response"))
+            throw new InvalidDataException("Unsupported live Step bus plan.");
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -85,8 +95,7 @@ internal static class CpuWindowRetainCommand
             byte[] inputBytes = ReadPinned(options["--cpu-input"], MaximumCpuInputBytes,
                 options["--cpu-input-sha256"]);
             token.ThrowIfCancellationRequested();
-            CpuWindowCapturedInput input = JsonSerializer.Deserialize<CpuWindowCapturedInput>(inputBytes, CpuInputJson) ??
-                throw new InvalidDataException("Expected exact CPU window capture input.");
+            CpuWindowCapturedInput input = DecodeCpuInput(inputBytes);
             // Validate the independent trace before deriving artifacts, creating a
             // stage store or publishing preview bytes. Keep the v1 output intact.
             object? evidence = withEvidence ? CpuWindowInspectCommand.CheckCaptureEvidence(input, options, token) : null;
@@ -106,7 +115,7 @@ internal static class CpuWindowRetainCommand
             if (liveStep)
             {
                 var result = CSharpHlsCompileService.PreviewCapturedLiveCpuStep(
-                    requestBytes, options["--request-sha256"], input, token);
+                    requestBytes, options["--request-sha256"], input, token, busPlan);
                 Publish(result);
             }
             else if (preview)

@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using CircuitWeave.Backend;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -21,6 +20,10 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
         HwModule original = candidate.Design.Modules.Single();
         if (original.Ports.Count is < 4 or > 64 || original.Nodes.Count is < 2 or > 512 || original.Instances.Count != 0)
             throw Refusal("Clocked module exceeds interface or graph limits.");
+        // The native SV emitter and CIRCT must preserve the same unescaped names.
+        if (!ScalarCirctMlirLowerer.SafeName(original.Name) ||
+            original.Ports.Any(port => !ScalarCirctMlirLowerer.SafeName(port.Name)))
+            throw Refusal("Clocked module and ports require safe unescaped SystemVerilog identifiers.");
         string[] portOrder = original.Ports.Select(port => port.Name).ToArray();
         var serializer = new CanonicalHwirSerializer();
         byte[] bytes = serializer.Serialize(candidate);
@@ -59,8 +62,7 @@ internal sealed class ClockedSeqCirctMlirLowerer : IHardwareMlirLowerer
             module.Ports.Count(p => p.Direction == HwPortDirection.Output) != registers.Length ||
             module.Ports.Any(p => p.Type.FourState || p.Type.Width is < 1 or > 64 ||
                 (p.Name != clockName && p.Name != resetName &&
-                 (p.Kind != HwSignalKind.Data || p.Direction == HwPortDirection.InOut))) ||
-            !module.Ports.Select(p => p.Name).Append(module.Name).All(n => Regex.IsMatch(n, "^[a-zA-Z_][a-zA-Z0-9_]*$")))
+                 (p.Kind != HwSignalKind.Data || p.Direction == HwPortDirection.InOut))))
             throw Refusal("Unsupported registered output or data interface.");
         if (portOrder.Distinct(StringComparer.Ordinal).Count() != portOrder.Length || portOrder.Any(name => Port(name) is null))
             throw Refusal("Port order differs from frozen interface.");

@@ -62,6 +62,10 @@ public sealed class ElasticHandshakePlan
     /// describe the output wrapper and do not assert measured latency or II.</summary>
     public byte[] EncodeCheckpoint() => EncodeCheckpointForInvocation(Invocation);
 
+    /// <summary>Checks an earlier invocation's exact descriptive sidecar against this plan.</summary>
+    public bool MatchesCheckpoint(Guid invocation, ReadOnlySpan<byte> bytes) =>
+        invocation != Guid.Empty && bytes.SequenceEqual(EncodeCheckpointForInvocation(invocation));
+
     internal byte[] EncodeCheckpointForInvocation(Guid invocation) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
     {
         schema = "circuitweave.fixed-pipeline-elastic/v1",

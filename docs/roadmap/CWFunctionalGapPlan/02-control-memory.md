@@ -25,3 +25,9 @@ C622. `pipeline preview-cpu-mixed` выводит PreviewOnly для 2…64 за
 `pipeline preview-cpu-step` принимает закреплённый C# request и `CpuWindowCapturedInput`. Roslyn сверяет Step, ProcessOp, STA и NOP в одной Compilation. Для сверки нужны 2–64 кадра с первым STA и хотя бы одним NOP, образ 64 KiB и независимый SHA ожиданий. Принимается один опциональный HWIR SHA. Результат имеет статус PreviewOnly.
 
 Контроллер декодирует 00h и 32h из ответа памяти. Для STA он читает PC+1 и PC+2, формирует little-endian адрес и записывает A из регистра. NOP продвигает PC на один без записи. PC оборачивается на 16 битах. Повтор считывает память по адресам контроллера и сверяет эффекты после retirement. [Фаза 03](03-cpu-schedule.md#t29rw48--live-step-preview) · [Очередь](../../TEST_TODO.md#t29rw48--live-cpustep-stanop)
+
+## T29/RW48 · Live Step bus plan v1
+
+`preview-cpu-step --step-bus-plan` выдаёт план EXT03 из фактической трассы HWIR для STA/NOP и трёх ошибок ответа. Проверяются удержание при disabled edge, sticky fault и восстановление reset. SourceReviewed, независимый RTL запуск NotRun. [Полный протокол и границы](03-cpu-schedule.md#t29rw48--live-step-bus-plan-v1) · [Очередь](../../TEST_TODO.md#t29rw48--live-step-bus-plan-v1).
+
+T29/RW48 · FG-03/05/06/14. `inspect-cpu-step-rtl` повторно открывает одну native RTL ветвь из закреплённых request, CPU input, Host profile и receipt EXT03. Host вызывает `CaptureLiveCpuStepRtlAsync` на approved Linux bridge. CandidateOnly, Release CLI BuildConfirmed, внешнее исполнение NotRun. [Протокол](03-cpu-schedule.md#t29rw48--live-step-ext03-capture-v1) · [Очередь](../../TEST_TODO.md#t29rw48--live-step-ext03-capture-v1).

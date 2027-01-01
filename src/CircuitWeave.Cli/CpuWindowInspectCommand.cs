@@ -23,11 +23,13 @@ internal static partial class CpuWindowInspectCommand
         bool compare = args[1] == "compare-cpu-window";
         if (compare)
             required = [.. required, "--baseline-manifest-sha256", "--baseline-pins", "--baseline-pins-sha256", "--change"];
+        string[] sourceInputs = ["--baseline-request", "--request"];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             if (i + 1 >= args.Length ||
-                (!required.Contains(args[i], StringComparer.Ordinal) && args[i] != "--include-calendar") ||
+                (!required.Contains(args[i], StringComparer.Ordinal) && args[i] != "--include-calendar" &&
+                    !(compare && sourceInputs.Contains(args[i], StringComparer.Ordinal))) ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i], args[i + 1]))
                 throw new InvalidDataException("Expected one value per CPU checkpoint option.");
         }
@@ -38,10 +40,14 @@ internal static partial class CpuWindowInspectCommand
             !ExternalSimulationDigests.IsSha256(options["--manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--pins-sha256"]))
             throw new InvalidDataException("Expected stage root, pins file and two lowercase SHA-256 pins.");
+        string? change = options.GetValueOrDefault("--change");
+        bool compilationAxis = change is "source" or "reference" or "options";
+        bool physicalAxis = change is "target-clock" or "target-fu-budget";
         if (compare && (!ExternalSimulationDigests.IsSha256(options["--baseline-manifest-sha256"]) ||
             !ExternalSimulationDigests.IsSha256(options["--baseline-pins-sha256"]) ||
-            options["--change"] is not ("target" or "compilation")))
-            throw new InvalidDataException("Expected independent baseline pins and --change target or compilation.");
+            change is not ("target" or "compilation") && !compilationAxis && !physicalAxis ||
+            sourceInputs.Any(key => options.ContainsKey(key) != compilationAxis)))
+            throw new InvalidDataException("Expected independent baseline pins and a comparison mode. Source, reference and options require both request paths.");
 
         using var cancellation = new CancellationTokenSource();
         void Cancel(object? _, ConsoleCancelEventArgs e)
@@ -64,7 +70,20 @@ internal static partial class CpuWindowInspectCommand
                 string baseline = options["--baseline-manifest-sha256"];
                 var pins = ReadPins(options["--baseline-pins"], options["--baseline-pins-sha256"], token);
                 var previous = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, baseline, pins, out var prior, token);
-                var comparison = Compare(previous, prior, snapshot, graph, options["--change"], includeCalendar, token);
+                object? axisEvidence = null;
+                if (compilationAxis)
+                {
+                    byte[] baselineRequest = ReadPinnedJson(options["--baseline-request"], pins.RequestSha256,
+                        CSharpHlsRequestReaderV2.MaxRequestBytes, token);
+                    byte[] candidateRequest = ReadPinnedJson(options["--request"], expected.RequestSha256,
+                        CSharpHlsRequestReaderV2.MaxRequestBytes, token);
+                    CpuWindowPhysicalAxes.RequireSameTarget(previous, snapshot, token);
+                    RequireSameRetirements(previous, snapshot, token);
+                    axisEvidence = CpuWindowCompilationAxes.Compare(change!, baselineRequest, candidateRequest, pins, expected, token);
+                }
+                else if (physicalAxis)
+                    axisEvidence = CpuWindowPhysicalAxes.Compare(change!, previous, snapshot, token);
+                var comparison = Compare(previous, prior, snapshot, graph, change!, includeCalendar, token, axisEvidence);
                 CpuWindowCheckpointStore.Recheck(store, baseline, token);
                 CpuWindowCheckpointStore.Recheck(store, address, token);
                 token.ThrowIfCancellationRequested();
@@ -181,16 +200,17 @@ internal static partial class CpuWindowInspectCommand
     }
 
     private static string Compare(CpuWindowCheckpointSnapshot before, CompilerStageGraph prior,
-        CpuWindowCheckpointSnapshot after, CompilerStageGraph current, string change, bool includeCalendar, CancellationToken token)
+        CpuWindowCheckpointSnapshot after, CompilerStageGraph current, string change, bool includeCalendar, CancellationToken token, object? axisEvidence)
     {
         var a = before.Handle.Pins;
         var b = after.Handle.Pins;
         var changed = prior.InvalidatedBy(current);
-        if (change == "target")
+        if (change is "target" or "target-clock" or "target-fu-budget")
         {
             // Both readers have already matched every BIR and both hardware traces
             // to their independent expectation. Compare architectural time, not enabled edges.
-            if (a.AttemptId != b.AttemptId || a.SnapshotSha256 != b.SnapshotSha256 ||
+            if ((change != "target" && a.RequestSha256 != b.RequestSha256) ||
+                a.AttemptId != b.AttemptId || a.SnapshotSha256 != b.SnapshotSha256 ||
                 a.BindingSha256 != b.BindingSha256 || a.ExpectationSha256 != b.ExpectationSha256 ||
                 changed is not [CompilerStep.Architecture, CompilerStep.Schedule, CompilerStep.Hwir, CompilerStep.Rtl] ||
                 !before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()) ||
@@ -228,13 +248,40 @@ internal static partial class CpuWindowInspectCommand
             shared = Physical(snapshot.Shared.Plan, snapshot.Handle.Pins.Shared),
             stages = graph.Keys.Select(k => new { step = k.Step.ToString(), digest = k.Digest, dependencies = k.Dependencies })
         };
+        var baseline = Describe(before, prior);
+        var candidate = Describe(after, current);
+        var invalidated = changed.Select(step => step.ToString()).ToArray();
+        if (axisEvidence is not null)
+            return JsonSerializer.Serialize(new
+            {
+                schemaVersion = "cw.cpu-window-comparison/v3", status = "CandidateOnly", change, axisEvidence,
+                baseline, candidate, invalidated, externalRtl = "NotRun", qualification = "NotRun"
+            });
         return JsonSerializer.Serialize(new
         {
             schemaVersion = includeCalendar ? "cw.cpu-window-comparison/v2" : "cw.cpu-window-comparison/v1",
-            status = "CandidateOnly", change,
-            baseline = Describe(before, prior), candidate = Describe(after, current),
-            invalidated = changed.Select(step => step.ToString()), externalRtl = "NotRun", qualification = "NotRun"
+            status = "CandidateOnly", change, baseline, candidate, invalidated, externalRtl = "NotRun", qualification = "NotRun"
         });
+    }
+
+    private static void RequireSameRetirements(CpuWindowCheckpointSnapshot before, CpuWindowCheckpointSnapshot after,
+        CancellationToken token)
+    {
+        if (!before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()) ||
+            before.Observations.Length != after.Observations.Length)
+            throw new VerificationRefusal("FG-CPU-WINDOW-COMPILATION", "Expected the same initial image and retirement count.");
+
+        for (int i = 0; i < before.Observations.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var previous = before.Observations[i];
+            var current = after.Observations[i];
+            if (previous.ProgramCounter != current.ProgramCounter || previous.NextPc != current.NextPc ||
+                previous.Accumulator != current.Accumulator || previous.NextAccumulator != current.NextAccumulator ||
+                previous.Cycles != current.Cycles || previous.Write != current.Write ||
+                previous.ResultImageSha256 != current.ResultImageSha256 || !previous.Reads.SequenceEqual(current.Reads))
+                throw new VerificationRefusal("FG-CPU-WINDOW-COMPILATION", $"Architectural effects differ at retirement {i}.");
+        }
     }
 
     private static Dictionary<string, string> CaptureOptions(string[] args, params string[] captureNames)
@@ -248,6 +295,7 @@ internal static partial class CpuWindowInspectCommand
     {
         string[] required = [.. requiredOptions, .. captureNames.SelectMany(name => new[] { name, name + "-sha256" })];
         if (checkpoint) required = ["--stage-root", "--manifest-sha256", "--pins", "--pins-sha256", .. required];
+        string[] sourceInputs = ["--baseline-request", "--request"];
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {

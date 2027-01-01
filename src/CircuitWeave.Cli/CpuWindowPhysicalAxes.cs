@@ -1,0 +1,147 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text.Json;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Cli;
+
+/// <summary>Compares target axes after both retained CPU windows have passed cold replay.</summary>
+internal static class CpuWindowPhysicalAxes
+{
+    private static VerificationRefusal Refuse(string reason) =>
+        new("FG-CPU-WINDOW-TARGET", reason);
+
+    private static ScheduleProblemInput FirstProblem(CpuWindowPlan plan) =>
+        !plan.Schedules.IsDefaultOrEmpty && plan.Schedules[0] is { } first
+            ? first.Problem : throw Refuse("Missing initial schedule.");
+
+    private static string Digest<T>(T value) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+
+    private static object Target(CpuWindowPlan plan)
+    {
+        var problem = FirstProblem(plan);
+        // Target inputs are independent of the exact source symbol and BIR intent.
+        return new
+        {
+            problem.ClockDomain, problem.ClockPeriodPicoseconds, problem.InitiationInterval,
+            Memory = problem.MemoryPorts.ToArray(),
+            Resources = problem.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray(),
+            Fetch = problem.Operations.Single(op => op.Id == "step.fetch-opcode"),
+            Address = problem.Operations.Single(op => op.Id == "sta.form-address"),
+            NextPc = problem.Operations.Single(op => op.Id == "step.next-pc"),
+            plan.OperandAddress, plan.CmaComplement
+        };
+    }
+
+    /// <summary>Checks target equality without binding source-dependent BIR identities.</summary>
+    internal static void RequireSameTarget(CpuWindowCheckpointSnapshot before, CpuWindowCheckpointSnapshot after,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        foreach (var (a, b) in new[] { (before.Dedicated.Plan, after.Dedicated.Plan),
+                     (before.Shared.Plan, after.Shared.Plan) })
+        {
+            token.ThrowIfCancellationRequested();
+            if (Digest(Target(a)) != Digest(Target(b)))
+                throw Refuse("Compiler input comparison requires the same target.");
+        }
+    }
+
+    internal static object Compare(string axis, CpuWindowCheckpointSnapshot before,
+        CpuWindowCheckpointSnapshot after, CancellationToken token)
+    {
+        if (axis is not ("target-clock" or "target-fu-budget"))
+            throw Refuse("Unknown physical axis.");
+
+        bool anyFuChange = false;
+        object CompareSide(string side, CpuWindowPlan a, CpuWindowPlan b)
+        {
+            token.ThrowIfCancellationRequested();
+            if (a.Schedules.IsDefaultOrEmpty || b.Schedules.IsDefault || a.Schedules.Length != b.Schedules.Length)
+                throw Refuse("Target comparison requires the same frame calendar.");
+
+            var first = FirstProblem(a);
+            var second = FirstProblem(b);
+            var memoryIds = first.MemoryPorts.Select(p => p.ResourceId).ToHashSet(StringComparer.Ordinal);
+            if (!first.MemoryPorts.SequenceEqual(second.MemoryPorts) ||
+                first.Resources.Length != second.Resources.Length)
+                throw Refuse("Memory ports or resource inventory changed.");
+
+            var oldResources = first.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
+            var newResources = second.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
+            var capacityChanges = new List<object>();
+            for (int i = 0; i < oldResources.Length; i++)
+            {
+                var oldResource = oldResources[i];
+                var newResource = newResources[i];
+                if (oldResource.Id != newResource.Id)
+                    throw Refuse("Resource identity changed.");
+                if (oldResource.Capacity != newResource.Capacity || oldResource.IssueIntervalCycles != newResource.IssueIntervalCycles)
+                {
+                    if (axis != "target-fu-budget" || memoryIds.Contains(oldResource.Id) ||
+                        oldResource.Capacity < 1 || newResource.Capacity < 1 ||
+                        oldResource.IssueIntervalCycles is < 1 or > 32 || newResource.IssueIntervalCycles is < 1 or > 32)
+                        throw Refuse("A resource outside the selected axis changed.");
+                    capacityChanges.Add(new { oldResource.Id, beforeCapacity = oldResource.Capacity,
+                        afterCapacity = newResource.Capacity, beforeIssueInterval = oldResource.IssueIntervalCycles,
+                        afterIssueInterval = newResource.IssueIntervalCycles });
+                    anyFuChange = true;
+                }
+            }
+
+            bool clockChanged = first.ClockPeriodPicoseconds != second.ClockPeriodPicoseconds;
+            if (axis == "target-clock" ? !clockChanged : clockChanged)
+                throw Refuse("The selected target axis must change by itself.");
+
+            var problems = new List<object>();
+            for (int i = 0; i < a.Schedules.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var x = a.Schedules[i];
+                var y = b.Schedules[i];
+                if ((x is null) != (y is null))
+                    throw Refuse("Scheduled frame kinds differ.");
+                if (x is null || y is null) continue;
+                // Normalize only the requested target field. BIR, operations,
+                // dependencies, memory, timing and all other resource facts stay pinned.
+                var normalized = y.Problem with
+                {
+                    ClockPeriodPicoseconds = axis == "target-clock" ? x.Problem.ClockPeriodPicoseconds : y.Problem.ClockPeriodPicoseconds,
+                    Resources = axis == "target-fu-budget"
+                        ? y.Problem.Resources.Select(r => memoryIds.Contains(r.Id) ? r :
+                            x.Problem.Resources.Single(old => old.Id == r.Id)).ToImmutableArray()
+                        : y.Problem.Resources
+                };
+                if (x.Problem.ComputeDigest(token) != normalized.ComputeDigest(token) ||
+                    x.Problem.ClockPeriodPicoseconds != first.ClockPeriodPicoseconds ||
+                    y.Problem.ClockPeriodPicoseconds != second.ClockPeriodPicoseconds ||
+                    !x.Problem.Resources.SequenceEqual(first.Resources) || !y.Problem.Resources.SequenceEqual(second.Resources))
+                    throw Refuse($"Other target or semantic facts changed in {side} frame {i}.");
+                problems.Add(new { ordinal = i, before = x.Problem.ComputeDigest(token), after = y.Problem.ComputeDigest(token) });
+            }
+            if (Digest(a.OperandAddress) != Digest(b.OperandAddress) || Digest(a.CmaComplement) != Digest(b.CmaComplement))
+                throw Refuse("Optional target operations changed.");
+
+            return new
+            {
+                side,
+                beforeTargetSha256 = Digest(Target(a)), afterTargetSha256 = Digest(Target(b)),
+                beforePeriodPicoseconds = first.ClockPeriodPicoseconds, afterPeriodPicoseconds = second.ClockPeriodPicoseconds,
+                capacityChanges, problems
+            };
+        }
+
+        var dedicated = CompareSide("dedicated", before.Dedicated.Plan, after.Dedicated.Plan);
+        var shared = CompareSide("shared", before.Shared.Plan, after.Shared.Plan);
+        if (axis == "target-fu-budget" && !anyFuChange)
+            throw Refuse("The selected FU budget must change in at least one variant.");
+        return new
+        {
+            axis,
+            dedicated, shared
+        };
+    }
+}
