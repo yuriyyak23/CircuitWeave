@@ -182,23 +182,7 @@ public sealed partial class CSharpHlsCompileService
         }
 
         var host = DecodeDualExt03<DualHost>(Read("--dual-elastic-host", 16 * 1024), token);
-        static bool Tool(ExternalSimulationToolPin? p, string id) => p is not null && p.ToolId == id &&
-            ExternalSimulationDigests.IsSha256(p.BinarySha256) &&
-            ExternalSimulationDigests.IsSha256(p.VersionTranscriptSha256) &&
-            p.ExactVersion is { Length: >= 4 and <= 128 } && !p.ExactVersion.Any(char.IsControl);
-        Require(host.Schema == "cw.dual-elastic-ext03-host/v1" && host.PlanSha256 == planPin &&
-            host.ClockSha256 == clockPin && host.RtlSha256 == rtlPin && host.VectorsSha256 == vectorsPin &&
-            ClockedParityObservation.CanonicalLinuxPath(host.WorkingDirectory) && host.WorkingDirectory != "/" &&
-            ClockedParityObservation.CanonicalLinuxPath(host.IverilogPath) && host.IverilogPath != "/" &&
-            ClockedParityObservation.CanonicalLinuxPath(host.VvpPath) && host.VvpPath != "/" &&
-            host.IverilogPath != host.VvpPath && Tool(host.Iverilog, "iverilog") && Tool(host.Vvp, "vvp"),
-            "Host approval differs from the reconstructed plan.");
-        var request = new ExternalSimulationRequest(rtlPin, planPin, top, clockPin, [])
-        {
-            SourcePath = host.WorkingDirectory + "/vectors.json", SourceSha256 = vectorsPin,
-            RtlPath = host.WorkingDirectory + "/candidate.sv", WorkingDirectory = host.WorkingDirectory,
-            Scenario = scenario, Iverilog = host.Iverilog, Vvp = host.Vvp
-        };
+        var request = BindDualExt03Host(host, top, scenario, rtlPin, vectorsPin);
         var observation = DecodeDualExt03<ExternalSimulationObservation>(Read("--dual-elastic-capture", 32 * 1024 * 1024), token);
         int matched = ClockedParityObservation.ReplaySingle(request, observation, host.IverilogPath, host.VvpPath);
         Require(matched == edges.Length, "Replayed edge count differs.");
@@ -216,5 +200,34 @@ public sealed partial class CSharpHlsCompileService
             publication = "NotRun", qualification = "NotRun",
             independentlyVerified = false
         }, DualExt03Json));
+    }
+
+    private static ExternalSimulationRequest BindDualExt03Host(DualHost host, string top,
+        ExternalSimulationScenario scenario, string rtlPin, string vectorsPin)
+    {
+        static void Require(bool ok, string reason)
+        {
+            if (!ok) throw new InvalidDataException("FG-08/09-EXT03: " + reason);
+        }
+
+        string planPin = ExternalSimulationDigests.PlanSha256(scenario);
+        string clockPin = ExternalSimulationDigests.ClockSha256(scenario);
+        static bool Tool(ExternalSimulationToolPin? p, string id) => p is not null && p.ToolId == id &&
+            ExternalSimulationDigests.IsSha256(p.BinarySha256) &&
+            ExternalSimulationDigests.IsSha256(p.VersionTranscriptSha256) &&
+            p.ExactVersion is { Length: >= 4 and <= 128 } && !p.ExactVersion.Any(char.IsControl);
+        Require(host.Schema == "cw.dual-elastic-ext03-host/v1" && host.PlanSha256 == planPin &&
+            host.ClockSha256 == clockPin && host.RtlSha256 == rtlPin && host.VectorsSha256 == vectorsPin &&
+            ClockedParityObservation.CanonicalLinuxPath(host.WorkingDirectory) && host.WorkingDirectory != "/" &&
+            ClockedParityObservation.CanonicalLinuxPath(host.IverilogPath) && host.IverilogPath != "/" &&
+            ClockedParityObservation.CanonicalLinuxPath(host.VvpPath) && host.VvpPath != "/" &&
+            host.IverilogPath != host.VvpPath && Tool(host.Iverilog, "iverilog") && Tool(host.Vvp, "vvp"),
+            "Host approval differs from the reconstructed plan.");
+        return new ExternalSimulationRequest(rtlPin, planPin, top, clockPin, [])
+        {
+            SourcePath = host.WorkingDirectory + "/vectors.json", SourceSha256 = vectorsPin,
+            RtlPath = host.WorkingDirectory + "/candidate.sv", WorkingDirectory = host.WorkingDirectory,
+            Scenario = scenario, Iverilog = host.Iverilog, Vvp = host.Vvp
+        };
     }
 }

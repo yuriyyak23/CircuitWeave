@@ -18,3 +18,21 @@ Core Roslyn сохраняет знак, разрядность и продви�
 CIRCT может выбрать расширение basis + stride × unsigned index для ROM, если stride — степень двойки больше единицы. Выбор сравнивает фактическое число узлов с уже выбранным деревом диапазонов или битов. Умножение, константа шага и преобразования учитываются в стоимости. Преобразование допускается только после совпадения каждого слова в границах разрядности результата. Для неполной таблицы сохраняется исходная проверка `index < wordCount` и нулевой ответ вне ROM. Этот выбор описывает структуру HWIR и не подтверждает PPA.
 
 SourceReviewed и Release CIRCT Backend BuildConfirmed. Адресное исполнение и PPA остаются NotRun. [Очередь](../../TEST_TODO.md#t19--rom--power-of-two-stride)
+
+## FG-10/T06 · Fixed-point multiply v1
+
+`csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile signed16-floor-wrap|unsigned16-floor-wrap --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует обычные pinned request, workspace и producer pins. Для signed16 разрешён F=1..15, для unsigned16 F=1..16.
+
+Профиль требует ровно два 16-битных аргумента, расширение каждого до 32 бит, умножение, сдвиг вправо на постоянный F и усечение до 16 бит с wrap. Для signed арифметический сдвиг округляет отрицательный результат вниз. Saturation и плавающая точка требуют отдельных профилей. P00 MultiplyWord не задаёт Q-формат.
+
+Core сверяет точный символ и typed BIR, последовательность операций, типы и константу, затем проверяет отображение на физические FU и forwarding в выданном HWIR. Отчёт `cw.fixed-point-mul-result/v1` содержит pins профиля, расписания и точных HWIR/SV, физические bindings и CandidateOnly. Несовпадение формы, масштаба или ресурса отклоняется.
+
+SourceReviewed, Release CLI BuildConfirmed. Независимые наблюдения и RTL исполнение NotRun. Владелец kernel предоставляет точный C# и ожидаемые результаты, владелец цели — закреплённые schedule и target. FP/DSP и квалификация остаются открытыми. [Matcher](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-mul-v1).
+
+## FG-10/T06 · Fixed-point HWIR replay v1
+
+К штатному `fixed-point-mul-v1` добавить `--fixed-point-vectors <json> --fixed-point-vectors-sha256 <sha>`. Файл `cw.fixed-point-vectors/v1` связывает строки с request, snapshot, schedule input, profile, точными HWIR и RTL SHA. JSON ограничен 16 MiB и 1 100 000 tokens, число строк — 1..65 536.
+
+Replay холодно открывает canonical pinned HWIR и проверяет fixed-pipeline interface и профиль signed16/unsigned16 floor-wrap. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped. Stall удерживает состояние. Retired увеличивается по enabled post-edge valid. Ожидаемые результатные биты сверяются с независимой моделью, затем требуется полный drain и равенство accepted = retired + dropped. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
+
+SourceReviewed, Release CLI BuildConfirmed. Replay исходников не выполнен, фактическое исполнение остаётся NotRun. Нужны внешний kernel request, закреплённые schedule/target и независимые наблюдения. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-hwir-replay-v1).

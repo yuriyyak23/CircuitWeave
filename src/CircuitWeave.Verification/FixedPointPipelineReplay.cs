@@ -1,0 +1,164 @@
+using System.Numerics;
+using System.Security.Cryptography;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Verification;
+
+/// <summary>Independent post-edge observation of one fixed-point pipeline cycle.</summary>
+public sealed record FixedPointReplayRow(bool Reset, bool Enable, bool InValid, ushort Left, ushort Right,
+    bool ExpectedValid, ushort ExpectedResult);
+
+public sealed record FixedPointReplayResult(int Accepted, int Retired, int Dropped, int ResetEdges,
+    int StallEdges, int Edges);
+
+/// <summary>Replays the pinned HWIR and an independent floor-wrap Q-format model.</summary>
+public static class FixedPointPipelineReplay
+{
+    private static InvalidDataException Refuse(string reason) => new("FG10-FIXED-REPLAY: " + reason);
+
+    private static BigInteger Bits(string bits, int width)
+    {
+        if (bits is null || bits.Length != width || bits.Any(c => c is not ('0' or '1')))
+            throw Refuse("Invalid bit pattern.");
+        BigInteger value = 0;
+        foreach (char bit in bits) value = (value << 1) | (bit - '0');
+        return value;
+    }
+
+    public static FixedPointReplayResult Replay(ReadOnlyMemory<byte> hwir, string expectedSha256, string profile,
+        int fraction, string leftPort, string rightPort, string outputPort, IReadOnlyList<FixedPointReplayRow> rows,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        token.ThrowIfCancellationRequested();
+        bool signed = profile == "signed16-floor-wrap";
+        if ((!signed && profile != "unsigned16-floor-wrap") || fraction < 1 || fraction > (signed ? 15 : 16) ||
+            hwir.Length is < 1 or > 8 * 1024 * 1024 || expectedSha256 is not { Length: 64 } ||
+            !expectedSha256.All(char.IsAsciiHexDigitLower) || rows.Count is < 1 or > 65_536 ||
+            rows[0] is not { Reset: true } || string.IsNullOrEmpty(leftPort) || string.IsNullOrEmpty(rightPort) ||
+            string.IsNullOrEmpty(outputPort) || leftPort == rightPort)
+            throw Refuse("Expected a bounded pinned Q-format design and reset-first trace.");
+        byte[] raw = hwir.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(raw)) != expectedSha256)
+            throw Refuse("Raw HWIR pin differs.");
+        var serializer = new CanonicalHwirSerializer();
+        var design = serializer.Deserialize(raw);
+        token.ThrowIfCancellationRequested();
+        var validation = new FailClosedHardwareIrValidator().Validate(design, token);
+        if (!validation.Accepted || validation.Validated is not { FixedPipeline: { } pipeline } validated ||
+            !raw.AsSpan().SequenceEqual(serializer.Serialize(validated)) ||
+            design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.FixedPipeline ||
+            design.Modules is not [var module] || design.TopModule != module.Id || module.Instances.Count != 0 ||
+            module.Contract is not { Kind: HwModuleKind.Clocked, Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None } ||
+            module.Nodes.Count is < 1 or > 4096 || pipeline.ValidStages.IsDefaultOrEmpty || pipeline.ValidStages.Length > 64 ||
+            (long)module.Nodes.Count * rows.Count > 16_777_216)
+            throw Refuse("Expected canonical bounded fixed-pipeline HWIR.");
+
+        var narrow = new HwBitVectorType(16, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
+        var bit = new HwBitVectorType(1);
+        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        bool Port(string name, HwPortDirection direction, HwSignalKind kind, HwBitVectorType type) =>
+            ports.TryGetValue(name, out var p) && p.Direction == direction && p.Kind == kind && p.Type == type;
+        var clocks = module.Ports.Where(p => p.Kind == HwSignalKind.Clock).ToArray();
+        var resets = module.Ports.Where(p => p.Kind == HwSignalKind.Reset).ToArray();
+        if (ports.Count != 8 || clocks is not [var clock] || resets is not [var reset] ||
+            !Port(clock.Name, HwPortDirection.Input, HwSignalKind.Clock, bit) ||
+            !Port(reset.Name, HwPortDirection.Input, HwSignalKind.Reset, bit) ||
+            !Port(pipeline.EnablePort, HwPortDirection.Input, HwSignalKind.Data, bit) ||
+            !Port(HwClockedProfiles.ValidInput, HwPortDirection.Input, HwSignalKind.Data, bit) ||
+            !Port(HwClockedProfiles.ValidOutput, HwPortDirection.Output, HwSignalKind.Data, bit) ||
+            !Port(leftPort, HwPortDirection.Input, HwSignalKind.Data, narrow) ||
+            !Port(rightPort, HwPortDirection.Input, HwSignalKind.Data, narrow) ||
+            !Port(outputPort, HwPortDirection.Output, HwSignalKind.Data, narrow))
+            throw Refuse("Unexpected fixed-point interface.");
+
+        var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+        var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        if (drives.Length != 2 || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != 2 ||
+            drives.Any(d => !registers.Any(r => r.Id == d.Value)) ||
+            registers.Any(r => r.Clock != clock.Name || r.Enable != pipeline.EnablePort ||
+                r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold || r.InitialValue is not null ||
+                r.Reset is not { Kind: HwResetKind.Synchronous, Polarity: HwResetPolarity.ActiveHigh } rr || rr.Signal != reset.Name ||
+                r.Type.FourState || r.Type.Width is < 1 or > 64) ||
+            module.Nodes.Any(n => n is not (HwRegisterNode or HwOutputDriveNode or HwConstantNode or HwOperationNode)) ||
+            module.Nodes.OfType<HwOperationNode>().Any(op => op.Opcode is not
+                ("sext" or "zext" or "bitcast" or "mul" or "ashr32_mask5" or "lshr32_mask5" or "trunc") ||
+                op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
+                op.ResultType.Width is < 1 or > 64))
+            throw Refuse("Unsupported register, output or scalar operation.");
+        string resultReg = drives.Single(d => d.OutputPort == outputPort).Value;
+        string validReg = drives.Single(d => d.OutputPort == HwClockedProfiles.ValidOutput).Value;
+        var state = registers.ToDictionary(r => r.Id, r => Bits(r.Reset!.Value, r.Type.Width), StringComparer.Ordinal);
+        var constants = module.Nodes.OfType<HwConstantNode>().ToDictionary(c => c.Id, c =>
+        {
+            if (c.Type.FourState || c.Type.Width is < 1 or > 64) throw Refuse("Unsupported constant type.");
+            return new HwScalarValue(c.Type, Bits(c.BitPattern, c.Type.Width));
+        }, StringComparer.Ordinal);
+        var ops = module.Nodes.OfType<HwOperationNode>().ToDictionary(op => op.Id, StringComparer.Ordinal);
+        var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
+        foreach (var r in registers) types.Add(r.Id, r.Type);
+        foreach (var c in constants) types.Add(c.Key, c.Value.Type);
+        var ordered = new List<HwOperationNode>();
+        var remaining = new Dictionary<string, HwOperationNode>(ops, StringComparer.Ordinal);
+        while (remaining.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var ready = remaining.Values.Where(op => op.Operands.All(types.ContainsKey)).ToArray();
+            if (ready.Length == 0) throw Refuse("Unresolved combinational dependency or cycle.");
+            foreach (var op in ready)
+            {
+                ordered.Add(op); types.Add(op.Id, op.ResultType); remaining.Remove(op.Id);
+            }
+        }
+        if (registers.Any(r => !types.TryGetValue(r.NextValue, out var t) || t != r.Type) ||
+            registers.Single(r => r.Id == resultReg).Type != narrow || registers.Single(r => r.Id == validReg).Type != bit)
+            throw Refuse("Register data or output types differ.");
+
+        var expected = new ushort?[pipeline.ValidStages.Length];
+        int accepted = 0, retired = 0, dropped = 0, resetsSeen = 0, stalls = 0;
+        ushort Multiply(ushort a, ushort b) => signed
+            ? unchecked((ushort)(((long)(short)a * (short)b) >> fraction))
+            : unchecked((ushort)(((ulong)a * b) >> fraction));
+
+        for (int edge = 0; edge < rows.Count; edge++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = rows[edge] ?? throw Refuse("Missing trace row.");
+            if (row.Reset)
+            {
+                resetsSeen++;
+                for (int i = 0; i < expected.Length - 1; i++) if (expected[i].HasValue) dropped++;
+                Array.Clear(expected);
+                foreach (var r in registers) state[r.Id] = Bits(r.Reset!.Value, r.Type.Width);
+            }
+            else if (!row.Enable) stalls++;
+            else
+            {
+                var values = new Dictionary<string, HwScalarValue>(constants, StringComparer.Ordinal);
+                foreach (var p in module.Ports.Where(p => p.Direction == HwPortDirection.Input))
+                {
+                    BigInteger value = p.Name == leftPort ? row.Left : p.Name == rightPort ? row.Right :
+                        p.Name == pipeline.EnablePort ? 1 : p.Name == HwClockedProfiles.ValidInput && row.InValid ? 1 : 0;
+                    values.Add(p.Name, new(p.Type, value));
+                }
+                foreach (var r in registers) values.Add(r.Id, new(r.Type, state[r.Id]));
+                foreach (var op in ordered)
+                    values.Add(op.Id, HwScalarReferenceEvaluator.Evaluate(op, op.Operands.Select(id => values[id]).ToArray()));
+                foreach (var r in registers) state[r.Id] = values[r.NextValue].Bits;
+                for (int i = expected.Length - 1; i > 0; i--) expected[i] = expected[i - 1];
+                expected[0] = row.InValid ? Multiply(row.Left, row.Right) : null;
+                if (row.InValid) accepted++;
+                if (expected[^1].HasValue) retired++;
+            }
+            bool actualValid = state[validReg] != BigInteger.Zero;
+            ushort actualResult = checked((ushort)state[resultReg]);
+            if (actualValid != row.ExpectedValid || actualResult != row.ExpectedResult ||
+                actualValid != expected[^1].HasValue || actualValid && actualResult != expected[^1]!.Value)
+                throw Refuse($"Post-edge observation or independent Q result differs at edge {edge}.");
+        }
+        if (expected.Any(v => v.HasValue) || accepted != retired + dropped)
+            throw Refuse("Trace must drain all accepted transactions.");
+        return new(accepted, retired, dropped, resetsSeen, stalls, rows.Count);
+    }
+}

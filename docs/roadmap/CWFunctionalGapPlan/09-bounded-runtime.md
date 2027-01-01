@@ -11,3 +11,19 @@ C614 расширяет выбор STA/NOP в общем Roslyn reader для St
 Общий allocator остаётся открытым. Первый проверяемый профиль Core — конечная ёмкость, явные allocation/free, идентичность и время жизни объектов, детерминированный отказ при исчерпании. Для приёмки нужны независимые проверки переиспользования, alias, переполнения и отсутствия эффектов при отказе. Studio Integration отображает только профиль и границы, объявленные Core.
 
 [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
+
+## FG-15 · Immediate static delegate v1
+
+Roslyn принимает только непосредственный `Invoke` свежесозданной static method group. Resolver проверяет точный delegate type и target в той же Compilation, равные scalar типы аргументов и результата, каждый аргумент ровно в свой ordinal. У target единственное source declaration; запрещены instance/receiver, generic, async, virtual, extern, ref/out и void. Локальное сохранение delegate, capture, escape и несколько возможных targets не входят в профиль.
+
+Уже существующий bounded helper closure раскрывает тело target в обычный typed BIR. Аргументы вычисляются в исходном порядке выражения. Дальше применяется штатное fixed scheduling и clocked HWIR. Отдельная delegate память или runtime dispatch не вводятся. Project graph остаётся вне admission, recursive calls отклоняются действующими depth/closure лимитами.
+
+SourceReviewed, Release CLI BuildConfirmed. Runtime и RTL исполнение NotRun. Для сквозного подтверждения нужны закреплённые source request, schedule/target и независимые наблюдения владельца CPU/Host. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Plan и очередь](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1).
+
+## FG-16 · Fresh bounded zero array v1
+
+Scalar Behavioral допускает чтение `Length` свежесозданного одномерного SZ массива встроенного scalar type, если динамический Int32 размер доказан в диапазоне 1..256. Например, `(new byte[(n & 255) + 1]).Length` превращается в extent expression без heap allocation.
+
+Чтение элемента вроде `(new byte[(n & 255) + 1])[0]` допускается, когда анализ диапазона индекса доказывает `0 <= index < min(length)`. Размер и индекс вычисляются в исходном порядке. Массив полностью zero-initialized, поэтому чтение даёт typed zero. Ref/out, адресуемое или записываемое место, неограниченный размер, отрицательный индекс и недостаточная нижняя граница получают отказ. Lowering выдаёт обычный pure SSA/BIR expression.
+
+Профиль не выделяет runtime heap и не меняет allocator. Runtime allocation, object lifetime, aliasing и exhaustion handling из O11/M17 остаются открытыми. SourceReviewed, Release CLI BuildConfirmed. Runtime/RTL NotRun. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Lowerer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-16--fresh-bounded-zero-array-v1).

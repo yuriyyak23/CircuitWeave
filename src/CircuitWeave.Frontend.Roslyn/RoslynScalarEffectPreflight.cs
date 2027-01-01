@@ -221,6 +221,8 @@ public sealed class RoslynScalarEffectPreflight
             Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
         Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
+        Dictionary<ILocalSymbol, (IArrayCreationOperation Creation, int MinimumLength)> boundedZeroArrays =
+            new(SymbolEqualityComparer.Default);
         RoslynScalarOperationFacts.TryGetCheckedLocalArithmeticMerge(body,
             out var checkedMergeBranch, out var checkedMergeUpdates);
         bool IsCheckedMergeUpdate(IOperation update) => checkedMergeUpdates.Any(statement =>
@@ -391,10 +393,43 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 // Only behavioral lowering consumes these immutable bindings. The
                 // direct path still rejects allocations and non-scalar locals.
+                case IVariableDeclaratorOperation zeroArray when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryLocalBoundedZeroArray(zeroArray, method, cancellationToken,
+                        out var zeroCreation, out int minimumLength) &&
+                    boundedZeroArrays.TryAdd(zeroArray.Symbol, (zeroCreation, minimumLength)):
+                    if (zeroCreation.DimensionSizes.Length != 1)
+                        Error("HWR0402", "A bounded zero-array local must have exactly one dimension.", operation);
+                    else
+                        Visit(zeroCreation.DimensionSizes[0]);
+                    return;
                 case IVariableDeclaratorOperation table when requireBehavioralCfg &&
                     table.Symbol.Type is IArrayTypeSymbol &&
                     Behavioral.OwnedConstantLookup.TryLocalTable(table, method, cancellationToken, out var creation) &&
                     tables.TryAdd(table.Symbol, creation):
+                    return;
+                case IPropertyReferenceOperation localZeroLength when requireBehavioralCfg &&
+                    localZeroLength.Property.Name == "Length" && localZeroLength.Instance is { } localZeroReceiver &&
+                    Behavioral.OwnedConstantLookup.IsLengthReceiver(localZeroLength, localZeroReceiver) &&
+                    Behavioral.OwnedConstantLookup.Unwrap(localZeroReceiver) is ILocalReferenceOperation localZeroArray &&
+                    boundedZeroArrays.ContainsKey(localZeroArray.Local):
+                    return;
+                case IArrayElementReferenceOperation localZeroRead when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
+                    boundedZeroArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
+                    Behavioral.OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength,
+                        cancellationToken):
+                    foreach (IOperation index in localZeroRead.Indices) Visit(index);
+                    return;
+                case IPropertyReferenceOperation freshLength when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryFreshBoundedLength(freshLength, cancellationToken,
+                        out IOperation freshExtent):
+                    Visit(freshExtent);
+                    return;
+                case IArrayElementReferenceOperation freshRead when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken,
+                        out IOperation freshReadExtent):
+                    Visit(freshReadExtent);
+                    foreach (IOperation index in freshRead.Indices) Visit(index);
                     return;
                 case IArrayElementReferenceOperation jagged when requireBehavioralCfg &&
                     Behavioral.OwnedConstantLookup.TryJaggedRead(jagged, tables, cancellationToken, out var rows, out _, out _):
@@ -463,7 +498,11 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0402", "Only exact-type assignments to scalar locals are supported.", operation);
                     break;
                 case IInvocationOperation invocation:
-                    IMethodSymbol referencedTarget = invocation.TargetMethod;
+                    IMethodSymbol exactTarget = null!;
+                    bool immediate = requireBehavioralCfg &&
+                        ImmediateStaticDelegate.TryResolve(invocation, out exactTarget) &&
+                        SymbolEqualityComparer.Default.Equals(exactTarget.ContainingAssembly, method.ContainingAssembly);
+                    IMethodSymbol referencedTarget = immediate ? exactTarget! : invocation.TargetMethod;
                     IMethodSymbol? target = SymbolEqualityComparer.Default.Equals(
                         referencedTarget.ContainingAssembly, method.ContainingAssembly)
                         ? referencedTarget : projectSourceResolver?.Invoke(referencedTarget);
@@ -475,6 +514,12 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0403", "Call is not a single source-owned static scalar method.", operation);
                     else
                         calls.Add(target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    if (immediate)
+                    {
+                        foreach (var argument in invocation.Arguments)
+                            Visit(argument);
+                        return;
+                    }
                     break;
                 case IConversionOperation conversion:
                     if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;

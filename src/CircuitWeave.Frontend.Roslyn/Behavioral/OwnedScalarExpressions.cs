@@ -987,13 +987,14 @@ internal static class OwnedScalarExpressions
                 // Use the same ownership gate as source-closure inventory.
                 if (OwnedConstantLookup.IsOwnedDimensionCall(invocation, token)) continue;
                 if (ReferenceEquals(body, root) && isHandledRootIntrinsic?.Invoke(invocation) == true) continue;
-                IMethodSymbol method = invocation.TargetMethod;
+                bool immediate = ImmediateStaticDelegate.TryResolve(invocation, out var target);
+                IMethodSymbol method = immediate ? target : invocation.TargetMethod;
                 // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still
                 // remain in this traversal, so pure scalar helpers used to compute arguments are
                 // discovered normally.
                 if (stateMethods?.Contains(method) == true) continue;
                 if (helpers.ContainsKey(method)) continue;
-                if (invocation.Instance is not null || !method.IsStatic || method.IsGenericMethod ||
+                if ((!immediate && invocation.Instance is not null) || !method.IsStatic || method.IsGenericMethod ||
                     method.MethodKind != MethodKind.Ordinary || method.IsExtern || method.IsAsync ||
                     method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.GetAttributes().Concat(method.ContainingType.GetAttributes())

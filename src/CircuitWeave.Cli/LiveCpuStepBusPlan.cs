@@ -37,7 +37,7 @@ internal static class LiveCpuStepBusPlan
             if (!condition) throw new InvalidDataException("T29-LIVE-STEP-PLAN: " + message);
         }
 
-        Require(profile is "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" &&
+        Require(LiveCpuStepReplay.SupportsBusProfile(profile) &&
             ExternalSimulationDigests.Sha256(hwir) == hwirSha256 &&
             new CanonicalHwirSerializer().Serialize(design).SequenceEqual(hwir), "HWIR or profile differs.");
         var module = design.Design.Modules.Single();

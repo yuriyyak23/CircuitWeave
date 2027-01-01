@@ -1,3 +1,4 @@
+using CircuitWeave.Verification.IndependentLadder;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Verification.External;
@@ -136,7 +137,7 @@ internal static class CpuLiveStepInspectCommand
     {
         if (host.Schema != "circuitweave.live-cpu-step-host/v1" || host.AttemptId == Guid.Empty ||
             host.RequestSha256 != requestPin || host.CpuInputSha256 != inputPin ||
-            host.Profile is not ("sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response") ||
+            !LiveCpuStepReplay.SupportsBusProfile(host.Profile) ||
             !ExternalSimulationDigests.IsSha256(host.SnapshotSha256) ||
             !ExternalSimulationDigests.IsSha256(host.ExpectationSha256) ||
             !ExternalSimulationDigests.IsSha256(host.HwirSha256) ||

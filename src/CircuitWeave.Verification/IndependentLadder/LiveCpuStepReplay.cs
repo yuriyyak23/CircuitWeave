@@ -21,10 +21,13 @@ public static class LiveCpuStepReplay
         ObserveWithBusPlan(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
             string profile, CancellationToken token = default)
     {
-        if (profile is not ("sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response"))
+        if (!SupportsBusProfile(profile))
             throw new VerificationRefusal("FG03-LIVE-STEP", "Unsupported live Step bus profile.");
         return ObserveCore(graph, witness, initialImage, profile, token);
     }
+
+    public static bool SupportsBusProfile(string? profile) => profile is
+        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -97,14 +100,13 @@ public static class LiveCpuStepReplay
             Require(state.All(pair => held[pair.Key] == pair.Value), "Live Step changed state on a disabled edge.");
         }
 
-        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile, bool fetch = false)
+        void RequireResponseFault(ulong valid, ulong data, int frame, int cycle, string probeProfile, bool selected = true, byte? late = null)
         {
             var probe = new Dictionary<string, ulong>(StringComparer.Ordinal)
             {
                 ["start"] = 0, ["response_valid"] = valid, ["read_data"] = data
             };
-            bool capture = recording && !capturedProbe && profile == probeProfile &&
-                (probeProfile != "missing-fetch-response" || fetch);
+            bool capture = recording && !capturedProbe && profile == probeProfile && selected;
             var held = capture ? Evaluate(probe, false, false, state) :
                 graph.Evaluate(state, probe, enabled: false, reset: false, token);
             Require(state.All(pair => held[pair.Key] == pair.Value),
@@ -125,13 +127,15 @@ public static class LiveCpuStepReplay
                 graph.Evaluate(state, probe, enabled: true, reset: false, token);
             RequireFaulted(faulted);
             probe["start"] = 1;
-            probe["response_valid"] = 0;
-            probe["read_data"] = 0;
+            probe["response_valid"] = late.HasValue ? 1UL : 0UL;
+            probe["read_data"] = late.GetValueOrDefault();
             var retried = capture ? Evaluate(probe, true, false, faulted) :
                 graph.Evaluate(faulted, probe, enabled: true, reset: false, token);
             RequireFaulted(retried);
             if (capture)
             {
+                probe["response_valid"] = 0;
+                probe["read_data"] = 0;
                 var recovered = Evaluate(probe, false, true, retried);
                 Require(resetState.All(p => recovered[p.Key] == p.Value), "Live Step reset did not recover from fault.");
                 var restarted = Evaluate(probe, true, false, recovered);
@@ -256,7 +260,14 @@ public static class LiveCpuStepReplay
                 // advances the trace or commits a store to the image.
                 if (valid)
                 {
-                    RequireResponseFault(0, data, i, cycle, "missing-fetch-response", cycle == latency);
+                    bool lateHigh = profile == "late-high-response" && staBranch && cycle == highSlot + latency;
+                    if (lateHigh)
+                        Require(reads.Count == 3 && reads[2].Address == unchecked((ushort)(pc + 2)) &&
+                            reads[2].Value == data && write is null,
+                            "The late response must correspond to the observed high-byte read before the store.");
+                    RequireResponseFault(0, data, i, cycle,
+                        lateHigh ? "late-high-response" : "missing-fetch-response", lateHigh || cycle == latency,
+                        lateHigh ? data : null);
                     if (cycle == latency)
                         RequireResponseFault(1, 0xFF, i, cycle, "unsupported-opcode", true);
                 }
@@ -267,8 +278,23 @@ public static class LiveCpuStepReplay
                 }
                 inputs["response_valid"] = valid ? 1UL : 0UL;
                 inputs["read_data"] = data;
+                bool afterStore = profile == "post-store-response" && i == 0 && write is not null;
+                ImmutableDictionary<string, ulong>? clean = null;
+                if (afterStore)
+                {
+                    Require(!valid && responses.Count == 0 && cycle > storeSlot && reads.Count == 3 &&
+                        state["request"] == 0 && state["write"] == 0,
+                        "Post-store response requires one accepted write and no outstanding request.");
+                    clean = graph.Evaluate(state, inputs, enabled: true, reset: false, token);
+                    inputs["response_valid"] = 1;
+                    inputs["read_data"] = reads[2].Value;
+                    capturedProbe = true;
+                }
                 Hold();
                 state = Evaluate(inputs, enabled: true, reset: false, state);
+                if (clean is not null)
+                    Require(clean.All(pair => state[pair.Key] == pair.Value),
+                        "An unsolicited response after the accepted store changed the Step transition.");
                 Require(state["fault"] == 0, $"The live controller refused the response at Step {i}, edge {cycle}.");
                 Require((state["retired"] == 1) == (cycle == retirementSlot),
                     $"Live Step retirement differs from the certified calendar at Step {i}, edge {cycle}.");

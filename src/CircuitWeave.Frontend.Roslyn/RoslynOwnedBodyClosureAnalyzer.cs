@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis.Operations;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -116,6 +117,11 @@ public sealed class RoslynOwnedBodyClosureAnalyzer
                         $"Invocation has no unique compile-time method: {invocation}");
                 IMethodSymbol target = (IMethodSymbol)info.Symbol!;
                 if (Behavioral.OwnedConstantLookup.IsOwnedDimensionCall(model, invocation, cancellationToken)) continue;
+                if (target.MethodKind == MethodKind.DelegateInvoke &&
+                    model.GetOperation(invocation, cancellationToken) is IInvocationOperation delegateCall &&
+                    ImmediateStaticDelegate.TryResolve(delegateCall, out var exactTarget) &&
+                    SymbolEqualityComparer.Default.Equals(exactTarget.ContainingAssembly, compilation.Assembly))
+                    target = exactTarget;
                 if (target.MethodKind == MethodKind.DelegateInvoke || target.IsVirtual ||
                     target.IsAbstract || target.IsOverride || target.IsGenericMethod)
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,

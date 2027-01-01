@@ -188,3 +188,17 @@ FG-08/09 · `elastic-dual-v1` выдаёт два независимых экз�
 FG-08/09 · Opt-in replay `elastic-dual-v1` сверяет два потока и общий round-robin slot по закреплённым export, expectations и trace. CandidateOnly, независимые Host/RTL наблюдения NotRun. [Протокол](05-hierarchy-channels.md#fg-0809--dual-elastic-replay-v1) · [Очередь](../../TEST_TODO.md#fg-0809--dual-elastic-replay-v1).
 
 FG-08/09/14 · `elastic-dual-v1` выдаёт compact EXT03 plan по закреплённым векторам и холодно проверяет Host capture. CandidateOnly, внешнее исполнение NotRun. [Протокол](05-hierarchy-channels.md#fg-080914--dual-elastic-ext03-v1) · [Очередь](../../TEST_TODO.md#fg-080914--dual-elastic-ext03-v1).
+
+FG-08/09/14 · `CaptureDualElasticRtlAsync` подключает approved Linux bridge к закреплённому dual EXT03 plan. Host capture проверяется существующим reader. SourceReviewed, Release CLI BuildConfirmed, внешнее исполнение NotRun. [Протокол](05-hierarchy-channels.md#fg-080914--dual-elastic-ext03-host-writer) · [Очередь](../../TEST_TODO.md#fg-080914--dual-elastic-ext03-host-writer).
+
+FG-10/T06 · `fixed-point-mul-v1` подключает signed16/unsigned16 floor-wrap умножение к fixed schedule с проверкой typed BIR, FU и HWIR. SourceReviewed, Release CLI BuildConfirmed, независимые наблюдения NotRun. [Протокол](06-numerics.md#fg-10t06--fixed-point-multiply-v1) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-mul-v1).
+
+FG-10/T06 · `fixed-point-hwir-replay-v1` cold-opens pinned HWIR и сверяет post-edge строки с независимой floor-wrap моделью при полном drain. SourceReviewed, Release CLI BuildConfirmed, фактическое исполнение NotRun. [Протокол](06-numerics.md#fg-10t06--fixed-point-hwir-replay-v1) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-hwir-replay-v1).
+
+FG-12/T29 · `late-high-response` uses the certified high-byte slot and memory latency to check sticky fault, no effects and reset recovery. CandidateOnly, Release CLI BuildConfirmed, external execution NotRun. [Protocol](07-interfaces.md#fg-12t29--late-high-byte-response) · [Очередь](../../TEST_TODO.md#fg-12t29--late-high-response).
+
+FG-12/T29 · `post-store-response` проверяет сохранение принятой записи STA и штатного retirement при повторе байта после записи. CandidateOnly, Release CLI BuildConfirmed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response).
+
+FG-15 · `immediate static delegate v1` admits same-compilation immediate method-group Invoke with exact scalar types/ordinal and existing pinned helper closure. Typed BIR flows through fixed schedule. SourceReviewed, Release CLI BuildConfirmed, runtime/RTL NotRun; project graph and escaping delegates remain unsupported. [Profile](09-bounded-runtime.md#fg-15--immediate-static-delegate-v1) · [Queue](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1).
+
+FG-16 · `fresh bounded zero-array v1` lowers dynamic Int32 lengths 1..256 and proven in-bounds reads from fresh zero-initialized arrays to pure SSA constants/expressions. No heap is allocated. SourceReviewed, Release CLI BuildConfirmed, runtime/RTL NotRun; allocator/lifetime remains open. [Profile](09-bounded-runtime.md#fg-16--fresh-bounded-zero-array-v1) · [Очередь](../../TEST_TODO.md#fg-16--fresh-bounded-zero-array-v1).

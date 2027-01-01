@@ -288,7 +288,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                         cancellationToken.ThrowIfCancellationRequested();
                         if (operation is IInvocationOperation invocation &&
                             !OwnedConstantLookup.IsOwnedDimensionCall(invocation, cancellationToken))
-                            pending.Enqueue(invocation.TargetMethod.OriginalDefinition);
+                            pending.Enqueue((useBehavioral &&
+                                ImmediateStaticDelegate.TryResolve(invocation, out var target) &&
+                                SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, current.ContainingAssembly)
+                                ? target : invocation.TargetMethod).OriginalDefinition);
                         foreach (IOperation child in operation.ChildOperations)
                             VisitCalls(child);
                     }

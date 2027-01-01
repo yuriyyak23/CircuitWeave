@@ -51,7 +51,7 @@ internal static class CpuWindowRetainCommand
                 ? "Expected request, CPU input and lowercase SHA-256 pins."
                 : "Expected stage root, request, CPU input and lowercase SHA-256 pins.");
         string? busPlan = options.GetValueOrDefault("--step-bus-plan");
-        if (busPlan is not (null or "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response"))
+        if (busPlan is not null && !LiveCpuStepReplay.SupportsBusProfile(busPlan))
             throw new InvalidDataException("Unsupported live Step bus plan.");
 
         using var cancellation = new CancellationTokenSource();

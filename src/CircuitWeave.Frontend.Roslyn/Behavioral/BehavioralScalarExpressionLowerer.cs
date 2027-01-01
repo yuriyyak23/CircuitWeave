@@ -23,7 +23,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null,
     Func<IArrayElementReferenceOperation, string>? loadMemory = null,
     Func<IOperation, string?>? effectExpression = null,
-    bool sourceScalarBody = false)
+    bool sourceScalarBody = false,
+    IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? boundedZeroArrays = null)
 {
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
@@ -66,6 +67,26 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
+            case IPropertyReferenceOperation localZeroLength when loadMemory is null &&
+                localZeroLength.Property.Name == "Length" && localZeroLength.Instance is { } localZeroReceiver &&
+                OwnedConstantLookup.IsLengthReceiver(localZeroLength, localZeroReceiver) &&
+                OwnedConstantLookup.Unwrap(localZeroReceiver) is ILocalReferenceOperation localZeroArray &&
+                boundedZeroArrays is not null && boundedZeroArrays.TryGetValue(localZeroArray.Local, out var zeroLengthBinding):
+                return zeroLengthBinding.Extent;
+            case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
+                OwnedConstantLookup.Unwrap(localZeroRead.ArrayReference) is ILocalReferenceOperation localZeroReadArray &&
+                boundedZeroArrays is not null && boundedZeroArrays.TryGetValue(localZeroReadArray.Local, out var zeroReadBinding) &&
+                OwnedConstantLookup.TryBoundedZeroIndex(localZeroRead, zeroReadBinding.MinimumLength, cancellationToken):
+                _ = Lower(localZeroRead.Indices[0]);
+                return emit(BehavioralOpcode.Constant, [], type, localZeroRead, BigInteger.Zero, null, null);
+            case IPropertyReferenceOperation freshLength when loadMemory is null &&
+                OwnedConstantLookup.TryFreshBoundedLength(freshLength, cancellationToken, out IOperation freshLengthExtent):
+                return Lower(freshLengthExtent);
+            case IArrayElementReferenceOperation freshRead when loadMemory is null &&
+                OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken, out IOperation freshExtent):
+                _ = Lower(freshExtent);
+                _ = Lower(freshRead.Indices[0]);
+                return emit(BehavioralOpcode.Constant, [], type, freshRead, BigInteger.Zero, null, null);
             case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, Tables, out int size):
                 return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
             case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
@@ -1302,7 +1323,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
             activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
-            sourceScalarBody: sourceScalarBody);
+            sourceScalarBody: sourceScalarBody, boundedZeroArrays: boundedZeroArrays);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)
@@ -1588,12 +1609,22 @@ internal sealed class BehavioralScalarExpressionLowerer(
     }
 
     private string LowerOwnedPureHelper(IInvocationOperation invocation)
-        => LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,
+    {
+        // A newly created static method group can be invoked in the same expression
+        // without storing a delegate or extending its lifetime. Resolve the exact
+        // method symbol, then lower its scalar body through the ordinary helper path.
+        if (ImmediateStaticDelegate.TryResolve(invocation, out IMethodSymbol target))
+            return LowerOwnedCall(target, invocation.Arguments, invocation.Type, sameStateReceiver: false,
+                delegateInvoke: invocation.TargetMethod);
+
+        return LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,
             invocation.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
             && expansionDepth > 0);
+    }
 
     private string LowerOwnedCall(IMethodSymbol method, ImmutableArray<IArgumentOperation> actuals,
-        ITypeSymbol? resultType, bool sameStateReceiver, IOperation? getterSite = null)
+        ITypeSymbol? resultType, bool sameStateReceiver, IOperation? getterSite = null,
+        IMethodSymbol? delegateInvoke = null)
     {
         if (ownedExpressions is null || expansionDepth >= MaxOwnedHelperDepth ||
             !method.IsStatic && (!sameStateReceiver || stateValues is null) ||
@@ -1611,13 +1642,22 @@ internal sealed class BehavioralScalarExpressionLowerer(
         IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
         foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
         {
-            if (argument.Parameter is null || argument.ArgumentKind != ArgumentKind.Explicit ||
-                argument.Parameter.Ordinal < 0 || argument.Parameter.Ordinal >= argumentValues.Length ||
-                !SymbolEqualityComparer.Default.Equals(argument.Parameter,
-                    method.Parameters[argument.Parameter.Ordinal]) ||
-                argumentValues[argument.Parameter.Ordinal] is not null || argument.Parameter.RefKind != RefKind.None)
+            int ordinal = argument.Parameter?.Ordinal ?? -1;
+            IParameterSymbol? invocationParameter = delegateInvoke is null ||
+                (uint)ordinal >= (uint)delegateInvoke.Parameters.Length
+                ? null : delegateInvoke.Parameters[ordinal];
+            IParameterSymbol? expectedParameter = (uint)ordinal < (uint)method.Parameters.Length
+                ? method.Parameters[ordinal] : null;
+            bool exactParameter = delegateInvoke is null
+                ? expectedParameter is not null &&
+                  SymbolEqualityComparer.Default.Equals(argument.Parameter, expectedParameter)
+                : invocationParameter is not null && expectedParameter is not null &&
+                  SymbolEqualityComparer.Default.Equals(argument.Parameter, invocationParameter) &&
+                  SymbolEqualityComparer.Default.Equals(invocationParameter.Type, expectedParameter.Type);
+            if (argument.ArgumentKind != ArgumentKind.Explicit || !exactParameter ||
+                argumentValues[ordinal] is not null || argument.Parameter!.RefKind != RefKind.None)
                 throw new BehavioralExpressionRefusalException("Helper arguments must bind exactly once to ordinary value parameters.");
-            argumentValues[argument.Parameter.Ordinal] = argument.Value;
+            argumentValues[ordinal] = argument.Value;
         }
         if (argumentValues.Any(argument => argument is null))
             throw new BehavioralExpressionRefusalException("Optional or omitted helper arguments are unsupported.");
@@ -1626,10 +1666,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
         Dictionary<IParameterSymbol, string> bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
         {
-            IParameterSymbol parameter = argument.Parameter!;
+            IParameterSymbol parameter = method.Parameters[argument.Parameter!.Ordinal];
             string value = Lower(argument.Value);
             if (argument.Value.Type is null || RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) !=
-                RoslynBehavioralScalarBuilder.ScalarType(parameter.Type))
+                RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) ||
+                delegateInvoke is not null && !SymbolEqualityComparer.Default.Equals(argument.Value.Type,
+                    delegateInvoke.Parameters[argument.Parameter.Ordinal].Type))
                 throw new BehavioralExpressionRefusalException("Helper argument conversion does not match the declared scalar parameter type.");
             bound.Add(parameter, value);
         }

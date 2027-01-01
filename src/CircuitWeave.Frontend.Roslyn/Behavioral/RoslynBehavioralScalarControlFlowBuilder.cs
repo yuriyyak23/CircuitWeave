@@ -834,6 +834,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>> valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, IArrayCreationOperation>> tablesAtExit = [];
+            Dictionary<BasicBlock, Dictionary<ILocalSymbol, (string Extent, int MinimumLength)>> boundedArraysAtExit = [];
             Dictionary<ILocalSymbol, IVariableDeclaratorOperation> tableDeclarations = new(SymbolEqualityComparer.Default);
             if (!allowMultiResult)
                 foreach (var variable in cfg.OriginalOperation.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
@@ -934,10 +935,18 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         if (predecessors.All(p => tablesAtExit[p].TryGetValue(pair.Key, out var other) &&
                             ReferenceEquals(other, pair.Value)))
                             tables.Add(pair.Key, pair.Value);
+                // A captured extent can be reused only when the same SSA definition
+                // reaches the join through every predecessor.
+                Dictionary<ILocalSymbol, (string Extent, int MinimumLength)> boundedArrays = new(SymbolEqualityComparer.Default);
+                if (predecessors.Length != 0)
+                    foreach (var pair in boundedArraysAtExit[predecessors[0]])
+                        if (predecessors.All(p => boundedArraysAtExit[p].TryGetValue(pair.Key, out var other) &&
+                            other == pair.Value))
+                            boundedArrays.Add(pair.Key, pair.Value);
                 var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
-                    constantTables: tables);
+                    constantTables: tables, boundedZeroArrays: boundedArrays);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
                 bool HasIncomingRangeProof(IOperation update, ImmutableArray<IOperation> operations, int updatePosition)
                 {
@@ -1136,12 +1145,23 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         { IsDeclaration: true, Type: IArrayTypeSymbol } tableTarget })
                     {
                         if (!tableDeclarations.TryGetValue(tableTarget.Local, out var declarationSite) ||
-                            !OwnedConstantLookup.TryLocalTable(declarationSite, method, cancellationToken, out var sourceTable) ||
-                            OwnedConstantLookup.Unwrap(assignment.Value) is not IArrayCreationOperation allocated ||
-                            allocated.Syntax.SyntaxTree != sourceTable.Syntax.SyntaxTree ||
-                            allocated.Syntax.Span != sourceTable.Syntax.Span ||
-                            !SymbolEqualityComparer.Default.Equals(allocated.Type, sourceTable.Type) ||
-                            !tables.TryAdd(tableTarget.Local, sourceTable))
+                            OwnedConstantLookup.Unwrap(assignment.Value) is not IArrayCreationOperation allocated)
+                            return Refuse("Expected an exact source array at its CFG declaration.");
+                        bool SameAllocation(IArrayCreationOperation source) =>
+                            allocated.Syntax.SyntaxTree == source.Syntax.SyntaxTree &&
+                            allocated.Syntax.Span == source.Syntax.Span &&
+                            SymbolEqualityComparer.Default.Equals(allocated.Type, source.Type);
+
+                        if (OwnedConstantLookup.TryLocalBoundedZeroArray(declarationSite, method, cancellationToken,
+                            out var zeroArray, out int minimumLength))
+                        {
+                            if (!SameAllocation(zeroArray) || allocated.DimensionSizes is not [var extent] ||
+                                boundedArrays.ContainsKey(tableTarget.Local))
+                                return Refuse("Bounded array declaration differs from the admitted source allocation.");
+                            boundedArrays.Add(tableTarget.Local, (Lower(extent), minimumLength));
+                        }
+                        else if (!OwnedConstantLookup.TryLocalTable(declarationSite, method, cancellationToken, out var sourceTable) ||
+                            !SameAllocation(sourceTable) || !tables.TryAdd(tableTarget.Local, sourceTable))
                             return Refuse("Expected one exact immutable source table at its CFG declaration.");
                         continue;
                     }
@@ -1204,6 +1224,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
                 valuesAtExit.Add(block, current);
                 tablesAtExit.Add(block, tables);
+                boundedArraysAtExit.Add(block, boundedArrays);
                 capturesAtExit.Add(block, currentCaptures);
             }
 

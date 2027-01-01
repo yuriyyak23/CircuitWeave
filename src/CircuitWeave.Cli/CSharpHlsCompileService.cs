@@ -192,7 +192,7 @@ public sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--clocked-firtool" or "--expected-hwir-sha256" or "--expected-mlir-sha256" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--bridge-ledger-sha256")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -345,6 +345,32 @@ public sealed partial class CSharpHlsCompileService
         bool persistentElastic = format == "elastic-v2";
         bool dualElastic = format == "elastic-dual-v1";
         bool elastic = dualElastic || persistentElastic || format == "elastic-v1";
+        bool fixedPointMul = format == "fixed-point-mul-v1";
+        int fixedFraction = 0;
+        string? fixedProfile = optional.GetValueOrDefault("--fixed-point-profile");
+        string? fractionText = optional.GetValueOrDefault("--fixed-point-fraction");
+        bool numericVectors = optional.ContainsKey("--fixed-point-vectors") ||
+            optional.ContainsKey("--fixed-point-vectors-sha256");
+        if (numericVectors && (!fixedPointMul || !optional.ContainsKey("--fixed-point-vectors") ||
+                !Digest(optional.GetValueOrDefault("--fixed-point-vectors-sha256"))))
+            return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Independent vectors require the numeric profile and a raw SHA pin.", true);
+        if (fixedPointMul != optional.ContainsKey("--fixed-point-profile") ||
+            fixedPointMul != optional.ContainsKey("--fixed-point-fraction") ||
+            fixedPointMul && (fixedProfile is not ("signed16-floor-wrap" or "unsigned16-floor-wrap") ||
+                !int.TryParse(fractionText, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out fixedFraction) ||
+                fractionText != fixedFraction.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                fixedFraction < 1 || fixedFraction > (fixedProfile == "signed16-floor-wrap" ? 15 : 16) ||
+                optional.GetValueOrDefault("--architecture") != "fixed" ||
+                optional.GetValueOrDefault("--stop-after") != "rtl" ||
+                optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
+                !optional.ContainsKey("--schedule") || !optional.ContainsKey("--schedule-sha256") ||
+                optional.Keys.Any(k => k is not ("--result-format" or "--fixed-point-profile" or
+                    "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--architecture" or "--stop-after" or "--clocked-rtl" or
+                    "--schedule" or "--schedule-sha256" or "--producer-image-sha256" or
+                    "--producer-source-snapshot-sha256" or "--snapshot-input" or "--source-display-root" or
+                    "--capture-receipt" or "--capture-receipt-sha256"))))
+            return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Expected a pinned fixed schedule and explicit 16-bit floor-wrap scale.", true);
         bool scalarMapping = format is "scalar-mapping-v3" or "scalar-mapping-v4";
         bool stageV2 = scalarMapping || format == "scalar-stage-v2";
         bool clockedAuditedExport = format == "clocked-circt-sv-v2";
@@ -515,7 +541,7 @@ public sealed partial class CSharpHlsCompileService
         if (foldedSearch && (!Digest(optional.GetValueOrDefault("--resume-stage")) || !optional.ContainsKey("--stage-store")))
             return new(CompilerOutcome.Refused, "Folded RAM search requires a pinned BIR checkpoint and stage store.", true);
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch && !elastic && !stageV2 && !transitionStage && !writeback && !guardedRamReplay)
+            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch && !elastic && !fixedPointMul && !stageV2 && !transitionStage && !writeback && !guardedRamReplay)
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -1433,6 +1459,8 @@ public sealed partial class CSharpHlsCompileService
                 HardwareVariantCompiler compiler = domain.Variants(
                     automatic ? Solve : null, storePath is null ? null : new ScheduleStageStore(storePath),
                     resume?.ToLowerInvariant(), checkpointStore, checkpointAddress);
+                FixedPointMultiplyAdmission? numericAdmission = fixedPointMul
+                    ? FixedPointMultiplyProfile.Admit(graph, fixedProfile!, fixedFraction, _token) : null;
                 HardwareVariantRequest variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, new HwTargetDescription(request.Target.Name,
                         request.Target.Family, request.Target.Backend, ToolchainDigest: request.Toolchain.CirctExecutableSha256),
@@ -1488,6 +1516,9 @@ public sealed partial class CSharpHlsCompileService
                     _token.ThrowIfCancellationRequested();
                     variant.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
                     alternate?.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
+                    if (numericAdmission is not null)
+                        return FixedPointMulResult(numericAdmission, variant, graph, scheduleArtifact!.Sha256,
+                            producerImageSha256, producerSourceSnapshotSha256, _token, numericVectors ? optional : null);
                     if (dualElastic)
                         return await DualElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
                             graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,
