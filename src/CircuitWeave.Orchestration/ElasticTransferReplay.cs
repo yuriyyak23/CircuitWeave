@@ -73,6 +73,20 @@ internal static class ElasticTransferReplay
         static bool Matches(ElasticTransferTuple actual, ElasticTransferTuple expected) =>
             actual.Fields.AsSpan().SequenceEqual(expected.Fields.AsSpan());
 
+        void CheckConservation(int edge)
+        {
+            int next = retired + dropped;
+            void Visit(int? item)
+            {
+                if (item is int ordinal && ordinal != next++)
+                    throw new InvalidDataException($"Elastic trace edge {edge}: Transaction order differs from occupancy.");
+            }
+            for (int slot = slots.Length - 1; slot >= 0; slot--) Visit(slots[slot]);
+            for (int stage = core.Length - 1; stage >= 0; stage--) Visit(core[stage]);
+            if (next != accepted)
+                throw new InvalidDataException($"Elastic trace edge {edge}: Transaction conservation differs from occupancy.");
+        }
+
         for (int edge = 0; edge < input.Trace.Length; edge++)
         {
             token.ThrowIfCancellationRequested();
@@ -81,10 +95,12 @@ internal static class ElasticTransferReplay
             if (row.Reset)
             {
                 if (row.InReady || row.OutValid) throw Refuse("Reset must mask ready and valid.");
+                if (row.InValid && row.Input is not null) RequireShape(row.Input, inputWidths, edge);
                 dropped += core.Count(item => item.HasValue) + slots.Count(item => item.HasValue);
                 Array.Clear(core);
                 Array.Clear(slots);
                 stalledInput = null;
+                CheckConservation(edge);
                 postEdges?.Add(new(false, false, null));
                 continue;
             }
@@ -134,6 +150,8 @@ internal static class ElasticTransferReplay
                 for (int stage = core.Length - 1; stage > 0; stage--) core[stage] = core[stage - 1];
                 core[0] = incoming;
             }
+
+            CheckConservation(edge);
 
             if (postEdges is not null)
             {

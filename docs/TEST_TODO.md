@@ -596,104 +596,104 @@ C31 использует [три SHA-256 из handoff](roadmap/RepairPlan/handof
 
 Planner и lowerer исходники проверены статически, но acceptance-векторы выше ещё не запускались. Не выдавать BuildConfirmed, Integrated, runtime или qualification.
 
-## Owner intake refresh · pools pinned to HEAD `6675799d703256c5a62cb5bffeea58b973463046` · separate NotRun pools
+## Owner intake refresh · pools pinned to HEAD `732119683cea9148eeb76f147ec76dc433c36e6e` · separate NotRun pools
 
-Редактор Codex Core. Детальные векторы остаются в существующих записях C3–C6 и FG-02/03/04/05/06/F00 выше. Разделы ниже обновляют только входы и команды этих пулов. Хеши отражают рабочие файлы на момент записи. Повторные owner rechecks на HEAD 6675799d703256c5a62cb5bffeea58b973463046 подтвердили отсутствие focused runner и полных ожидаемых BIR/refusal outcomes для C3–C6 и C522–C526; точные команды отсутствуют. Для C4 ещё нужны captured hwp-scalar-v1 roots и packed layout. Для FG-02/03/04 нужны Host same-AttemptId source/CPU/image snapshot и pins, Core same-Compilation source/spans, admitted retirement caller и FG-04 identity seam. FG-05/06 требуют accepted effectful stage, approved resource/capacity rows и согласованный banked-RAM v0.2 контракт. F00 требует общие export bytes/двойной reader runner, независимый expected context и Host lease/retain link. Новый CPU-window код source-reviewed/preview; execution/join не подтверждены. Тесты, build и restore не запускались.
+Редактор Codex Core. Детальные векторы остаются в существующих записях C3–C6 и FG-02/03/04/05/06/F00 выше. Разделы ниже обновляют только входы и команды этих пулов. Хеши отражают рабочие файлы на момент записи. Повторные owner rechecks на HEAD 732119683cea9148eeb76f147ec76dc433c36e6e подтвердили отсутствие focused runner и полных ожидаемых BIR/refusal outcomes для C3–C6 и C522–C526; точные команды отсутствуют. Для C4 ещё нужны captured hwp-scalar-v1 roots и packed layout. Для FG-02/03/04 нужны Host same-AttemptId source/CPU/image snapshot и pins, Core same-Compilation source/spans, admitted retirement caller и FG-04 identity seam. FG-05/06 требуют accepted effectful stage, approved resource/capacity rows и согласованный banked-RAM v0.2 контракт. F00 требует общие export bytes/двойной reader runner, независимый expected context и Host lease/retain link. Новый CPU-window код source-reviewed/preview; execution/join не подтверждены. Тесты, build и restore не запускались.
 
 ### Pool C3 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Frontend/Behavioral. Default bits, prefix/postfix SSA/phi, bounded patterns and scalar/packed shifts. Expected BIR and typed refusals for each vector remain to be supplied.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Frontend/Behavioral. Default bits, prefix/postfix SSA/phi, bounded patterns and scalar/packed shifts. Expected BIR and typed refusals for each vector remain to be supplied.
 
-Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher or full expected BIR/refusal outcomes. The detailed requested vectors remain in the existing C3 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
+Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher or full expected BIR/refusal outcomes. The adjacent `--packed-helper-alias` and `--sem1-conditional-helpers` checks passed on the recorded local runner. They cover only packed helper alias/effect behavior and SEM1 conditional receiver/RAM alias boundaries. Full C3–C6 expected BIR/refusal vectors remain unavailable. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C63FCD7959A937CC2DAEFCCC6E619868D374860CD705F27FED044ED92975AF9D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4EEF3A20D762DD824EA57067FACB3AEB6FAA02A1B71E19D93C2BDE6310D5956C
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 797A856189773E9EF5C178ED88D335629813E1AA2D1E70B0D4BB7C4534A317FA
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 541BA8B354BA4F16D0EE3C015D25CA54E36A71FC5497983891E507EBC00ED730
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 369B790EBBC7590E63868065444E60F9B2BEE58660E5BC106EF04CFDA8E6BDA7
-src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 365D154ED10FA943AD8221D5DED46CE36A3BB42C58DEE24C14255C7C99A7F5FC
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs EC85289594BDFD346CCC74B7751B63EB3DE8F59B3B62DB4D328D28DA06FFA82F
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 6016FB81C59667A56751B38FBA787F67788A54AC9AAE848AC3328217FB277181
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E5EC35C41BD0CEE16E2C0462C812C6490D468398F94A40FB7188B6B8D7C327B1
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 96502A10E6FF23D3975628D12D1AB4A1C2EE44418EE52672CAC235BEFD221327
-src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs C2BDB693D33D0853D8668DEC8B389CA0BF03F03936D03EEB6AB2E148DD39704D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs F14B25EAED2FD7B92494C5E51C3AE38F2E102A515F5505D1D24601611E5FC327
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.Jagged.cs C2CEBCD52DD02D2E514D58384D8C48A3E029F70346C408646B7054F20E97C9CE
 ```
 
 ### Pool C4 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Frontend/Capture. Captured hwp-scalar-v1 roots, packed layout, compound operators, logical/arithmetic shifts and pattern routes. Need complete captured fixtures and expected BIR/refusal per case.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Frontend/Capture. Captured hwp-scalar-v1 roots, packed layout, compound operators, logical/arithmetic shifts and pattern routes. Need complete captured fixtures and expected BIR/refusal per case.
 
 Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher, complete captured fixtures, or full expected BIR/refusal outcomes. Missing owner inputs include captured hwp-scalar-v1 roots and packed layout. The detailed requested vectors remain in the existing C4 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C63FCD7959A937CC2DAEFCCC6E619868D374860CD705F27FED044ED92975AF9D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4EEF3A20D762DD824EA57067FACB3AEB6FAA02A1B71E19D93C2BDE6310D5956C
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 797A856189773E9EF5C178ED88D335629813E1AA2D1E70B0D4BB7C4534A317FA
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 541BA8B354BA4F16D0EE3C015D25CA54E36A71FC5497983891E507EBC00ED730
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 369B790EBBC7590E63868065444E60F9B2BEE58660E5BC106EF04CFDA8E6BDA7
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs EC85289594BDFD346CCC74B7751B63EB3DE8F59B3B62DB4D328D28DA06FFA82F
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E5EC35C41BD0CEE16E2C0462C812C6490D468398F94A40FB7188B6B8D7C327B1
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 96502A10E6FF23D3975628D12D1AB4A1C2EE44418EE52672CAC235BEFD221327
-src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs C2BDB693D33D0853D8668DEC8B389CA0BF03F03936D03EEB6AB2E148DD39704D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs F14B25EAED2FD7B92494C5E51C3AE38F2E102A515F5505D1D24601611E5FC327
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.Jagged.cs C2CEBCD52DD02D2E514D58384D8C48A3E029F70346C408646B7054F20E97C9CE
 ```
 
 ### Pool C5 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Frontend/Capture. Same-Compilation static helpers, named/nested substitutions and short-circuit predicates. Need independent expected output/refusals for both traversal orders.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Frontend/Capture. Same-Compilation static helpers, named/nested substitutions and short-circuit predicates. Need independent expected output/refusals for both traversal orders.
 
 Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher or independent expected output/refusals for both traversal orders. The detailed requested vectors remain in the existing C5 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C63FCD7959A937CC2DAEFCCC6E619868D374860CD705F27FED044ED92975AF9D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4EEF3A20D762DD824EA57067FACB3AEB6FAA02A1B71E19D93C2BDE6310D5956C
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 797A856189773E9EF5C178ED88D335629813E1AA2D1E70B0D4BB7C4534A317FA
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 541BA8B354BA4F16D0EE3C015D25CA54E36A71FC5497983891E507EBC00ED730
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 369B790EBBC7590E63868065444E60F9B2BEE58660E5BC106EF04CFDA8E6BDA7
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs EC85289594BDFD346CCC74B7751B63EB3DE8F59B3B62DB4D328D28DA06FFA82F
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E5EC35C41BD0CEE16E2C0462C812C6490D468398F94A40FB7188B6B8D7C327B1
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 96502A10E6FF23D3975628D12D1AB4A1C2EE44418EE52672CAC235BEFD221327
 ```
 
 ### Pool C6 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Frontend. Sequential helper locals, 1/16/17 declarations, per-call symbol isolation and initializer order. Need same-Compilation fixtures and typed outcomes for unsupported forms.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Frontend. Sequential helper locals, 1/16/17 declarations, per-call symbol isolation and initializer order. Need same-Compilation fixtures and typed outcomes for unsupported forms.
 
 Exact command: unavailable because Core QA has not supplied a focused runner/dispatcher, same-Compilation fixtures, or typed outcomes for unsupported forms. The detailed requested vectors remain in the existing C6 entry. Future evidence covers only the named vectors and routes. Runtime, RTL and qualification remain NotRun.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C63FCD7959A937CC2DAEFCCC6E619868D374860CD705F27FED044ED92975AF9D
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4EEF3A20D762DD824EA57067FACB3AEB6FAA02A1B71E19D93C2BDE6310D5956C
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 797A856189773E9EF5C178ED88D335629813E1AA2D1E70B0D4BB7C4534A317FA
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 541BA8B354BA4F16D0EE3C015D25CA54E36A71FC5497983891E507EBC00ED730
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 369B790EBBC7590E63868065444E60F9B2BEE58660E5BC106EF04CFDA8E6BDA7
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs EC85289594BDFD346CCC74B7751B63EB3DE8F59B3B62DB4D328D28DA06FFA82F
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs E5EC35C41BD0CEE16E2C0462C812C6490D468398F94A40FB7188B6B8D7C327B1
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 96502A10E6FF23D3975628D12D1AB4A1C2EE44418EE52672CAC235BEFD221327
 ```
 
 ### Pool FG-02/03/04 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Semantic/Step, Host for independent custody. Need immutable same-AttemptId source/CPU/image snapshot, independent pins, same-Compilation trees/spans, admitted retirement caller and identity-preserving multi-declaration BackingMismatch seam. Core QA and HB/Host owner rechecks at HEAD 6675799d703256c5a62cb5bffeea58b973463046 confirm these inputs remain missing; the six listed commands cover only their local named vectors, not the external join.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Semantic/Step, Host for independent custody. Need immutable same-AttemptId source/CPU/image snapshot, independent pins, same-Compilation trees/spans, admitted retirement caller and identity-preserving multi-declaration BackingMismatch seam. The last successful Core QA and HB/Host owner rechecks were at HEAD 73715063556625088ccc72b14353d7d6816ae343 and confirmed these inputs were missing. Refresh requests at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e could not be delivered because both owner threads were unavailable. The listed commands cover only their local named vectors, not the external join.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs B331012198D4AFDC6FE7E448D1A51FC204A79AE0C01C02A6B625BD897E7453E3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs E50A16DBCEE406D5E16C74EAF528A81F36168C2DB7F783D62C8324F7AA879C02
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs 1FE2D370B77F00454D41317302CB9CF4F18EA22147D872E40E37BA4B414689C5
 src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs 66BF2D8ED4020E2AD1929F87D89D496C894F4A6B226956D91B697B479E8115E9
 src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E56964DE4E81B2CDF33B04F17A0139E192B823913D05AB21EC08E2098EEBC761
@@ -717,16 +717,19 @@ dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeav
 dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-admission-null-pins
 dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-prepared-identity-stage
 dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-source-id-collision
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-source-syntax-pins
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-oracle-bridge-refusal
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-wrap-self-overwrite
 ```
 
-Evidence limited to local canonical SHA, source-edge/snapshot refusal, null pins, prepared stage and collision. No external join command is available. See FG-02/03/04 and C3–C6 entries above for detailed vectors.
+The executed local commands and their outcomes are recorded in the focused-run section below. Evidence stays limited to each named local SHA, source-edge, null-pin, bridge, self-overwrite, prepared-stage, snapshot, syntax-pin and collision vector. No command supplies the missing Host inputs, independent oracle or external join.
 
 ### Pool FG-05/06 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Semantic/runtime/FU profile and HWIR validator/codec/consumer. FG-05 needs an accepted same-AttemptId effectful stage and approved step.next-pc resource/capacity rows. FG-06 needs validator-owned v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Semantic/runtime/FU profile and HWIR validator/codec/consumer. FG-05 needs an accepted same-AttemptId effectful stage and approved step.next-pc resource/capacity rows. FG-06 needs validator-owned v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs BADCE90203A9CCEAB52864FC736388239E71AEEB16B10D511A976843091E151C
@@ -751,14 +754,14 @@ Existing HWIR smoke command:
 dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-build --no-restore
 ```
 
-Evidence limited to local SEM candidates, diagnostic refusal, scheduler guard mutations and structural/codec smoke. The diagnostic has an incomplete resource fixture and previously refused before the intended unknown-resource check. Do not interpret that outcome as a production regression. No focused command for approved resource rows or v0.2 semantic acceptance is available. No synthesis, equivalence, runtime, RTL or qualification claim.
+The executed local semantic and guard-mutation commands passed. The scheduler diagnostic command failed its assertion because the fixture lacks exactly one approved step.next-pc resource row and production returned that refusal first. Keep approved resource-row acceptance and the banked-RAM v0.2 semantic contract NotRun. No synthesis, equivalence, runtime, RTL or qualification claim.
 
 ### Pool F00 · NotRun
 
-Редактор Codex Core. HEAD 6675799d703256c5a62cb5bffeea58b973463046. Владелец: Core Export, HB reader, Studio Contracts reader, Host/Deployment. Need identical Core export bytes through both readers, independent AttemptId/OwnerId/CustodyId and canonical/path-to-SHA expectations, plus Host lease/retain link. Reader owners reported no shared runner.
+Редактор Codex Core. HEAD 732119683cea9148eeb76f147ec76dc433c36e6e. Владелец: Core Export, HB reader, Studio Contracts reader, Host/Deployment. Need identical Core export bytes through both readers, independent AttemptId/OwnerId/CustodyId and canonical/path-to-SHA expectations, plus Host lease/retain link. Reader owners reported no shared runner.
 
 
-Working-tree SHA-256 at HEAD 6675799d703256c5a62cb5bffeea58b973463046:
+Working-tree SHA-256 at HEAD 732119683cea9148eeb76f147ec76dc433c36e6e:
 
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs 1FE2D370B77F00454D41317302CB9CF4F18EA22147D872E40E37BA4B414689C5
@@ -769,17 +772,54 @@ src/CircuitWeave.Orchestration/CpuWindowCheckpointCodec.cs 7D9DD301BDAE33FB0F731
 src/CircuitWeave.Orchestration/CpuWindowCheckpointReader.cs EA6DB7F15DC3ED2D9164B987B4BAC783775FA115F7B8B2D9C064F8475C3A700A
 ```
 
-Exact cross-reader command unavailable. Existing local refusal command only.
+Exact cross-reader command unavailable. Existing local commands below exercise source binding and typed reader refusals only. The reader-guard command failed before body refusal because the fixture has placeholder BIR bytes. The call-edge command failed on the duplicate ProcessOp path because dispatch returned `UnsupportedBody` before the expected pin refusal.
 
 
 Existing local commands (require matching Release outputs):
 
 ```powershell
 dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg-nop-reader-input-guards
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg-nop-call-edge-source-pins
 ```
 
 The earlier local fixture returned FG03-NOP-BIR-PIN before the expected body refusal because it used placeholder BIR bytes. Recheck the fixture before interpreting this command. Cross-reader bytes, Host custody, publication, runtime and qualification remain NotRun. Studio WinUI excluded.
 
+### Executed focused command batch · HEAD 732119683cea9148eeb76f147ec76dc433c36e6e
+
+Редактор Codex Test. Existing commands ran after the CWINT06 Release output was refreshed with `--no-restore`. No test sources were changed. The project graph did not include CircuitWeave.Studio.WinUI. The CWINT06 runner was `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/bin/Release/net11.0/CircuitWeave.CWINT06.PublicFrontend.Tests.dll`, SHA-256 `7EEF0B9C1BE3A935C47B37B4AE49C7E43ECA8DEA0F1788D3CC24B5894A6420D1`. Referenced local artifacts were Frontend.Roslyn `D976E2A5774110297E383CD9F21D5F80DF962FF816F45EDBD39FBA2EE71A0547`, Orchestration `4D42944B69801CA21CFC6D2F783B4815FDB546BAB8DD39A3E0287C8D335AE1A1`, and Verification `46B4A978655DE6CFA7E81F2080AA8D4762C2E5A9736B6D1129609AFF1DADA6BD`.
+
+Test source pins were `Program.cs` `4CB61CBBEA674B33A4544AAA4EBBC1189D2F23481D7404F71D85E5B84201B6CD`, `Fg03StepSourceEdgeChecks.cs` `5B491AC3895624C492082A7E69A3AB28C27F9C589CCB9FDBC1C19A102E18636C`, `Fg04SourceSyntaxPinChecks.cs` `1308BC8C28DD80242F9D434F57F5FDFCE53C18433FA66C3233CD69EA99810A95`, `Fg05_06SemCurrentChecks.cs` `58743CFCA20DEA9A09DCEBE2A8BF34618BDDA70F8404118CDB034D1DFF012C34`, `FgNopCallEdgeChecks.cs` `7D81264C6B6F8C4E213CF1ED57116301F8F867806B3E985600B3959A11138633`, `FgNopReaderGuardChecks.cs` `40FBA8FFB28A964FCAE0EFD2225F2989B948AC85E502B356DEA8D2D1F6D998A5`, `PackedHelperAliasChecks.cs` `C939E1F4BB597C1B5F94D8B92DB2559CB598CF214321344C0A93F492D8FA4CA5`, and `Sem1ConditionalHelperChecks.cs` `F73C2EC1B426F091899F3D1FDA4F987C2A559A82988A85072181BD6C223D065F`.
+
+The local production inputs present when this runner was built included `ProcessOpSourceBinding.cs` SHA-256 `E50A16DBCEE406D5E16C74EAF528A81F36168C2DB7F783D62C8324F7AA879C02`, `BehavioralScalarExpressionLowerer.cs` `4EEF3A20D762DD824EA57067FACB3AEB6FAA02A1B71E19D93C2BDE6310D5956C`, `OwnedConstantLookup.cs` `6016FB81C59667A56751B38FBA787F67788A54AC9AAE848AC3328217FB277181`, `OwnedConstantLookup.FreshBoundedArray.cs` `F14B25EAED2FD7B92494C5E51C3AE38F2E102A515F5505D1D24601611E5FC327`, and `RoslynScalarOperationFacts.cs` `EC85289594BDFD346CCC74B7751B63EB3DE8F59B3B62DB4D328D28DA06FFA82F`.
+
+The final runner refresh command was `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore -- --packed-helper-alias`. It exited 0 and printed `Packed helper alias/effect checks PASS`.
+
+The selected project graph walk inspected 12 projects and 27 `ProjectReference` edges. It found no WinUI edge.
+
+CWINT06 command prefix for the flags below was `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore --`.
+
+| Flag | Result | Evidence boundary |
+|---|---|---|
+| `--fg02-processop-canonical-sha` | Pass | Local 1,254,114-byte checkpoint and canonical SHA only. Approval is not established. |
+| `--fg03-step-source-edge` | Pass | Actual sample source edge and mutation refusal only. |
+| `--fg04-admission-null-pins` | Pass | Six local null-pin refusals only. |
+| `--fg03-oracle-bridge-refusal` | Pass | Supplied local expectation bridge and typed refusal vectors. No independent oracle approval. |
+| `--fg03-wrap-self-overwrite` | Pass | Local sample and pre-cancel only. No mid-operation cancellation seam or independent CPU oracle. |
+| `--fg04-prepared-identity-stage` | Pass | Local sample with four effects. No Host custody. |
+| `--fg03-snapshot-capability` | Pass | Local same-attempt bridge and refusal. Snapshot provider unavailable and no independent CPU oracle. |
+| `--fg04-source-id-collision` | Pass | Cross-path collision reproduced and per-path syntax pins distinguish it. Consumer admission was not exercised. |
+| `--fg04-source-syntax-pins` | Pass | Per-path source syntax pins only. |
+| `--fg05-schedule-guard-mutations` | Pass | Valid local stage and six refusal mutations. No schedule candidate asserted. |
+| `--fg05-06-sem-current` | Pass | Local SEM1/SEM2 candidate behavior only. No independent approval or receipt. |
+| `--packed-helper-alias` | Pass | Packed helper alias/effect checks only. |
+| `--sem1-conditional-helpers` | Pass | SEM1 conditional receiver, RAM alias/disjoint and count boundaries only. |
+| `--fg05-scheduler-diagnostic` | Fail | Fixture lacks exactly one approved `step.next-pc` resource row. It returned that refusal before the intended diagnostic assertion. |
+| `--fg-nop-call-edge-source-pins` | Fail | Duplicate ProcessOp path vector received `UnsupportedBody` before the expected ambiguous source-pin refusal. |
+| `--fg-nop-reader-input-guards` | Fail | Placeholder BIR was rejected as `FG03-NOP-BIR-PIN` before the expected NOP-body refusal. |
+
+The independent HWIR smoke command `dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-restore` exited 0 at HEAD `28c9e88984a7c974bde286de40767dcba210f2bb`. Its output reported source-linked image reader checks, v0.2 codec syntax/refusal checks and structural preflight smoke. It explicitly did not validate semantic acceptance, HWIR, synthesis or equivalence. The build printed `CS0436` duplicate `HwCanonicalException` and `CS1591` documentation warnings. Its runner DLL SHA-256 was `4589B7C881912FC4DC0DDD26062E34007EC91E928D91D1803F26565CC16A3F88`, and smoke `Program.cs` SHA-256 was `703B5903AF88C3657779FC107850C0D4DB68DE78AFF587D9EA08E913701819AF`. The later HEADs through `732119683cea9148eeb76f147ec76dc433c36e6e` did not change HWIR smoke sources.
+
+These are local focused results. The C3–C6 full expected BIR/refusal vectors, Host same-AttemptId inputs, approved resource rows, banked-RAM v0.2 semantic agreement, and F00 same-byte cross-reader run remain NotRun.
 ## C34 · Synthetic/NotRun
 
 Редактор Turn 2 · Core working diff от HEAD 73de4af · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c34). Проверки не запускались.
@@ -6116,3 +6156,143 @@ Release CLI BuildConfirmed на локальном diff 207c2fa7, повторн
 
 - [ ] C599/C600, Core Roslyn/Verification. SourceReviewed, Release CLI BuildConfirmed (6402 warnings, 0 errors), acceptance NotRun. CPU/sample owner supplies independent pinned C# request, image and expectations per form. Compare direct dispatch with `ushort saved = location; switch (memory[saved])` and `var saved = location; byte opcode = memory[saved]; return opcode switch ...;` through `pipeline preview-cpu-window --request <absolute-json> --request-sha256 <pin> --cpu-input <absolute-json> --cpu-input-sha256 <pin>`. Use independent [SEM1/SEM2 inputs](roadmap/CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md) for STA then NOP, including PC FFFFh. Require one opcode read per step at pre-step PC, exact indexer span, same backing, low/high reads before STA version 0→1, 13/4 T-states respectively, PC wrap and no second store. Compare cold-open to the corresponding pinned preview.
 - [ ] Substitute a ref local, widened address, recomputed PC, dead copy, unrelated declaration, second fetch, reuse of saved in another arm or a stale source pin. Require ProcessOpBindRefusal.SemanticValidationFailed for invalid copies at TryBindEvidence or earlier typed signature/body/pin refusal. No partial projected effects. CPU owner supplies SEM for each changed source, Host owns attempt pins and Host/Linux the captures. Runtime, exchange and cold-open NotRun.
+
+<a id="fg-15o14--direct-local-literal-default"></a>
+
+## FG-15/O14 · Direct local literal default
+
+- [ ] A05, Core Roslyn/Verification. SourceReviewed, CLI Release BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner supplies pinned request and independent CLR results, target owner supplies a fixed schedule. Through `csharp-hls produce` and `pipeline qualified-candidate` compare a top-level static local `static int Mix(int a, int b, int bias = 9) => a - b + bias;` with its immediate delegate whose Invoke default is 7. Use named arguments in reverse order, a conditional explicit operand and a sibling caller. For a=11, b=4 expect 16 direct and 14 via delegate. Check explicit override, exact target and formal ordinals, source evaluation order and one typed BIR literal per omitted argument.
+- [ ] With an owned scalar helper returning its parameter default of 255, check the exact range proof at checked byte narrowing. With 256 require refusal before narrowed output. Verify the same refusal for unproved range. Reject caller attributes, params expansion, captures, recursive locals, substituted type/default, stale pins and omitted arguments on ordinary direct helpers. Check mismatched target or signature before publication. Compare retained and reopened BIR per source pin where supported. Runtime, replay and qualification NotRun.
+
+<a id="fg-16m02--checked-fresh-bounded-shape"></a>
+
+## FG-16/M02 · Checked fresh bounded shape
+
+- [ ] A05, Core Roslyn/Verification. SourceReviewed, CLI Release BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after bir` with independently pinned inputs, compare `checked((byte)(new byte[n & 7, 2]).LongLength)` with CLR for n = -1, 0, 1, 7, 8. Expected values 14, 0, 2, 14, 0. Check source-order evaluation of each dimension once, Int32 product, Int64 sign extension and typed byte conversion. Repeat with SZ, GetLongLength(axis), Rank, and signed upper bound of a zero extent. Use independent integer arithmetic for HWIR results and pinned target schedule.
+- [ ] Refuse checked byte narrowing when total length can reach 256, checked UInt32 of upper bound -1, invalid axes, any unproved dimension even for Rank, escaping receiver and exhausted proof budget. Require HWR0404 or earlier shape rejection before an unsafe conversion. Verify an existing constant initializer and keep the original scalar value through lowering. Kernel owner supplies sources and CLR oracle, target owner schedule, Host/Linux captures. Execution, cold-open and backend parity NotRun.
+
+<a id="fg-1516--masked-local-index"></a>
+
+## FG-15/16 · Masked local index
+
+- [ ] A05 M01/M02, Core Roslyn/Verification. SourceReviewed, Release CLI BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. Through pinned `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after bir`, compare a static local `static int Index(int x) => x & 3;` in the root block with inline indexing of a fresh int table [11,22,33,44]. For inputs Int32.MinValue, -1, 0, 1, 2, 3, 4 expect 11, 44, 11, 22, 33, 44, 11. Repeat with reversed mask, named argument, conditional actual and rank-2 access with two different axis masks. Check independent CLR values, one evaluation per argument in source order, typed BIR And and unchanged row-major ROM/Select address. Check singleton mask 0 still visits the original call and rejects a forbidden argument effect.
+- [ ] Reject mask 4 against four cells, -1 mask on signed input, mask outside one axis even when flattened address fits, substituted symbols, recursive or captured method, hidden call before return, dynamic mask, ref or alias escape, expired proof budget and stale request pins. Require bounded range/closure rejection for unproved access before any speculative load. Compare pinned HWIR and cold-open for the admitted target separately. Kernel owner supplies request and CLR oracle. Host supplies retention pins, Host/Linux backend captures. Execution, exchange and cold-open NotRun.
+
+<a id="t29rw48--post-store-response-calendar"></a>
+
+## T29/RW48 · Post-store response calendar
+
+- [ ] A02 C554, Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use pinned STA-first C# request, 65536-byte initial image, independent SEM1/SEM2 frames and C554 calendars for latency 0, 1 and 30. Run `pipeline preview-cpu-step --step-bus-plan post-store-response`, then the [native and paired readers](#t29--independent-ram-observation) with independent captures and RAM event/image pins. Require the pending STA address/data and opcode/operands/PC/A/ordinal on each store hold. The accepted store clears request/write, applies exactly one write and precedes retirement. Every following hold/enabled pair offers the high byte without accepting a read. Check phase advance on enabled edges, held outputs, stable opcode, operands and CPU state, and retirement against the independent frame.
+- [ ] Use the same entry points with reset-before-store, reset-after-store and store-stall. Keep accepted events and final image fixed in synthetic mutations, regenerate capture and observation pins, and change one pending store address, data or operand register on a hold/reset edge. In post-store-response, remove an offer on the disabled edge, substitute its data, add start, change phase before retirement or keep request asserted after acceptance. Require `T29-LIVE-STEP-MEMORY` if earlier capture checks accept the fixture. The enabled reset before/after store requires respectively zero/one accepted writes. CPU/Host owns SEM and image, RAM/Host accepted events and hashes, target owner calendar and Host/Linux captures and tool pins.
+
+<a id="t36rw54--vcd-header-directives"></a>
+
+## T36/RW54 · VCD header directives
+
+- [ ] A01, Core RAM/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use the [pinned VCD inspection route](#t36rw54--rising-slot-bank-q) with `pipeline inspect-guarded-ram-circt-probe-parity --probe-vcd true`. Bring one retained BIR, two allocation plans, four separate captures with exact VCD bytes and the approved signal map. Compare settled Q and accepted writes against the independent memory model. Accept Icarus date/version and multiline comments, one real 1 ps timescale (compact and split units), and real scope/declaration/terminator directives.
+- [ ] For each side in isolation, wrap a selected `$var` in a comment without changing values, place `$enddefinitions` text in metadata, remove the actual timescale, declare both 1 ps and another scale, and truncate metadata. Keep all other inputs fixed and regenerate independent capture/VCD pins. Require `FG14-GUARDED-BANK-VCD` for invalid headers if earlier checks accept the fixture. A terminator in metadata followed by a valid real header must not end header parsing early. Host/Linux supplies exact tool pins and traces, kernel owner the independent Q expectation. CIRCT register mapping and physical sharing still require approved cell mapping and a mapped netlist.
+
+<a id="t29rw48--response-latch-destination"></a>
+
+## T29/RW48 · Response latch destination
+
+- [ ] A02 C554, Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use the existing [native and paired readers](#t29--independent-ram-observation) with pinned STA → NOP → STA, distinct low/high bytes and the independent CPU/RAM image and events. Repeat at latency 0, 1 and 30 with disabled edges between request and response where applicable. Require opcode/low/high capture on the enabled slot assigned to that specific read, unchanged unrelated latches, and hold on disabled edges. In reset-stale-fetch an offered obsolete byte leaves all three latches unchanged on both disabled and enabled edges. Repeat ordinary prefix handling for the five fault profiles and keep their separate outcomes.
+- [ ] With matched synthetic capture/observation pins, keep bus response and RAM events identical. Swap operand latches, inject a new value into an unrelated latch when there is no response due, or make the cancelled fetch overwrite opcode. Require `T29-LIVE-STEP-MEMORY` if earlier capture checks accept the fixture. CPU/Host supplies independent SEM frames and image, RAM/Host accepted events, target owner calendar and Host/Linux separate native/CIRCT captures.
+
+<a id="fg-080914--dual-root-summary-opt-in"></a>
+
+## FG-08/09/14 · Dual-root summary opt-in
+
+- [ ] A03, Core Channels/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Use the existing [distinct-root replay summary](#fg-080914--dual-root-ext03-replay-summary) through both `csharp-hls dual-root-inspect` and the public `CSharpHlsCompileService.InspectDualRootExt03` entry. With an exact `--include-replay-summary true` and the complete pinned Host profile/capture pair, compare the v2 summary against two independent worker FIFO oracles, including worker-specific stall, drop/recovery and full drain. With the opt-in absent, compare the existing plan or v1 inspection output. Use two different worker depths and the exported ordered RootPins.
+- [ ] Replace only the opt-in value with false, True or empty, and omit each side of the Host/capture pair independently. Require FG-08/09-EXT03 before decoding the replay artifacts when the option parser accepts the inputs. The CLI option parser can refuse empty values or incomplete file/pin pairs earlier. A missing or mismatched digest on either side fails the existing pin check. CLI exits 2 and the public service refuses with InvalidDataException. Kernel owner supplies pinned requests, schedules and per-worker expected tuples; Host/Linux supplies exact capture and tool pins. CandidateOnly. Capture execution, cold reopen and qualification NotRun.
+
+<a id="fg-10t06--fixed-point-circt-mlir-v1"></a>
+
+## A04 · FG-10/T06 · Fixed-point CIRCT MLIR
+
+- [ ] Core Numerics/FU and Verification, SourceReviewed, CLI Release BuildConfirmed (2204 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use pinned `csharp-hls produce --result-format fixed-point-mul-v1` first to obtain the exact profile/HWIR/native RTL pins. Kernel owner supplies independent widened-integer/CLR expectations and pins `cw.fixed-point-vectors/v1`. Then use `csharp-hls produce --result-format fixed-point-circt-mlir-v1 --fixed-point-profile <profile> --fixed-point-fraction <F> --architecture fixed --schedule <json> --schedule-sha256 <pin> --stop-after rtl --clocked-rtl CandidateOnly --fixed-point-vectors <json> --fixed-point-vectors-sha256 <pin>` with the same request, workspace and producer pins. Require identical HWIR and native RTL bytes, verified physical reservations and 16-bit operand/result data ports, successful independent arithmetic replay with retirement, and an MLIR text SHA over its exact UTF-8 bytes.
+- [ ] Cover signed floor, signed toward-zero, unsigned nearest-half-up and unsigned nearest-ties-even using boundary F, negative residues for signed profiles, exact ties, both UInt16 extremes, consecutive retirement, reset drops, stall and drain. Compare the issued MLIR control and arithmetic operations to the same pinned HWIR. Repeat narrowed or re-signed physical data ports with `FixedPointMultiplyProfile.CheckPhysical` and require FG10-FIXED-MUL before replay. Also refuse missing or changed vectors and hidden incompatible choices before lowering, and require HWC0710 for an otherwise valid fixed HWIR outside the supported CIRCT emission bounds. A changed arithmetic or valid row must fail FG10-FIXED-REPLAY. Kernel owner supplies independently pinned inputs and expectations, target owner schedule and Host/Linux supplies exact RTL captures and tool pins after a dedicated SV/paired invocation is available. MLIR execution, SV export, backend parity, cold-open and qualification NotRun.
+
+<a id="fg-10t06--fixed-point-circt-sv-v1"></a>
+
+## A04 · FG-10/T06 · Fixed-point CIRCT SV and receipt recheck
+
+- [ ] Core Numerics/FU and Verification, SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use the same pinned request, producer, schedule, profile/fraction, vectors and RTL stop as [MLIR preparation](#fg-10t06--fixed-point-circt-mlir-v1). Switch to `csharp-hls produce --result-format fixed-point-circt-sv-v1 --clocked-firtool <absolute-linux-path> --expected-hwir-sha256 <pin> --expected-mlir-sha256 <pin>`. On approved Linux bind the exact firtool path and qualified binary SHA in the request from preparation onward. Require the issued receipt `cw.fixed-point-circt-sv/v1` to contain the same profile, vectors, HWIR/native RTL/MLIR hashes and replay counts, exact CIRCT SV bytes, expected module/port names/directions/widths, and two matching tool audits.
+- [ ] In a fresh process add `--fixed-point-check-sv <absolute-json> --fixed-point-check-sv-sha256 <pin>`. Use the same independent inputs, reconstruct the fixed pipeline and return the original canonical receipt and invocation without a new firtool call. Check signed and unsigned admitted profiles and unchanged scalar/MLIR reports. Change request, schedule, vector, HWIR and MLIR pins one at a time. Mutate receipt context, port width/direction/name, executable or release, SV bytes, tool workspace or audit invocation. Recompute the outer pin when exercising the inner refusal. Require an early pin or FG10-FIXED-CIRCT/clocked audit/ABI diagnostic. Kernel owner supplies pinned request and independent arithmetic vectors, target owner schedule and Host/Linux qualified tool path and capture bytes. Separate native/CIRCT paired plan, simulation and backend parity remain NotRun.
+
+<a id="fg-10t06--fixed-point-circt-pair-v1"></a>
+
+## A04 · FG-10/T06 · Fixed-point paired EXT03
+
+- [ ] Core Numerics/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use the same pinned request, producer, schedule, profile/fraction, vectors, HWIR/MLIR/firtool and CandidateOnly RTL stop as [SV export](#fg-10t06--fixed-point-circt-sv-v1). Switch to `csharp-hls produce --result-format fixed-point-circt-pair-v1 --fixed-point-check-sv <absolute-json> --fixed-point-check-sv-sha256 <pin>`. The original numeric vector document must contain 5…4096 rising edges with enabled reset, changed load, disabled hold with changed stimulus, disabled reset, recovery and full drain. Include distinct signed/unsigned operands and consecutive retirements. Check exact ordered ports, SV receipt and both RTL digests.
+- [ ] With the returned `cw.fixed-point-circt-pair/v1` file and original exact `cw.fixed-point-vectors/v1` bytes, run `csharp-hls prepare-clocked-parity --export <pair> --export-sha256 <pin> --expected <vectors> --expected-sha256 <pin>`. Reconstruct the approved Host profile from the returned plan. Host/Linux uses `CompareClockedParityAsync` and `EncodeClockedParityReceipt` with that profile, exact capture inputs and the approved ToolBridge. Then run `csharp-hls reopen-clocked-parity --export <pair> --export-sha256 <pin> --expected <vectors> --expected-sha256 <pin> --receipt <receipt> --receipt-sha256 <pin> --host-profile <profile> --host-profile-sha256 <pin>`. Require each low sample to hold preceding Q, each high sample to match independent result/valid, both capture/RTL identities and tool audits, separate invocations and the same staging attempt. Counts must match the independent numeric replay.
+- [ ] Under regenerated outer pins, alter only a signed/unsigned profile field, a low/hold or high/retirement expectation, port order, native/CIRCT RTL bytes, embedded SV receipt, capture or audit stamp. Require pin, FG10-FIXED-PAIR, FG10-FIXED-REPLAY or the applicable EXT03 refusal. Reject equal RTL hashes, too-short or too-long traces, absent coverage and the legacy flat `inspect-clocked-parity` for this pair type. Kernel owner supplies independent C#/vectors, target owner fixed schedule, Host/Linux qualified SV receipt and paired Icarus captures. Actual paired simulation, cold-open and qualification NotRun.
+
+<a id="fg-060914--elastic-pair-wrapper-custody"></a>
+
+## A06 · FG-06/09/14 · Elastic pair wrapper custody
+
+- [ ] Core Channels/Backend Verification, SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Reuse the pinned `csharp-hls produce --result-format elastic-core-circt-mlir-v1` wrapper pair with `--elastic-core-prepare-pair true` and independently pinned `--elastic-core-pair-expectations`. Prepare both v1 and `--elastic-core-compact-plan true` v2 plans from the same saved report and checked SV receipt. Require 5…4096 rising edges and 2N−1 samples, identical exact ordered wrapper ports/clock/reset, and both core, wrapper and combined RTL hashes. Confirm that the native and CIRCT wrapper bodies are identical after their separate core provenance lines. Reconstruct the same EXT03 scenario from either plan and use the approved Host SDK `CaptureElasticCoreCirctPairAsync`, then the standard cold inspection with both separate capture and Host pins.
+- [ ] Repeat at 5 and 4096 with independent accepted/retired/reset/stall expectations and documents within the byte caps. Refuse 2–4 and 4097 rising edges in the producer and Host. In each format mutate one nested core/wrapper SHA, a core/wrapper boundary, one wrapper body with otherwise matching regenerated side pins, or the order/kind clock/reset of the wrapper interface. Re-pin the outer blobs for the negative cases. Require FG14-ELASTIC-CIRCT-PAIR or FG14-ELASTIC-CIRCT-CAPTURE before simulator execution if earlier pin checks accept the fixture. The existing cold reader must also reject different combined bytes or capture identities. Kernel owner supplies pinned request/schedule/independent expectations; Host/Linux supplies exact SV receipt, staged RTL, tools and both captures. Actual Host execution, cold exchange and qualification NotRun.
+
+<a id="t29rw48--certified-ram-issue-calendar"></a>
+
+## A02 · T29/RW48 C554 · Certified RAM issue calendar
+
+- [ ] Core CLI/Verification, SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use pinned STA-first STA/NOP request, independent CPU frames and 65536-byte image, and serial C554 target calendars with read latency 0, 1 and 30. Through `pipeline preview-cpu-step`, then `pipeline inspect-cpu-step-rtl` and `pipeline reopen-cpu-step-parity` with the [existing RAM observation pins](#t29--independent-ram-observation), compare physical edges with the certified fetch, low, high, store and retirement slots. Require fetch-only RAM issue for NOP, ordered addresses including UInt16 wrap, enabled-only phase advance and FU cooldown, and independent architectural 4/13 T-states. Inspect a disabled edge with a visible request: RAM accepts no event and resumes the same slot.
+- [ ] Repeat parity-reset, store-stall, reset-before-store, reset-after-store, stale-fetch, busy-start, post-store-response and all five response fault probes. Check cooldown and retirement only while the normal instruction is live; reset and the injected fault cancel it. A reset on a visible store accepts no write on that edge. Regenerate outer pins for synthetic shifts of a request or retirement by one enabled slot, early phase/gap change, an altered held read address, and advancing across a disabled edge. Preserve event order, image and architectural T-states where possible, and require T29-LIVE-STEP-MEMORY if earlier capture checks accept the fixture. CPU/Host owns pinned C# and SEM frames/image, target owner the certified calendar, RAM/Host accepted events, and Host/Linux separate native/CIRCT captures/tool pins. Execution, exchange and cold reopen NotRun.
+
+<a id="c593--target-ram-read-latency"></a>
+
+## C593 · RW47/T28 · Isolated target RAM read latency
+
+- [ ] Core CLI/Verification, SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use the existing [comparison axes](#c593--rw47t28-comparison-axes-v1) with `pipeline compare-cpu-window --change target-ram-read-latency` and independently pinned baseline/candidate retained manifests. Select two valid C554 serial targets differing only in memory read latency, e.g. 0 and 1 with unchanged memory issue interval 3. Compare earlier request, BIR and semantic keys, identical CPU images/effects/architectural T-states, changed architecture/schedule/HWIR/RTL stage keys and both variants' per-frame problem and retirement cycle evidence. Use an independent calendar calculation and repeat retain/cold replay.
+- [ ] Reject unchanged latency, simultaneous memory II, write latency, port count, handshake, clock, FU capacity or occupancy change, changed optional arithmetic reservation, or substituted schedule/BIR pin. Retain the former diagnostics on other axes. For invalid simultaneous changes expect FG-CPU-WINDOW-TARGET or earlier cold refusal. CPU/Host owns pinned request and SEM1/SEM2, target owner both independently configured valid schedules, Host/Linux the external RTL captures. Execution, cold-open and external exchange NotRun.
+
+<a id="c624--cold-cma-memory-bir"></a>
+
+## C624 · Cold CMA memory boundary
+
+- [ ] Core Orchestration/Verification, SourceReviewed, CLI Release BuildConfirmed (1130 warnings, 0 errors), acceptance NotRun. After independent SEM1/SEM2 approval use the [mixed checkpoint and EXT03](#c624--whole-cpu--mixed-checkpoint-and-ext03) pinned STA→CMA→STA→NOP fixture, including wrap, through Store and `pipeline inspect-cpu-window`. Require the schema 3 CMA Step symbol, current image byte-for-byte, one opcode read with version mem_v0 and unchanged memory on exit; verify PC increment, A complement, both STA writes, common BIR pins and distinct HWIRs.
+- [ ] Re-pin synthetic checkpoints after replacing the CMA source header, one initial memory byte (including outside the opcode address), read target/version, result or guard, introducing a write, phi or changed exit version. Expect CPU window checkpoint replay refusal before hardware replay. Full typed BIR, source admission and actual external exchange remain separate. CPU/sample owner provides approved vectors/source pins, target owner schedule and Host/Linux captures. NotRun.
+
+<a id="c624--cold-cma-state-commit"></a>
+
+## C624 · Cold CMA PC/A state commits
+
+- [ ] Core Orchestration/Verification, SourceReviewed, CLI Release BuildConfirmed (1130 warnings, 0 errors), acceptance NotRun. After independent SEM1/SEM2 admission use the same [mixed cold checkpoint](#c624--cold-cma-memory-bir) through Store and `pipeline inspect-cpu-window`. Check two exact state targets PC UInt16 and A UInt8, version 0 reads, A and PC version 1 writes in effect order 7/8, selectors for a.next/pc.next and architectural PC+1/A complement in both variants. Check instruction at FFFFh wrapping to zero.
+- [ ] Re-pin synthetic fixtures changing one target, width, sign, version, selector, read value or effect order, adding a write or an explicit initial value. Require CPU window checkpoint replay refusal before hardware replay. The full typed BIR check remains separately required at CLI. CPU/sample owner provides approved vectors/source pins, target owner schedule and Host/Linux captures. NotRun.
+
+<a id="f00--hb-frozen-reader-input"></a>
+
+## F00 · HB frozen reader input
+
+- [ ] HardwareBridge CSharpCapture, SourceReviewed, Release BuildConfirmed (6 warnings, 0 errors), acceptance NotRun. Use the existing exact `cw.nop-reader-ready/v1` export from Core and independently held Host same-attempt pins. Through `NopReaderReadyExportReaderV1.TryRead`, `TryReadLocalStoreCapture` and `LocalPublicationScope.ValidateHostAuthorityBundle` verify canonical bytes, path→SHA and exact BIR identity; confirm stable copied payload, even when source buffers are changed after admission. The Host-owned frozen bytes are reused inside the reader.
+- [ ] Check empty or over-limit buffers, incomplete local capture, malformed source maps, substituted expected path/digest, capability flags and noncanonical bytes. Require SOURCE/JSON/CAPTURE/NONCANONICAL or existing authority mismatch, no accepted bundle on refusal. Host owns approved owner/custody and context, Core owns exact producer bytes, Studio Contracts owns independent reader boundary. Actual external exchange and retention NotRun.
+
+<a id="t34rw52--runtime-deadline-local-commit"></a>
+
+## T34/RW52 · Runtime receipt deadline before local commit
+
+- [ ] Core CLI/Orchestration, SourceReviewed, Release CLI BuildConfirmed (2205 warnings, 0 errors), acceptance NotRun. Use the existing [runtime receipt](#t34rw52--cpu-runtime-receipt-v1) pinned inputs of one attempt through `pipeline inspect-cpu-runtime --retain-runtime-evidence true`, with valid state/trace/paired RTL, receipt/context, and local stage store. Confirm a fresh valid manifest and exact read-back, then reopen with its independent manifest pin and the same valid context.
+- [ ] Use a controlled store-lock hold until the verified deadline expires. Require FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED before local rename, no newly committed evidence manifest and pending file cleanup; prior immutable manifest remains readable by content identity. Repeat cancellation before commit and expiry during cold recheck. The local guard grants no Host custody. Host owns independent lease/context; CPU and Host/Linux supply pinned SEM, state/trace/RTL. Actual execution, exchange and cold reopen NotRun.
+
+<a id="t31rw50--physical-stage-invocation-separation"></a>
+
+## T31/RW50 · Physical stage invocation separation
+
+- [ ] Core CLI/Verification, SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Use the existing [mapped-input capture](#t31rw50--cpu-mapped-input-capture-v1) with two independently captured complete physical reports of the same retained attempt and separately pinned mapping tools. Match each report, raw mapped netlist and stage chain with common target conditions and distinct mapping/physical invocation identities. Check exact metrics in ReportOnly scope.
+- [ ] Re-pin synthetic report/chain pairs with a copied stage audit InputSha256 between sides but distinct aggregate report hashes. Expect FG-CPU-WINDOW-PHYSICAL-PAIR if earlier checks pass. Mutate mapping workspaces to the root, noncanonical or the same path and expect FG-CPU-WINDOW-PHYSICAL-MAPPING. Host/Linux provides both mapped netlists, stage reports and tool/PDK/library/corner/constraint pins; execution, independent physical measurement and external exchange NotRun.
+
+
+<a id="fg-060914--single-elastic-reset-input-conservation"></a>
+
+### FG-06/09/14 · Single elastic reset input and conservation
+
+- [ ] Core Channels/Verification, SourceReviewed, CLI Release BuildConfirmed (2205 warnings, 0 errors), acceptance NotRun. Reuse pinned `csharp-hls produce --result-format elastic-core-circt-mlir-v1 --elastic-core-prepare-pair true` with `--elastic-core-pair-expectations` and SHA as in the paired EXT03 scenario. Kernel owner supplies independent tuples and full vectors for 0/1/16 output stages, repeated equal data, stall, reset with queued data and valid input, and drain/recovery. Explicit valid reset tuple must match its exact physical input fields and widths; omission remains admitted. Ready/valid are masked and this tuple never contributes to accepted; queued transactions are dropped exactly once. Check post-edge conservation and oldest-to-newest ordinal order, including simultaneous acceptance/retirement. Mutate reset tuple width and bits independently and require edge-specific InvalidDataException or FG09 pair refusal. Host/Linux provides approved native/CIRCT exact captures with plan/clock/tool pins. Also exercise retained replay with pinned `--elastic-trace` and SHA. Core HEAD 732119683cea9148eeb76f147ec76dc433c36e6e tree b35e4167d435a0080a06f6ea31e4ca9239c61ef7; blobs e031382fdc5b2d4dcb26524097d4aa99c086da05, 668c4c388763e4bdad3437fba2c41f94e8d545ce.
+
+<a id="fg-15--captured-static-delegate-exact-arguments"></a>
+
+### FG-15/02 · CFG captured static delegate exact arguments
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner supplies pinned scalar source with a capture-free static Mix and delegate D of exact scalar signature, e.g. `((D)Mix).Invoke(right:y,left:flag ? x : 0)`. Use ordinary `csharp-hls produce` semantic/BIR and schedule/RTL path. Compare independent CLR values for both branches and distinct named arguments, exact ordinal binding and source evaluation order. Include optional literal delegate defaults, and reject mismatched signatures, caller-dependent defaults, escaping/instance delegates and synthetic CFG argument ordinal/type/return substitutions before target recovery. Verify typed behavioral refusal and no body for unowned Invoke. Core HEAD 732119683cea9148eeb76f147ec76dc433c36e6e tree b35e4167d435a0080a06f6ea31e4ca9239c61ef7; ImmediateStaticDelegate.cs blob fd77cc4537502d4dcce9c7de5ffa2bb7a251a35a. Target/Host provide pinned schedule and execution observations.

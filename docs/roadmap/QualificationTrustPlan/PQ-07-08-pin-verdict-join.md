@@ -10,9 +10,9 @@
 ## Exact inputs
 
 - [QualificationTrustPlan queue](README.md).
-- [PQ-07/08 pin-path review](PQ-07-08-pin-path-review.md), [server-pin reader proposal](PQ-07-08-server-pin-reader-proposal.md), [server-pin receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), and [PQ-07/08 reader contract](PQ-07-08-reader-contract.md).
+- [PQ-07/08 pin-path review](../archive/QualificationTrustPlan/PQ-07-08-pin-path-review.md), [server-pin reader proposal](PQ-07-08-server-pin-reader-proposal.md), [server-pin receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), and [PQ-07/08 reader contract](PQ-07-08-reader-contract.md).
 - [PQ-02 external-input register](PQ-02-external-input-register.md), [PQ-02 closure crosswalk](PQ-02-closure-crosswalk.md), and [PQ-02 transport field gap](PQ-02-transport-field-gap.md).
-- [PQ-17/20 scoped verdict schema v1](PQ-17-20-scoped-verdict-schema.md), [verdict completeness review](PQ-17-20-verdict-review.md), [VI closure summary](PQ-17-20-vi-closure-summary.md), [final verifier preflight](PQ-17-20-final-verifier-preflight-summary.md), and [negative/refusal review](PQ-17-20-negative-refusal-review.md).
+- [PQ-17/20 scoped verdict schema v1](PQ-17-20-scoped-verdict-schema.md), [verdict completeness review](../archive/QualificationTrustPlan/PQ-17-20-verdict-review.md), [VI closure summary](PQ-17-20-vi-closure-summary.md), [final verifier preflight](PQ-17-20-final-verifier-preflight-summary.md), and [negative/refusal review](../archive/QualificationTrustPlan/PQ-17-20-negative-refusal-review.md).
 - Current [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md), including current F18/ST07 and F16 context ownership entries.
 
 Documents and handoffs contain uncommitted changes. The HEADs above identify repository source revisions but do not freeze those document bytes. PQ-07/08 contract's full revision header is older than these current handoff revisions; its ACK note cites Studio `76ffca4…`. No production source, WinUI project or transitive graph was inspected. This review maps declared contracts and does not revalidate TLS code.

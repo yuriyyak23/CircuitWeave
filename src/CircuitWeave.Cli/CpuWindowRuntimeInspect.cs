@@ -148,7 +148,7 @@ internal static partial class CpuWindowInspectCommand
                     options["--runtime-state-sha256"], options["--step-trace-sha256"], options["--rtl-capture-sha256"],
                     retentionReportSha, DateTimeOffset.UtcNow);
                 var dependency = CpuWindowRuntimeEvidenceStore.Bind(store, snapshot.Handle, graph, receipt, receiptSha,
-                    contextSha, retainEvidence, evidenceManifest, token);
+                    contextSha, retainEvidence, evidenceManifest, checkedDeadline, token);
                 json = JsonSerializer.Serialize(new
                 {
                     schemaVersion = "cw.cpu-window-runtime-inspection/v4",

@@ -10,7 +10,7 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c` (current Core/HB handoff).
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062` (current Studio handoff).
-- [QualificationTrustPlan queue](README.md), [PQ-07/08 transport contract](PQ-07-08-reader-contract.md), [context crosswalk](PQ-07-08-context-crosswalk.md), [crosswalk review](PQ-07-08-crosswalk-review.md), [PQ-02 role/pin proposal](PQ-02-role-pin-schema.md), [PQ-02 external-input register](PQ-02-external-input-register.md), [PQ-02 closure crosswalk](PQ-02-closure-crosswalk.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs.
+- [QualificationTrustPlan queue](README.md), [PQ-07/08 transport contract](PQ-07-08-reader-contract.md), [context crosswalk](PQ-07-08-context-crosswalk.md), [crosswalk review](../archive/QualificationTrustPlan/PQ-07-08-crosswalk-review.md), [PQ-02 role/pin proposal](PQ-02-role-pin-schema.md), [PQ-02 external-input register](PQ-02-external-input-register.md), [PQ-02 closure crosswalk](PQ-02-closure-crosswalk.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs.
 - Read-only related proposal: [PQ-02 transport field gap](PQ-02-transport-field-gap.md), which reports no complete binding from the approved role/pin envelope to the G3 session wire fields.
 
 The PQ-07/08 contract's full revision header is older than the current handoff revisions; its ACK clarification cites Studio `76ffca4…`. This document proposes a mapping and does not independently confirm the actual Host-side G3 TLS client path. No Studio project source, WinUI project, or transitive graph was inspected.

@@ -9,7 +9,7 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c`.
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062`.
-- [Pin-path review](PQ-07-08-pin-path-review.md), [server-pin reader proposal](PQ-07-08-server-pin-reader-proposal.md), [PQ-02 external-input register](PQ-02-external-input-register.md), [PQ-02 closure crosswalk](PQ-02-closure-crosswalk.md), [PQ-17/20 scoped verdict schema](PQ-17-20-scoped-verdict-schema.md), [PQ-17/20 VI closure summary](PQ-17-20-vi-closure-summary.md), [PQ-17/20 final verifier preflight](PQ-17-20-final-verifier-preflight-summary.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs.
+- [Pin-path review](../archive/QualificationTrustPlan/PQ-07-08-pin-path-review.md), [server-pin reader proposal](PQ-07-08-server-pin-reader-proposal.md), [PQ-02 external-input register](PQ-02-external-input-register.md), [PQ-02 closure crosswalk](PQ-02-closure-crosswalk.md), [PQ-17/20 scoped verdict schema](PQ-17-20-scoped-verdict-schema.md), [PQ-17/20 VI closure summary](PQ-17-20-vi-closure-summary.md), [PQ-17/20 final verifier preflight](PQ-17-20-final-verifier-preflight-summary.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs.
 
 PQ-07/08 and PQ-02 documents plus handoffs contain uncommitted working-tree content. Repo HEADs identify source revisions but do not freeze those document bytes. No production source, WinUI project or transitive graph was inspected. The TLS boundaries below are document-reported/proposed, not independently source-verified in this pass.
 

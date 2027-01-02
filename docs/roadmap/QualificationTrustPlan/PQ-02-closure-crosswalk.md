@@ -5,7 +5,7 @@
 - **ID / owner:** `PQ-02-closure-crosswalk-20261227-01` / Deployment + Core; external decisions belong to the owners listed below.
 - **Revisions:** Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` (HEAD only; no Studio production files inspected).
 - **Workspace state:** Core has concurrent edits in TEST_TODO, PQ-02/PQ-07/08/PQ-09 docs, handoffs, Reopen, Verification and untracked reviews. HB status was clean. Other work was preserved.
-- **Exact inputs:** [queue](README.md), [PQ-02 register](PQ-02-external-input-register.md), [role/pin schema](PQ-02-role-pin-schema.md), [freeze checklist](PQ-02-schema-freeze-checklist.md), [approval checklist](PQ-02-approval-package-checklist.md), [next-pool review](PQ-02-next-pool-review.md), [reader recheck](PQ-02-reader-recheck.md), fresh Core/HB and Studio handoff tails.
+- **Exact inputs:** [queue](README.md), [PQ-02 register](PQ-02-external-input-register.md), [role/pin schema](PQ-02-role-pin-schema.md), [freeze checklist](PQ-02-schema-freeze-checklist.md), [approval checklist](PQ-02-approval-package-checklist.md), [next-pool review](../archive/QualificationTrustPlan/PQ-02-next-pool-review.md), [reader recheck](../archive/QualificationTrustPlan/PQ-02-reader-recheck.md), fresh Core/HB and Studio handoff tails.
 - **Limits:** document crosswalk only. No external bytes, trust anchors, signatures, pins, credentials, live context or runtime were verified. All listed IDs are expected references; matching evidence bytes are absent.
 - **Commands/outcome:** `git rev-parse HEAD`, scoped `git status --short`, `Get-Content`, `rg`; build/tests/restore/runtime `NotRun`; no WinUI or transitive graph inspection.
 - **Status:** `Proposed` / `Blocked`; no authority or verdict claim.
@@ -26,7 +26,7 @@
 
 ## Reconciliation with next-pool review
 
-Rows 1–7 and 9 agree with [PQ-02-next-pool-review](PQ-02-next-pool-review.md). Two clarifications are recorded:
+Rows 1–7 and 9 agree with [PQ-02-next-pool-review](../archive/QualificationTrustPlan/PQ-02-next-pool-review.md). Two clarifications are recorded:
 
 1. The next-pool review places authority signer assignment after package/registry freeze as a separate row; this crosswalk retains that ordering and makes signer evidence an explicit prerequisite before any grant/receipt verification.
 2. The external register reuses `PQ02-EV-LIVE-CONTEXT` for context and one-consume checking. It does not define a distinct immutable evidence ID for Consume/ACK outcome. Therefore the owner order is design-consistent, but that evidence link is not closed; a new ID must be agreed in the register before treating durable consumption as evidenced. This document does not invent an ID.

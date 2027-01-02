@@ -119,6 +119,30 @@ SourceReviewed, адресная проверка NotRun. Владелец kerne
 
 Независимый DivRem oracle увеличивает quotient только при положительном remainder, затем применяет UInt16 wrap. SourceReviewed, CLI Release BuildConfirmed (6192 warnings, 0 errors), acceptance NotRun. Kernel owner предоставляет pinned request и CLR vectors, target owner — pinned schedule, Host/Linux — точные RTL captures и tool pins. Следующий результат — F=1…16, точная кратность и ненулевой остаток, максимум biased sum, wrap boundary, stall/reset/drain. [Profile](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Queue](../../TEST_TODO.md#fg-10--unsigned16-ceiling-wrap).
 
+<a id="fg-10t06--fixed-point-circt-mlir-v1"></a>
+
+## FG-10/T06 · Fixed-point CIRCT MLIR v1
+
+`csharp-hls produce --result-format fixed-point-circt-mlir-v1` сохраняет те же bounded fixed-point profiles, pinned schedule и `CheckPhysical`, но требует пару independent vectors + raw SHA. Replay должен принять не менее одной транзакции до retirement; затем CLI строит CIRCT MLIR из exact validated HWIR. `CheckPhysical` сверяет data ports по exact имени, типу `Int16`/`UInt16` и направлению. `cw.fixed-point-circt-mlir/v1` содержит profile/vector pins, replay, canonical HWIR, native RTL и CIRCT MLIR с отдельными SHA. Неподдержанная форма MLIR получает `HWC0710`; CIRCT SV и RTL execution остаются `NotRun`.
+
+SourceReviewed, CLI Release BuildConfirmed (2204 warnings, 0 errors), acceptance NotRun. Kernel owner предоставляет pinned request и независимые vectors, target owner — pinned schedule; Host/Linux — дальнейшее CIRCT toolchain execution и captures. Следующий результат — cold inspection отчёта и mutation refusals на profile/vector/HWIR/RTL/MLIR pins. [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Matcher](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Queue](../../TEST_TODO.md#fg-10t06--fixed-point-circt-mlir-v1).
+
+<a id="fg-10t06--fixed-point-circt-sv-v1"></a>
+
+## FG-10/T06 · Fixed-point CIRCT SV v1
+
+`fixed-point-circt-sv-v1` adds an audited CIRCT SV export to the same fixed-point profile, pinned schedule and independent vector replay. It requires exact HWIR, MLIR and firtool pins. On Linux, Core issues through the pinned firtool bridge; cold reader uses `--fixed-point-check-sv <json> --fixed-point-check-sv-sha256 <sha>` and does not invoke firtool. The reader binds the receipt to exact request/snapshot/schedule/profile/vector/HWIR/native RTL/MLIR context and replay, then checks the SV module ABI and exact tool invocation audits. Output `cw.fixed-point-circt-sv/v1` remains `CandidateOnly`; runtime and cold execution are `NotRun`.
+
+SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Next observable result is cold reopen from the raw-pinned receipt with mutation refusals for context, SV bytes, ABI and tool audit. [Writer and reader](../../../src/CircuitWeave.Cli/FixedPointCirctSv.cs) · [CLI entry](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Queue](../../TEST_TODO.md#fg-10t06--fixed-point-circt-sv-v1).
+
+<a id="fg-10t06--fixed-point-circt-pair-v1"></a>
+
+## FG-10/T06 · Fixed-point CIRCT pair v1
+
+`fixed-point-circt-pair-v1` requires the checked fixed-point CIRCT SV receipt and raw SHA. The pair export binds the exact profile, vectors, canonical HWIR, native RTL, MLIR, CIRCT SV and source replay context; the reader replays the numeric model and regenerates native RTL/MLIR before preparing standard `prepare-clocked-parity` inputs. The shared clocked contract requires 5…4096 rising edges, low sample output hold from previous Q, high sample expected output, and reset/enable/stall coverage. The approved Host SDK produces the standard audited paired receipt, and `reopen-clocked-parity` reopens it cold. Legacy `inspect-clocked-parity` refuses numeric pair exports.
+
+SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Runtime and cold execution remain NotRun. Next result is two independently captured native/CIRCT runs, audited receipt and cold reopen with mutations of profile/native/CIRCT/HWIR/MLIR pins. [Pair reader](../../../src/CircuitWeave.Cli/FixedPointParity.cs) · [Clocked commands](../../../src/CircuitWeave.Cli/ClockedParityCommand.cs) · [Queue](../../TEST_TODO.md#fg-10t06--fixed-point-circt-pair-v1).
+
 <a id="fg-10--fixed-replay-stage-conservation"></a>
 
 ## FG-10/T06 · fixed replay stage conservation

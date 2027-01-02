@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Collections.Immutable;
+using CircuitWeave.Backend;
+using CircuitWeave.Backend.Circt;
 using CircuitWeave.Verification;
 using CircuitWeave.Contracts;
 using CircuitWeave.Orchestration;
@@ -10,10 +12,11 @@ namespace CircuitWeave.Cli;
 
 public sealed partial class CSharpHlsCompileService
 {
-    private static CSharpHlsCompileResponse FixedPointMulResult(FixedPointMultiplyAdmission admission,
+    private static async Task<CSharpHlsCompileResponse> FixedPointMulResultAsync(FixedPointMultiplyAdmission admission,
         CompilationResult<HardwareVariantResult> result, HardwareSemanticGraph graph, string scheduleInputSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, CancellationToken token,
-        IReadOnlyDictionary<string, string>? inspectionOptions)
+        IReadOnlyDictionary<string, string>? inspectionOptions, bool emitMlir, bool exportSv, bool preparePair,
+        CSharpHlsToolchainV1 toolchain, string workspace)
     {
         FixedBindingReport bindings = FixedPointMultiplyProfile.CheckPhysical(admission, result, token);
         var candidate = result.Profile.Candidate ?? throw new InvalidDataException("FG10-FIXED-POINT: Missing RTL candidate.");
@@ -26,8 +29,9 @@ public sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("FG10-FIXED-POINT: Candidate pins or response budget differ.");
         token.ThrowIfCancellationRequested();
         if (inspectionOptions is not null)
-            return InspectFixedPoint(admission, result, scheduleInputSha256, profileBytes,
-                hwir, rtl, bindings, inspectionOptions, token);
+            return await InspectFixedPointAsync(admission, result, scheduleInputSha256, profileBytes, hwir, rtl,
+                bindings, inspectionOptions, emitMlir, exportSv, preparePair, producerImageSha256, producerSourceSnapshotSha256,
+                toolchain, workspace, token).ConfigureAwait(false);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "cw.fixed-point-mul-result/v1", status = "CandidateOnly",
@@ -57,17 +61,12 @@ public sealed partial class CSharpHlsCompileService
         return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(bytes));
     }
 
-    private sealed record FixedPointVectors(string Schema, string RequestSha256, string SnapshotSha256,
+    internal sealed record FixedPointVectors(string Schema, string RequestSha256, string SnapshotSha256,
         string ScheduleInputSha256, string ProfileSha256, string HwirSha256, string RtlSha256,
         ImmutableArray<FixedPointReplayRow> Rows);
 
-    private static CSharpHlsCompileResponse InspectFixedPoint(FixedPointMultiplyAdmission admission,
-        CompilationResult<HardwareVariantResult> result, string scheduleInputSha256, byte[] profileBytes,
-        byte[] hwir, byte[] rtl, FixedBindingReport bindings, IReadOnlyDictionary<string, string> options,
-        CancellationToken token)
+    internal static FixedPointVectors DecodeFixedPointVectors(byte[] input, CancellationToken token)
     {
-        string pin = options["--fixed-point-vectors-sha256"];
-        byte[] input = CpuWindowInspectCommand.ReadPinnedJson(options["--fixed-point-vectors"], pin, 16 * 1024 * 1024, token);
         var reader = new Utf8JsonReader(input, new JsonReaderOptions { MaxDepth = 16 });
         int count = 0;
         while (reader.Read())
@@ -75,7 +74,7 @@ public sealed partial class CSharpHlsCompileService
             if ((++count & 4095) == 0) token.ThrowIfCancellationRequested();
             if (count > 1_100_000) throw new InvalidDataException("FG10-FIXED-POINT: Vector token budget exceeded.");
         }
-        var vectors = JsonSerializer.Deserialize<FixedPointVectors>(input, new JsonSerializerOptions
+        return JsonSerializer.Deserialize<FixedPointVectors>(input, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             AllowDuplicateProperties = false,
@@ -84,6 +83,17 @@ public sealed partial class CSharpHlsCompileService
             RespectNullableAnnotations = true,
             MaxDepth = 16
         }) ?? throw new InvalidDataException("FG10-FIXED-POINT: Missing independent vectors.");
+    }
+
+    private static async Task<CSharpHlsCompileResponse> InspectFixedPointAsync(FixedPointMultiplyAdmission admission,
+        CompilationResult<HardwareVariantResult> result, string scheduleInputSha256, byte[] profileBytes,
+        byte[] hwir, byte[] rtl, FixedBindingReport bindings, IReadOnlyDictionary<string, string> options,
+        bool emitMlir, bool exportSv, bool preparePair, string producerImageSha256, string producerSourceSnapshotSha256,
+        CSharpHlsToolchainV1 toolchain, string workspace, CancellationToken token)
+    {
+        string pin = options["--fixed-point-vectors-sha256"];
+        byte[] input = CpuWindowInspectCommand.ReadPinnedJson(options["--fixed-point-vectors"], pin, 16 * 1024 * 1024, token);
+        var vectors = DecodeFixedPointVectors(input, token);
         if (vectors.Schema != "cw.fixed-point-vectors/v1" || vectors.RequestSha256 != result.RequestSha256 ||
             vectors.SnapshotSha256 != result.SnapshotSha256 || vectors.ScheduleInputSha256 != scheduleInputSha256 ||
             vectors.ProfileSha256 != Sha(profileBytes) || vectors.HwirSha256 != Sha(hwir) || vectors.RtlSha256 != Sha(rtl) ||
@@ -95,6 +105,49 @@ public sealed partial class CSharpHlsCompileService
         if (replay.Retired == 0)
             throw new InvalidDataException("FG10-FIXED-REPLAY: Independent observations must include a retired transaction.");
         token.ThrowIfCancellationRequested();
+        if (emitMlir)
+        {
+            var design = result.RequireCandidateDesign(v => v.Candidate);
+            var mlir = new CirctMlirLowerer().LowerToMlir(design,
+                new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>()), token);
+            if (Sha(Encoding.UTF8.GetBytes(mlir.Text)) != mlir.ContentDigest)
+                throw new InvalidDataException("FG10-FIXED-POINT: CIRCT MLIR pin differs.");
+            if (exportSv)
+            {
+                var context = new FixedPointCirctSv.Context(result.RequestSha256, result.SnapshotSha256,
+                    scheduleInputSha256, producerImageSha256, producerSourceSnapshotSha256,
+                    vectors.ProfileSha256, pin, vectors.HwirSha256, design.CanonicalDigest,
+                    vectors.RtlSha256, mlir.ContentDigest, replay);
+                if (preparePair)
+                {
+                    string executable = FixedPointCirctSv.RequirePins(mlir, context, toolchain, options);
+                    byte[] retained = CpuWindowInspectCommand.ReadPinnedJson(options["--fixed-point-check-sv"],
+                        options["--fixed-point-check-sv-sha256"], FixedPointCirctSv.MaximumReceiptBytes, token);
+                    string pair = FixedPointParity.Prepare(design, context, executable, retained, profileBytes,
+                        hwir, rtl, input, root.Interface.Inputs[0].Name, root.Interface.Inputs[1].Name,
+                        root.Interface.Output.Name, token);
+                    return new(CompilerOutcome.CandidateOnly, pair);
+                }
+                string receipt = await FixedPointCirctSv.RunAsync(design, mlir, context, result.Invocation,
+                    toolchain, workspace, options, token).ConfigureAwait(false);
+                return new(CompilerOutcome.CandidateOnly, receipt);
+            }
+            using var buffer = new BoundedCaptureStream(CSharpHlsProducerReceiptContractV1.MaximumBytes - 2, token);
+            JsonSerializer.Serialize(buffer, new
+            {
+                schema = "cw.fixed-point-circt-mlir/v1", status = "CandidateOnly", result.Invocation,
+                result.RequestSha256, result.SnapshotSha256, scheduleInputSha256,
+                producerImageSha256, producerSourceSnapshotSha256,
+                profileSha256 = vectors.ProfileSha256, profileBase64 = profileBytes,
+                vectorsSha256 = pin, replay, observation = "Matched",
+                vectors.HwirSha256, hwirBase64 = hwir, hwirCanonicalDigest = design.CanonicalDigest,
+                nativeRtlSha256 = vectors.RtlSha256, nativeRtlBase64 = rtl,
+                mlirText = mlir.Text, mlirSha256 = mlir.ContentDigest,
+                circtSv = "NotRun", rtlExecution = "NotRun", publication = "NotRun", qualification = "NotRun"
+            }, JsonSerializerOptions.Web);
+            token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(buffer.ToArray()));
+        }
         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
         {
             schema = "cw.fixed-point-inspection/v1", status = "CandidateOnly", result.Invocation,

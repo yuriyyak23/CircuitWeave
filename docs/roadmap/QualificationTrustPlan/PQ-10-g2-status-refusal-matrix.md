@@ -8,7 +8,7 @@
 
 Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c` with unrelated local source change preserved; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` per handoff. Concurrent Core documents and HB source change are preserved.
 
-Exact inputs: [QualificationTrustPlan queue](README.md), [phase 03 deployment/capture](03-deployment-capture.md), [PQ-10 observer contract cross-review](PQ-10-observer-contract-cross-review.md), [PQ-10 observer coverage contract v2](PQ-10-observer-coverage-contract.md), [PQ-09/10 G2 reader acceptance](PQ-09-10-g2-reader-acceptance.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md), [Studio](../RepairPlan/handoff-studio.md), [Studio roadmap](../handoff-studio.md) handoffs. These are design references, not trust evidence.
+Exact inputs: [QualificationTrustPlan queue](README.md), [phase 03 deployment/capture](03-deployment-capture.md), [PQ-10 observer contract cross-review](../archive/QualificationTrustPlan/PQ-10-observer-contract-cross-review.md), [PQ-10 observer coverage contract v2](PQ-10-observer-coverage-contract.md), [PQ-09/10 G2 reader acceptance](PQ-09-10-g2-reader-acceptance.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md), [Studio](../RepairPlan/handoff-studio.md), [Studio roadmap](../handoff-studio.md) handoffs. These are design references, not trust evidence.
 
 ## Typed status/refusal matrix
 

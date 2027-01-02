@@ -10,7 +10,7 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c`.
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062`.
-- [Owner decision register](PQ-07-08-pin-owner-decisions.md), [pin path review](PQ-07-08-pin-path-review.md), [pin-to-verdict join review](PQ-07-08-pin-verdict-join.md), [server receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
+- [Owner decision register](PQ-07-08-pin-owner-decisions.md), [pin path review](../archive/QualificationTrustPlan/PQ-07-08-pin-path-review.md), [pin-to-verdict join review](PQ-07-08-pin-verdict-join.md), [server receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
 
 These documents and handoffs have local uncommitted content; HEADs do not freeze their bytes. The PQ-07/08 contract header is stale relative to current handoff revisions (Core `fb14dc8…`, HB `add92ff…`, Studio `5f5e585…`; current handoffs: Core `64eca38…`, HB `9b71dd8…`, Studio `76ffca4…`). The ACK note cites current Studio `76ffca4…`, but neither TLS certificate check is freshly source-pinned by the reviewed material. F18/ST07 says the approved transport tuple and producer receipt are absent; F16 says Host owns the immutable ExpectedContext/receipt source and same-attempt authority, whose inputs are still needed.
 

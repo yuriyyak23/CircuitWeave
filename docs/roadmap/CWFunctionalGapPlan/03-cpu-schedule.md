@@ -182,6 +182,12 @@ SourceReviewed, Release CLI BuildConfirmed. Repeat retain, cold-open и адре
 
 Для `target-fu-capacity` и `target-fu-ii` владелец цели меняет только capacity либо только issue interval не-memory FU во всех retained кадрах. Сверка cold checkpoint подтверждает равенство остальных schedule facts кадр за кадром; исходные Semantic/BIR pins остаются теми же, а Architecture/Schedule/HWIR/RTL keys сверяются отдельно. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Следующий результат — пара pinned retained checkpoints с независимым oracle и проверкой отказа при изменении соседнего поля. [Очередь](../../TEST_TODO.md#c593--isolated-fu-capacity-and-ii).
 
+<a id="c593--target-ram-read-latency"></a>
+
+### C593 · Target RAM read latency
+
+`compare-cpu-window --change target-ram-read-latency` сверяет обе холодно открытые схемы каждого checkpoint. Меняется только read latency памяти и производные latency/occupancy операций fetch, low и high, а также соответствующие зависимости. Сравнение нормализует их на разницу latency и требует совпадения остальных фактов, включая memory II, порты и ранние pins. Отчёт сохраняет latency и retirement cycle до и после для каждого кадра. SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Владелец цели предоставляет пару закреплённых checkpoints для проверки и отказа при изменении соседнего поля. [Очередь](../../TEST_TODO.md#c593--target-ram-read-latency).
+
 ## T29/RW48 · Ранний ответ и граница NOP-first
 
 `early-high-response` использует первый фактический STA и слот перед ответом старшего байта при положительной latency. Старший байт берётся из текущего образа, отказ проверяется на копии состояния, затем проверяются повторный start, штатный слот ответа и reset. SourceReviewed, приёмка NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели — серийный календарь с положительной latency. [Очередь](../../TEST_TODO.md#fg-12t29--early-high-byte-response).
@@ -216,6 +222,10 @@ RAM observation сверяет каждое принятое чтение/зап
 
 Shared CLI RAM reader checks response-fault profiles against pinned CPU frames. At the fault edge it checks idle phase and that A matches the frame, preserves cycles/opcode/low/high from pre-edge Q, then checks sticky fault on retry. After disabled reset it verifies PC/A at the first fetch. Mismatches return `T29-LIVE-STEP-MEMORY`. SourceReviewed, CLI Release BuildConfirmed (959 warnings, 0 errors), acceptance NotRun. [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Queue](../../TEST_TODO.md#t29rw48--ram-reader-response-fault-state)
 
+<a id="t29rw48--response-latch-destination"></a>
+
+Общий RAM reader сохраняет ordinal каждого pending read byte. На due enabled response меняются только соответствующие opcode, low или high latch. Поздний ответ отменённого reset fetch не имеет destination и не меняет ни один latch. Проверка выполняется по expected Q каждого фронта до сверки retirement. Отказ возвращает `T29-LIVE-STEP-MEMORY`. SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Профиль fault probes продолжает использовать отдельную проверку fault state. [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Очередь](../../TEST_TODO.md#t29rw48--response-latch-destination)
+
 ## T29/RW48 · RAM response probes v1
 
 Все 13 текущих профилей `pipeline preview-cpu-step` доступны читателям RAM в `inspect-cpu-step-rtl` и `reopen-cpu-step-parity`. Неизменны STA-first, независимые pins, ограничение 4096 фронтов и 1 MiB на observation. При ошибке ответа сверяется только записанная часть трассы. Последний fetch после reset остаётся запросом на выходе контроллера до следующего разрешённого фронта. В `reset-stale-fetch` запись продолжается через штатные кадры. [Фаза 07](07-interfaces.md#t29rw48--ram-response-probes-v1) · [Очередь](../../TEST_TODO.md#t29rw48--ram-response-probes-v1)
@@ -232,6 +242,30 @@ SourceReviewed, Release CLI BuildConfirmed, CandidateOnly. CPU/Host и влад�
 
 RAM reader сверяет входные сигналы трёх disabled фронтов перед первым store и фронта после него. В `busy-start` после cooldown требуется idle без start и новый start для следующего fetch. На reset проверяется восстановление всего выходного состояния контроллера. Изменение проверяется в standalone native и paired native/CIRCT. SourceReviewed, CLI Release BuildConfirmed, acceptance NotRun. CPU/Host передаёт независимые кадры и образ, RAM/Host — события, владелец цели — календарь, Host/Linux — захваты. [Очередь](../../TEST_TODO.md#t29rw48--store-hold-and-busy-start-stimulus).
 
+<a id="t29rw48--post-store-response-calendar"></a>
+
+### T29/RW48 · Post-store response calendar
+
+В `post-store-response` общий reader проверяет видимый store до принятия, включая disabled hold и reset. Адрес, данные, opcode, low/high, PC/A и ordinal должны совпасть с независимым STA кадром. Только enabled фронт без reset принимает запись. На этом фронте request/write очищаются без retirement. До retirement producer подаёт один и тот же unsolicited high byte на disabled и следующем enabled фронтах. Reader сверяет чередование enable, отсутствие нового запроса и записи, сохранение A и байтов инструкции, PC/ordinal/cycles и продвижение phase до retirement. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. Протокол сохранён. SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. CPU/Host и RAM/Host предоставляют pinned кадры и события, Host/Linux — независимые native/CIRCT captures. [Producer](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Очередь](../../TEST_TODO.md#t29rw48--post-store-response-calendar).
+
+<a id="t29rw48--certified-ram-issue-calendar"></a>
+
+### T29/RW48 · Certified RAM issue calendar (C554)
+
+Подготовка live Step сохраняет source-derived `CpuWindowPlan` как внутренний CLR witness и передаёт его в RAM reader без изменения сериализуемых схем. Reader связывает witness с теми же pinned input и invocation, затем на каждом фронте сверяет issue fetch/low/high/store, адреса во время hold, фазу, gap, cooldown и retirement по C554. Disabled slots не продвигают календарь; reset и fault прерывают ожидаемую последовательность. Архитектурные T-states остаются отдельными от серийных слотов. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Внешнее исполнение и обмен NotRun. [Producer](../../../src/CircuitWeave.Cli/LiveCpuStepBusPlan.cs) · [Capture preparation](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindowCapture.cs) · [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Очередь](../../TEST_TODO.md#t29rw48--certified-ram-issue-calendar).
+
 ## C624 · Retained NOP symbol binding
 
 При записи и холодном чтении checkpoint `Step` у каждого NOP сверяется с точным символом расписаний STA. Для NOP обязательны непустые имена методов и одинаковые канонические BIR байты во всех NOP кадрах. CLI затем сверяет точный `ProcessOp` с BIR STA через Roslyn replay. SourceReviewed, CLI Release BuildConfirmed, cold-open и приёмка NotRun. CPU/Host передаёт независимые SEM и retained checkpoint обеих схем. [Очередь](../../TEST_TODO.md#c624--retained-nop-symbol-binding).
+
+<a id="c624--cold-cma-memory-bir"></a>
+
+### C624 · Cold CMA memory boundary
+
+Store reader при записи и холодном чтении CMA проверяет ограниченную форму BIR schema 3. Заголовок содержит точный символ Step и канонический digest семантического текста. Все байты единственного memory target совпадают с текущим образом; единственная операция читает opcode по PC без изменения версии. `mem_v0` и входная и выходная версии 0 сохраняются, memory phi запрещены. Типизированный BIR replay в CLI и независимый SEM admission остаются отдельными проверками. SourceReviewed, CLI Release BuildConfirmed (1130 warnings, 0 errors), acceptance NotRun. [Reader](../../../src/CircuitWeave.Orchestration/CpuWindowCheckpointReader.cs) · [Очередь](../../TEST_TODO.md#c624--cold-cma-memory-bir).
+
+<a id="c624--cold-cma-state-commit"></a>
+
+### C624 · Cold CMA state commits
+
+Store reader дополнительно сверяет два точных storage `cpu.Registers.A` и `cpu.Registers.ProgramCounter`, unsigned byte/ushort ширины и переход версий 0→1. Проверяются входные чтения, выходные selectors и порядок эффектов A, затем PC. SourceReviewed, CLI Release BuildConfirmed (1130 warnings, 0 errors), acceptance NotRun. [Reader](../../../src/CircuitWeave.Orchestration/CpuWindowCheckpointReader.cs) · [Очередь](../../TEST_TODO.md#c624--cold-cma-state-commit).

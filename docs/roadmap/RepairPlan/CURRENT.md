@@ -1,35 +1,32 @@
 # RepairPlan · текущая очередь
 
-Этот файл задаёт активный межпроектный статус RepairPlan. Функциональный CPU backlog ведётся отдельно в [CWFunctionalGapPlan](../CWFunctionalGapPlan/README.md). Порядок задач и внешние блокеры уточняет [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md). Handoff [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md) — append-only журналы. Проверяй запись с тем же ID и точной ревизией.
+RepairPlan владеет сквозным обменом Core/HB/Studio, custody, admission, recovery и достоверным представлением результата. Развитие компилятора и CPU ведётся в [CWFunctionalGapPlan](../CWFunctionalGapPlan/README.md), независимая квалификация — в [QualificationTrustPlan](../QualificationTrustPlan/README.md). [TEST_TODO](../../TEST_TODO.md) — единая очередь проверок.
 
-## Актуальный baseline
+## Срез сверки
 
-### Ревизии, просмотренные для этой сводки
+| Репозиторий | HEAD при сверке |
+|---|---|
+| Core | `732119683cea9148eeb76f147ec76dc433c36e6e` |
+| HybridCPU Compilers (HB) | `4668d3c5d703f5174e45fc088645304fa18f500d` |
+| Studio | `af339ae12977c6fcb56a3b25c65c63a3f19c9373` |
 
-- Core HEAD: `89c129a0e31b3f93640a57da5a307a76ee474f37`.
-- HybridCPU Compilers HEAD: `4668d3c5d703f5174e45fc088645304fa18f500d`.
-- Оба репозитория имеют локальные изменения. HEAD не включает незакоммиченные правки и не подтверждает их сборку или интеграцию.
-- Последний Studio baseline следует читать только из принадлежащего Studio handoff. Эта сводка не переутверждает его на текущей ревизии.
-- CircuitWeave.Studio.WinUI исключён из чтения, правок, сборки, тестирования и запуска.
+Рабочие деревья содержат параллельные изменения. Это срез документационной сверки, а не утверждённая конфигурация сборки или deployment. Точные доказательства относятся к ревизии и локальному diff в соответствующем handoff.
 
-## Открытые направления и ближайший проверяемый результат
+## Ближайшие открытые пакеты
 
-| Пул | Владелец | Ближайший результат |
+| Пакет | Владелец и недостающий вход | Следующий проверяемый результат |
 |---|---|---|
-| G0 · Clean checkout | Core CI + владельцы входных артефактов | Внешний аудит относится к Core `4f98fb665e23a83643de14e77a405119edae4321`: P06 и net11-scaffold отказали на отсутствующем binding input, P15 использовал устаревший путь. Это исторический audit, локальный повтор не выполнен. Сверить актуальные inputs и повторить адресные jobs. [P06](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931636) · [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931634) · [P15](https://github.com/yuriyyak23/CircuitWeave/actions/runs/52973931653) |
-| F00/FW · Host custody | HB/Host + Deployment | OwnerId, CustodyId, LeaseId, deadline, source/canonical artifacts и независимые pins одной попытки. Полный Host bundle не подтверждён. |
-| P2 · Studio admission | Studio + Core/HB | Live ExpectedContext, approved bridge DLL/SHA и durable ACK для одного attempt. Reader остаётся CandidateOnly до same-attempt подтверждения. |
-| R1/R2/U3 · retention/recovery | HB/Core/Studio | fresh/resumed comparison и CAS/ACK evidence одной попытки |
-| SEM1/SEM2 · semantic replay | Core | bounded CFG/alias/effects и production replay одной версии BIR |
-| A1–A3 · architecture/Source→RTL | Core/HB | authoritative hardwareBindings, exact HWIR profile и независимый verdict |
-| V1–V3 · variants/replay | Core/Deployment | pinned archive/replay и отдельный semantic verdict |
-| ST09/10, COST1/2 | HB/Studio/Deployment | diagnostic sink и paired pinned cohort после admission |
-| PQ-01…20 | Qualification owner | независимые expected pins, observer, receipts и verdict; не смешивать с Standard/ExtendedLocal |
+| F00/FW · [capture и custody](01-capture.md) | Core Export, HB, Host, Studio Contracts; exact export bytes, independently held AttemptId/OwnerId/CustodyId, source/path pins | Core выдаёт `cw.nop-reader-ready/v1`, HB и Studio имеют readers в исходниках; проверить один общий export обоими читателями, затем consumer. Пока CandidateOnly, capability выключена. |
+| H1–H3 · X1/X2 | Deployment, HB/Host, project evaluation; approved DLL/SDK/runtime/Csc pins, ordered evaluated inputs, живой scope и lease | Подтвердить фактическое Csc consumption, containment, fresh/reopened exact bytes и отказ при stale/unknown inputs. |
+| R1/R2 · U3 | HB store, Host, Core; исходные claim/lease/predecessor, staged pins, approved authority | Проверить admission→commit→readback одной попытки, recovery без второго CAS, expiry/GC. Локальное retention и cold-open не дают Host custody. |
+| P1/P2 · U1/U2 · ST03 | Host, Core publishing, Studio; independently held ExpectedContext, выбранный root, exact artifact pins, committed receipt и UI assignment | Принять один реальный workspace при действующей lease, сохранить last-good при отказе. CW-S2 LocalHost остаётся с отказом LOCAL_AUTHORITY_NOT_PRODUCTION до CAS; durable ACK отдельно. |
+| ST05–ST10 | Core producer, independent verifier, HB/Host, Studio, Physical; stage receipts, transport/budgets, diagnostic lifetime | Reader-first проверка actual receipt и exact bytes, scope/deadline и корректных отказов. Synthetic F18 framing и F06/F23 bounds — отдельные проверки, не acceptance. |
+| SEM1/SEM2, A1–A3, V1–V3 | Владельцы FG и independent oracle | Использовать актуальные пакеты из [FG](../CWFunctionalGapPlan/README.md): T29/RW48 STA-first, C624 mixed, T36/RW54 guarded RAM, elastic native/CIRCT, T34/RW52 runtime receipt. RepairPlan принимает конкретный versioned результат у границы обмена. |
+| Physical · COST1/COST2 | Physical/Deployment/Host, Core/HB/Studio | Получить approved collateral и отчёты одной попытки, затем pinned paired cohort, исходный UUID, измерения и parity. Не сравнивать несовместимые цели/единицы. |
+| G0 · CWINT09 · traceability | Core CI/Publishing, Deployment, archive owner | Сверить текущие clean-checkout inputs; для CWINT09 согласовать identity-safe cleanup/recovery; повторить адресную проверку через test owner. Для старых артефактов требуется точный inventory. |
+
+Подробные FG-пакеты и критерии находятся в [матрице FG](../CWFunctionalGapPlan/matrix.md), PQ-входы и независимый verdict — в [очереди PQ](../QualificationTrustPlan/README.md). [Реестр ошибок](../RepairPlanErrorsTask/README.md) уточняет блокеры; при расхождении статуса сверять код/ревизии и [Core/HB](handoff-core-hb.md), [Studio](handoff-studio.md), затем исправлять реестр.
 
 ## Правила статусов
 
-`ReaderReady` предшествует `WriterReady`, а `Integrated` требует проверенного комплекта ревизий, конфигурации и границ проверки. `BuildConfirmed` означает только фактически подтверждённую сборку. При отсутствии обязательного входа сохраняются `Blocked`, `EvidenceUnavailable` или `NotRun`; production admission нельзя ослаблять ради снятия блокера. Обычный Local, CandidateOnly, runtime и PQ — отдельные scopes.
-
-## История
-
-Append-only очередь сохранена в [CURRENT-legacy-20261230.md](archive/CURRENT-legacy-20261230.md). Её статусы и pins относятся к указанным попыткам. Не переносить их на HEAD или локальный diff без сверки исходных bytes и handoff.
+Proposed → ReaderReady → WriterReady → Integrated. BuildConfirmed относится к фактически собранной конфигурации. Integrated требует выполнения одного контракта на одной попытке с independently held pins. CandidateOnly, обычный Local, synthetic Pass, runtime и PQ фиксируются раздельно. При отсутствии входа — Blocked/EvidenceUnavailable и фактический NotRun; указать владельца, конкретный артефакт и условие продолжения.

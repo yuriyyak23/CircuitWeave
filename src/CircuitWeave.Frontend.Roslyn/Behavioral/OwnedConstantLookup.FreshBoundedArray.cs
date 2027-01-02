@@ -123,12 +123,13 @@ internal static partial class OwnedConstantLookup
 
     // Even single-axis queries require a proof for every dimension. Keep
     // nested declarations under the original range proof's work/depth limits.
-    private static bool TryBoundedShapeRange(IOperation operation, ref int budget, CancellationToken token,
-        out (BigInteger Min, BigInteger Max) range, int depth, bool correlate)
+    internal static bool TryBoundedShapeRange(IOperation operation, ref int budget, CancellationToken token,
+        out (BigInteger Min, BigInteger Max) range, int depth, bool correlate, bool allowLocalReceiver = true)
     {
         range = default;
         if (operation is not (IPropertyReferenceOperation or IInvocationOperation) ||
             !TryBoundedArrayQuery(operation, out var receiver, out var query) ||
+            (!allowLocalReceiver && receiver is not IArrayCreationOperation) ||
             !TryShapeAllocation(receiver, ref budget, token, out var creation) ||
             creation is not { Type: IArrayTypeSymbol array, DimensionSizes: var dimensions } ||
             RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||

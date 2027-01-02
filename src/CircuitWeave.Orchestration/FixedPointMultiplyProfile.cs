@@ -385,9 +385,16 @@ public static class FixedPointMultiplyProfile
                 !variant.Certificate.Assignments.Any(a => a == op.Issue) || !module.Nodes.Any(n => n.Id == op.PhysicalNode))
                 throw Refuse("Physical FU reservation or operation mapping differs.");
         }
-        var inputs = root.Interface.Inputs.Select(p => p.Name).ToArray();
-        if (inputs.Length != 2) throw Refuse("Physical input interface differs.");
-        CheckLogic(module, ids, inputs, root.Interface.Output.Name, admission, report, token);
+        var type = new HwBitVectorType(16, IsSigned(admission.Profile) ? HwSignedness.Signed : HwSignedness.Unsigned);
+        bool MatchesPort(HwPortContract binding, HwPortDirection direction) =>
+            binding.Direction == direction && binding.Kind == HwSignalKind.Data && binding.Type == type &&
+            module.Ports.Any(port => port.Name == binding.Name && port.Direction == direction &&
+                port.Kind == HwSignalKind.Data && port.Type == type);
+        if (root.Interface.Inputs is not [var left, var right] || left.Name == right.Name ||
+            !MatchesPort(left, HwPortDirection.Input) || !MatchesPort(right, HwPortDirection.Input) ||
+            !MatchesPort(root.Interface.Output, HwPortDirection.Output))
+            throw Refuse("Physical ports do not match the admitted 16-bit operand and result types.");
+        CheckLogic(module, ids, [left.Name, right.Name], root.Interface.Output.Name, admission, report, token);
         return report;
     }
 }

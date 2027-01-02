@@ -45,13 +45,23 @@ public sealed partial class CSharpHlsCompileService
         IReadOnlyDictionary<string, string> pinnedFiles, CancellationToken token = default) =>
         InspectDualRootExt03(pair, invocation, pinnedFiles, null, token);
 
+    private static bool RequireDualRootReplaySummary(IReadOnlyDictionary<string, string> options)
+    {
+        if (!options.TryGetValue("--include-replay-summary", out var value)) return false;
+        if (value != "true" || !options.ContainsKey("--dual-elastic-host") ||
+            !options.ContainsKey("--dual-elastic-capture"))
+            throw new InvalidDataException("FG-08/09-EXT03: Replay summary requires true and pinned Host and capture inputs.");
+        return true;
+    }
+
     private static CSharpHlsCompileResponse InspectDualRootExt03(DualElasticRootPair pair, Guid invocation,
         IReadOnlyDictionary<string, string> pinnedFiles, string? compositionPin, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(pair);
         ArgumentNullException.ThrowIfNull(pinnedFiles);
         var options = new Dictionary<string, string>(pinnedFiles, StringComparer.Ordinal);
-        bool includeReplay = options.Remove("--include-replay-summary", out _);
+        bool includeReplay = RequireDualRootReplaySummary(options);
+        options.Remove("--include-replay-summary");
         bool requireCoverage = options.Remove("--dual-elastic-require-coverage", out var coverage);
         if (requireCoverage && !IsDualCoverageMode(coverage))
             throw new InvalidDataException($"FG-08/09-COVERAGE: Expected {DualCoverageModes}.");

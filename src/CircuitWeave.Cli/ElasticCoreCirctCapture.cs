@@ -90,13 +90,25 @@ internal static class ElasticCoreCirctCapture
             scenario = plan.GetProperty("scenario").Deserialize<ExternalSimulationScenario>(Strict)
                 ?? throw new InvalidDataException("Missing elastic scenario.");
         }
+        var wrapperPorts = plan.GetProperty("ports").Deserialize<HwPortContract[]>(Strict)
+            ?? throw new InvalidDataException("Missing elastic wrapper ports.");
+        Require(wrapperPorts is { Length: >= 4 and <= 64 } &&
+            wrapperPorts.All(port => port is { Direction: HwPortDirection.Input or HwPortDirection.Output, Type: not null }) &&
+            scenario.Ports.SequenceEqual(wrapperPorts.Select(port => new ExternalSimulationPort(port.Name, port.Type.Width,
+                port.Direction == HwPortDirection.Input ? ExternalSimulationDirection.Input :
+                    ExternalSimulationDirection.Output))) &&
+            scenario.ClockedPair is { PreEdgeHandshake: true } pair &&
+            wrapperPorts.Where(port => port.Kind == HwSignalKind.Clock).ToArray() is [var clock] &&
+            clock.Name == pair.ClockPort &&
+            wrapperPorts.Where(port => port.Kind == HwSignalKind.Reset).ToArray() is [var reset] &&
+            reset.Name == pair.ResetPort &&
+            scenario.Vectors.Count is >= 9 and <= 8191 && scenario.Vectors.Count % 2 == 1,
+            "Scenario differs from the issued wrapper ports, clock, reset or 5–4096 rising edges.");
         string top = plan.GetProperty("top").GetString()!;
         string planSha = ExternalSimulationDigests.PlanSha256(scenario);
         string clockSha = ExternalSimulationDigests.ClockSha256(scenario);
         var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(top, scenario);
-        Require(scenario.ClockedPair is { PreEdgeHandshake: true } &&
-            scenario.Vectors.Count is >= 3 and <= 8191 && scenario.Vectors.Count % 2 == 1 &&
-            plan.GetProperty("planSha256").GetString() == planSha &&
+        Require(plan.GetProperty("planSha256").GetString() == planSha &&
             plan.GetProperty("clockSha256").GetString() == clockSha &&
             plan.GetProperty("harnessSha256").GetString() == artifacts.HarnessSha256 &&
             plan.GetProperty("driverSha256").GetString() == artifacts.DriverSha256, "Scenario pins differ.");
@@ -112,7 +124,7 @@ internal static class ElasticCoreCirctCapture
             expected.RootElement.GetProperty("svReceiptSha256").GetString() == plan.GetProperty("svReceiptSha256").GetString(),
             "Independent expectations differ.");
 
-        (ExternalSimulationRequest Request, byte[] Rtl) Bind(string name, string pin)
+        (ExternalSimulationRequest Request, byte[] Rtl, string CorePin, string WrapperPin) Bind(string name, string pin)
         {
             var side = plan.GetProperty(name);
             byte[] rtl = side.GetProperty("rtlBytes").GetBytesFromBase64();
@@ -127,11 +139,14 @@ internal static class ElasticCoreCirctCapture
                 RtlPath = directory + "/candidate.sv", WorkingDirectory = directory,
                 Scenario = scenario, Iverilog = host.Iverilog, Vvp = host.Vvp
             };
-            return (request, rtl);
+            return (request, rtl, side.GetProperty("coreRtlSha256").GetString()!,
+                side.GetProperty("wrapperSha256").GetString()!);
         }
         var native = Bind("native", host.NativeRtlSha256);
         var circt = Bind("circt", host.CirctRtlSha256);
         Require(native.Request.RtlSetDigest != circt.Request.RtlSetDigest, "Combined RTL identities must differ.");
+        ElasticCoreCirctPair.RequireMatchedWrappers(native.Rtl, native.CorePin, native.WrapperPin,
+            circt.Rtl, circt.CorePin, circt.WrapperPin);
         return new(native.Request, circt.Request, host.IverilogPath, host.VvpPath, native.Rtl, circt.Rtl, expectations);
     }
 

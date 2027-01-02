@@ -1786,6 +1786,7 @@ internal static class RoslynScalarOperationFacts
         int remaining = 128;
         int shiftResidues = 256;
         int bitwiseBudget = 65_536;
+        int shapeBudget = 2048;
         Dictionary<IParameterSymbol, (BigInteger Min, BigInteger Max)?>? formals = null;
         Dictionary<ILocalSymbol, (BigInteger Min, BigInteger Max)?>? locals = null;
         var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
@@ -1813,6 +1814,12 @@ internal static class RoslynScalarOperationFacts
             if (value is IInvocationOperation dimension &&
                 OwnedConstantLookup.TryBindDimension(dimension, null, out int extent))
                 return (extent, extent);
+            // Prove the interval only. Lowering still evaluates every dimension
+            // in source order, including axes outside the requested one.
+            if (value is IPropertyReferenceOperation or IInvocationOperation &&
+                OwnedConstantLookup.TryBoundedShapeRange(value, ref shapeBudget, CancellationToken.None,
+                    out var shape, depth, correlate: false, allowLocalReceiver: false))
+                return shape;
             if (value is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } formal)
                 return formals is not null && formals.TryGetValue(formal.Parameter, out var bound) ? bound ?? domain : domain;
             if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
@@ -1963,7 +1970,10 @@ internal static class RoslynScalarOperationFacts
             var bindings = new Dictionary<IParameterSymbol, (BigInteger Min, BigInteger Max)?>(SymbolEqualityComparer.Default);
             foreach (var argument in call.Arguments)
             {
-                if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } parameter } ||
+                if (argument.Parameter is not { RefKind: RefKind.None } parameter ||
+                    (argument.ArgumentKind != ArgumentKind.Explicit &&
+                     (method.MethodKind != MethodKind.LocalFunction ||
+                      !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
                     (uint)parameter.Ordinal >= (uint)method.Parameters.Length ||
                     !SymbolEqualityComparer.Default.Equals(parameter, method.Parameters[parameter.Ordinal]) ||
                     !SymbolEqualityComparer.Default.Equals(argument.Value.Type, parameter.Type) ||

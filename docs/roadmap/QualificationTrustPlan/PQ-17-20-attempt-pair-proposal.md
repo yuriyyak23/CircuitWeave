@@ -8,7 +8,7 @@
 
 ## Exact inputs and commands
 
-Read: current [QualificationTrustPlan queue](README.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), prior [verdict completeness review](PQ-17-20-verdict-review.md), [COST intake proposal](PQ-COST-intake.md), [COST next-pool review](PQ-COST-next-pool-review.md), [COST correlation handoff](PQ-COST-correlation-handoff.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md).
+Read: current [QualificationTrustPlan queue](README.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), prior [verdict completeness review](../archive/QualificationTrustPlan/PQ-17-20-verdict-review.md), [COST intake proposal](PQ-COST-intake.md), [COST next-pool review](../archive/QualificationTrustPlan/PQ-COST-next-pool-review.md), [COST correlation handoff](PQ-COST-correlation-handoff.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md).
 
 Relevant stated contract facts: schema requires each evidence ref and signed receipt to share the verdict subject attempt/invocation/claim and to bind subject, policy, canonical scope, challenge, pins, outcome and publication state. Phase 06 says different executions have different attempts and evidence from repeated attempts cannot be assembled into one original interval. COST intake says a cohort ID identifies comparison while every measured invocation has fresh attempt/invocation IDs and an original per-call Origin UUID; COST1 baseline and COST2 follow-up are distinct outcomes. Existing COST correlation review reports no approved durable pair sink or paired cohort. Current handoffs retain independent-pins, same-attempt context, receipt custody and authority blockers.
 
@@ -139,7 +139,7 @@ The pair/refusal rules above are themselves `Proposed`, not accepted policy. Ver
 
 ## Evidence, blockers and next pool
 
-Evidence links: [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), [verdict review](PQ-17-20-verdict-review.md), [COST intake](PQ-COST-intake.md), [COST next-pool review](PQ-COST-next-pool-review.md), [COST correlation handoff](PQ-COST-correlation-handoff.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md).
+Evidence links: [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), [verdict review](../archive/QualificationTrustPlan/PQ-17-20-verdict-review.md), [COST intake](PQ-COST-intake.md), [COST next-pool review](../archive/QualificationTrustPlan/PQ-COST-next-pool-review.md), [COST correlation handoff](PQ-COST-correlation-handoff.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md).
 
 Current blockers: no approved pinned workload/cohort/pair plan, distinct side attempt receipts and durable resolver/sink; no approved provider/context, independent signer/role/key or revocation input; no schema-level relation allowing a two-attempt COST pair to contribute to the existing one-attempt verdict without a versioned decision. COST1/COST2 measurements and verdict outcomes remain `NotRun`.
 

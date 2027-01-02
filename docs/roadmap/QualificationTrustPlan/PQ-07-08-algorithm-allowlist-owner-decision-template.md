@@ -10,7 +10,7 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c`.
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062`.
-- [QualificationTrustPlan queue](README.md), [PQ-07/08 algorithm link v3 review](PQ-07-08-algorithm-link-v3-review.md), [PQ-07/08 owner form v3](PQ-07-08-owner-input-form.md), current [PQ-02 referenced-evidence contract owner form](PQ-02-reference-contract-owner-form.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
+- [QualificationTrustPlan queue](README.md), [PQ-07/08 algorithm link v3 review](../archive/QualificationTrustPlan/PQ-07-08-algorithm-link-v3-review.md), [PQ-07/08 owner form v3](PQ-07-08-owner-input-form.md), current [PQ-02 referenced-evidence contract owner form](PQ-02-reference-contract-owner-form.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
 
 The referenced forms and handoffs contain uncommitted content; HEADs do not freeze those document bytes. The PQ-02 owner form is blank and unresolved by design. F18/ST07 and F16 handoffs report missing approved transport tuple, producer receipt and actual Host-issued context/receipt inputs; they do not supply allowlist evidence.
 

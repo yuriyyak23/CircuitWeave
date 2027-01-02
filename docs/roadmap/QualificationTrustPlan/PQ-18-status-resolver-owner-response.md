@@ -10,11 +10,11 @@
 
 ## Revision note · Proposed
 
-This update addresses [v3 review](PQ-18-resolver-response-v3-review.md): signature coverage, typed outcome domains, signing authority, revocation cross-product, persistence ordering and idempotency preimage remain blank owner decisions.
+This update addresses [v3 review](../archive/QualificationTrustPlan/PQ-18-resolver-response-v3-review.md): signature coverage, typed outcome domains, signing authority, revocation cross-product, persistence ordering and idempotency preimage remain blank owner decisions.
 
 ## Exact inputs and limits
 
-Read [QualificationTrustPlan queue](README.md), [PQ-18 authority phase](02-authority.md#pq-18-ротация-и-отзыв), current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs, [status-resolver contract review](PQ-18-status-resolver-contract-review.md), [status-resolver input contract](PQ-18-status-resolver-input-contract.md), [admission race decision template](PQ-18-admission-race-owner-decision-template.md), and [admission sequence review](PQ-18-admission-control-sequence-review.md). Core HEAD/status, HB HEAD/status, and Studio HEAD/status were checked. Existing local changes were preserved; status cannot establish the complete parallel-chat inventory. WinUI and its graph were not inspected.
+Read [QualificationTrustPlan queue](README.md), [PQ-18 authority phase](02-authority.md#pq-18-ротация-и-отзыв), current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs, [status-resolver contract review](../archive/QualificationTrustPlan/PQ-18-status-resolver-contract-review.md), [status-resolver input contract](PQ-18-status-resolver-input-contract.md), [admission race decision template](PQ-18-admission-race-owner-decision-template.md), and [admission sequence review](../archive/QualificationTrustPlan/PQ-18-admission-control-sequence-review.md). Core HEAD/status, HB HEAD/status, and Studio HEAD/status were checked. Existing local changes were preserved; status cannot establish the complete parallel-chat inventory. WinUI and its graph were not inspected.
 
 This form asks for owner semantics and required proof only. Numeric bounds, strategy, identities, signatures, status sources and outcomes stay blank until supplied by authorized owners. No runtime tests, build, restore or qualification run is part of this form.
 

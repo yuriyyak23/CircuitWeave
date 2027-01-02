@@ -109,5 +109,5 @@ The verifier may issue a new immutable artifact for a new attempt or scope. It m
 
 No approved verifier/signer identities, deployment/controller tuple, independent expected pins, signed same-attempt receipts, or complete G1–G5/COST evidence are present in the reviewed workspace. Therefore the schema is `Proposed`; issuance is `Blocked` and evidence is `EvidenceUnavailable`/`NotRun` as applicable. No verdict is issued and no writer or UI capability is activated.
 
-The bounded negative/refusal review matrix is maintained in [PQ-17/20 negative/refusal review](PQ-17-20-negative-refusal-review.md). It specifies expected outcomes for missing evidence, expiry, revocation, scope and attempt mismatch, nonce replay, unknown status, incomplete rows and bounded input violations; it does not report executed cases.
+The bounded negative/refusal review matrix is maintained in [PQ-17/20 negative/refusal review](../archive/QualificationTrustPlan/PQ-17-20-negative-refusal-review.md). It specifies expected outcomes for missing evidence, expiry, revocation, scope and attempt mismatch, nonce replay, unknown status, incomplete rows and bounded input violations; it does not report executed cases.
 

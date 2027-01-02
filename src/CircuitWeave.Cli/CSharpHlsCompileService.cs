@@ -192,6 +192,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Missing option value.", true);
         if (optional.Keys.Any(key => key is not ("--ram-circt-mlir-report" or "--ram-circt-mlir-report-sha256" or "--ram-pair-check-plan" or "--ram-pair-check-plan-sha256" or "--ram-pair-pins" or "--ram-pair-pins-sha256" or "--ram-pair-vectors" or "--ram-pair-vectors-sha256" or "--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
+                    "--fixed-point-check-sv" or "--fixed-point-check-sv-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--register-lowering" or "--materialization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--clocked-firtool" or "--expected-hwir-sha256" or "--expected-mlir-sha256" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
                     "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--elastic-core-compact-plan" or "--elastic-core-pair-plan" or "--elastic-core-pair-plan-sha256" or "--elastic-core-pair-host" or "--elastic-core-pair-host-sha256" or "--elastic-core-native-capture" or "--elastic-core-native-capture-sha256" or "--elastic-core-circt-capture" or "--elastic-core-circt-capture-sha256" or "--elastic-core-pair-expectations" or "--elastic-core-pair-expectations-sha256" or "--elastic-core-prepare-pair" or "--elastic-core-check-sv" or "--elastic-core-check-sv-sha256" or "--elastic-core-check-report" or "--elastic-core-check-report-sha256" or "--elastic-trace" or "--elastic-trace-sha256" or "--dual-elastic-require-coverage" or "--dual-elastic-lineage" or "--dual-elastic-check-lineage" or "--dual-elastic-check-lineage-sha256" or "--dual-elastic-export" or "--dual-elastic-export-sha256" or "--dual-elastic-expectations" or "--dual-elastic-expectations-sha256" or "--dual-elastic-trace" or "--dual-elastic-trace-sha256" or "--dual-elastic-vectors" or "--dual-elastic-vectors-sha256" or "--dual-elastic-host" or "--dual-elastic-host-sha256" or "--dual-elastic-capture" or "--dual-elastic-capture-sha256" or "--fixed-point-profile" or "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
@@ -353,13 +354,28 @@ public sealed partial class CSharpHlsCompileService
                 !Digest(optional["--elastic-core-check-report-sha256"])))
             return new(CompilerOutcome.Refused, "FG14-ELASTIC-CIRCT: Expected a pinned core MLIR report.", true);
         bool elastic = dualElastic || persistentElastic || elasticCirctCore || format == "elastic-v1";
-        bool fixedPointMul = format == "fixed-point-mul-v1";
+        bool fixedPointPair = format == "fixed-point-circt-pair-v1";
+        bool fixedPointSv = fixedPointPair || format == "fixed-point-circt-sv-v1";
+        bool fixedPointMlir = fixedPointSv || format == "fixed-point-circt-mlir-v1";
+        bool fixedPointMul = fixedPointMlir || format == "fixed-point-mul-v1";
         int fixedFraction = 0;
         string? fixedProfile = optional.GetValueOrDefault("--fixed-point-profile");
         string? fractionText = optional.GetValueOrDefault("--fixed-point-fraction");
         bool numericVectors = optional.ContainsKey("--fixed-point-vectors") ||
             optional.ContainsKey("--fixed-point-vectors-sha256");
-        if (numericVectors && (!fixedPointMul || !optional.ContainsKey("--fixed-point-vectors") ||
+        bool checkFixedPointSv = optional.TryGetValue("--fixed-point-check-sv", out string? fixedSvPath);
+        if (fixedPointPair && !checkFixedPointSv ||
+            checkFixedPointSv != optional.ContainsKey("--fixed-point-check-sv-sha256") ||
+            checkFixedPointSv && (!fixedPointSv || !Path.IsPathFullyQualified(fixedSvPath!) ||
+                !Digest(optional.GetValueOrDefault("--fixed-point-check-sv-sha256"))) ||
+            fixedPointSv && ((!checkFixedPointSv && !OperatingSystem.IsLinux()) ||
+                !ClockedParityObservation.CanonicalLinuxPath(optional.GetValueOrDefault("--clocked-firtool") ?? "") ||
+                optional["--clocked-firtool"] == "/" ||
+                !Digest(optional.GetValueOrDefault("--expected-hwir-sha256")) ||
+                !Digest(optional.GetValueOrDefault("--expected-mlir-sha256"))))
+            return new(CompilerOutcome.Refused, "FG10-FIXED-CIRCT: Expected pinned HWIR, MLIR and firtool, with Linux export or a pinned SV receipt.", true);
+        if (fixedPointMlir && !numericVectors ||
+            numericVectors && (!fixedPointMul || !optional.ContainsKey("--fixed-point-vectors") ||
                 !Digest(optional.GetValueOrDefault("--fixed-point-vectors-sha256"))))
             return new(CompilerOutcome.Refused, "FG10-FIXED-POINT: Independent vectors require the numeric profile and a raw SHA pin.", true);
         if (fixedPointMul != optional.ContainsKey("--fixed-point-profile") ||
@@ -372,7 +388,9 @@ public sealed partial class CSharpHlsCompileService
                 optional.GetValueOrDefault("--stop-after") != "rtl" ||
                 optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
                 !optional.ContainsKey("--schedule") || !optional.ContainsKey("--schedule-sha256") ||
-                optional.Keys.Any(k => k is not ("--result-format" or "--fixed-point-profile" or
+                optional.Keys.Any(k => !(fixedPointSv && k is ("--clocked-firtool" or "--expected-hwir-sha256" or
+                    "--expected-mlir-sha256" or "--fixed-point-check-sv" or "--fixed-point-check-sv-sha256")) &&
+                    k is not ("--result-format" or "--fixed-point-profile" or
                     "--fixed-point-fraction" or "--fixed-point-vectors" or "--fixed-point-vectors-sha256" or "--architecture" or "--stop-after" or "--clocked-rtl" or
                     "--schedule" or "--schedule-sha256" or "--producer-image-sha256" or
                     "--producer-source-snapshot-sha256" or "--snapshot-input" or "--source-display-root" or
@@ -427,7 +445,8 @@ public sealed partial class CSharpHlsCompileService
               !OperatingSystem.IsLinux() || !exportKeys.All(optional.ContainsKey) ||
               !Path.IsPathFullyQualified(optional["--clocked-firtool"]) ||
               !Digest(optional["--expected-hwir-sha256"]) || !Digest(optional["--expected-mlir-sha256"])
-            : !elasticCoreSv && exportKeys.Any(key => optional.ContainsKey(key) && !(guardedRamCirctSv && key == "--clocked-firtool")))
+            : !elasticCoreSv && !fixedPointSv &&
+                exportKeys.Any(key => optional.ContainsKey(key) && !(guardedRamCirctSv && key == "--clocked-firtool")))
             return new(CompilerOutcome.Refused, "Clocked SV export requires Linux, RTL stop, absolute firtool and both HWIR/MLIR pins.", true);
         bool transitionStage = format == "transition-stage-v1" || clockedMlir;
         bool foldedPublication = format == "ram-folded-publication-v1";
@@ -1535,8 +1554,9 @@ public sealed partial class CSharpHlsCompileService
                         return await consumeRoot(domain, variant).ConfigureAwait(false);
                     }
                     if (numericAdmission is not null)
-                        return FixedPointMulResult(numericAdmission, variant, graph, scheduleArtifact!.Sha256,
-                            producerImageSha256, producerSourceSnapshotSha256, _token, numericVectors ? optional : null);
+                        return await FixedPointMulResultAsync(numericAdmission, variant, graph, scheduleArtifact!.Sha256,
+                            producerImageSha256, producerSourceSnapshotSha256, _token, numericVectors ? optional : null,
+                            fixedPointMlir, fixedPointSv, fixedPointPair, request.Toolchain, inputSpec.Workspace).ConfigureAwait(false);
                     if (dualElastic)
                         return await DualElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
                             graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,

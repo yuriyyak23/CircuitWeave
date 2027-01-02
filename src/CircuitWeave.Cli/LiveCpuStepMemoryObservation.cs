@@ -4,12 +4,27 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Verification.External.Simulation;
+using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Cli;
 
 /// <summary>Check an independently supplied RAM observation against the live Step bus contract.</summary>
 internal static class LiveCpuStepMemoryObservation
 {
+    private readonly record struct IssueCalendar(int Low, int High, int Store, int Retire)
+    {
+        internal int RequestAt(int phase) => phase switch
+        {
+            <= 0 => -1,
+            1 => 0,
+            _ when phase - 1 == Low => 1,
+            _ when phase - 1 == High => 2,
+            _ when phase - 1 == Store => 3,
+            _ => -1
+        };
+    }
+
     private sealed record Event(int RisingEdge, string Kind, ushort Address, byte Data);
     private sealed record Observation(string Schema, Guid AttemptId, string RequestSha256, string CpuInputSha256,
         string SnapshotSha256, string ExpectationSha256, string Profile, string HwirSha256, string NativeRtlSha256,
@@ -60,6 +75,54 @@ internal static class LiveCpuStepMemoryObservation
             input.SnapshotSha256, input.ExpectationSha256, options["--step-bus-plan"]), plan, input,
             options["--host-profile-sha256"], capturePin, pair.Plan.ExpectedSha256,
             options[key], options[key + "-sha256"], token, pair, options["--receipt-sha256"], native);
+    }
+
+    private static (IssueCalendar[] Frames, int Cooldown) BindIssueCalendar(CpuWindowPlan witness,
+        CpuWindowCapturedInput input, CancellationToken token)
+    {
+        static InvalidDataException Invalid() =>
+            new("T29-LIVE-STEP-MEMORY: Issued serial calendar differs from the independent CPU frames.");
+        if (witness.AttemptId != input.AttemptId || witness.Frames.IsDefault ||
+            witness.Frames.Length != input.Frames.Length || witness.Schedules.IsDefault ||
+            witness.Schedules.Length != witness.Frames.Length || witness.Schedules[0] is not { } entry ||
+            CpuWindowPlan.ExpectationDigest(witness.AttemptId, witness.Frames) != input.ExpectationSha256)
+            throw Invalid();
+
+        static int Slot(StepStaScheduleV1 schedule, string id)
+        {
+            var matches = schedule.Certificate.Assignments.Where(assignment => assignment.OperationId == id).ToArray();
+            return matches is [{ StartCycle: >= 0 and <= 254 } issue] ? issue.StartCycle : throw Invalid();
+        }
+
+        var frames = new IssueCalendar[witness.Frames.Length];
+        for (int i = 0; i < frames.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (input.Frames[i] is not { } frame) throw Invalid();
+            if (frame.Write is null)
+            {
+                if (frame.Reads.Length != 1 || witness.Schedules[i] is not null) throw Invalid();
+                int retire = CpuWindowSchedule.NopRetirementCycle(entry);
+                if (retire is < 1 or > 254) throw Invalid();
+                frames[i] = new(-1, -1, -1, retire);
+                continue;
+            }
+            if (frame.Reads.Length != 3 || witness.Schedules[i] is not { } schedule ||
+                Slot(schedule, "step.fetch-opcode") != 0)
+                throw Invalid();
+            int low = Slot(schedule, "sta.read-low");
+            int high = Slot(schedule, "sta.read-high");
+            int store = Slot(schedule, "sta.write-accumulator");
+            if (low <= 0 || high <= low || store <= high ||
+                schedule.RetirementCycle <= store || schedule.RetirementCycle > 254)
+                throw Invalid();
+            frames[i] = new(low, high, store, schedule.RetirementCycle);
+        }
+        int cooldown = Math.Max(entry.Problem.Resources.Max(unit => unit.IssueIntervalCycles),
+            Math.Max(entry.Problem.Operations.Max(operation => operation.ResourceOccupancyCycles),
+                witness.OperandAddress?.ResourceOccupancyCycles ?? 0));
+        if (cooldown is < 1 or > 255) throw Invalid();
+        return (frames, cooldown);
     }
 
     private static Summary CheckCore(Context host, LiveCpuStepBusArtifacts plan, CpuWindowCapturedInput input,
@@ -131,14 +194,18 @@ internal static class LiveCpuStepMemoryObservation
             plan.Scenario.Vectors.Count == 2 * plan.EdgeCount - 1 &&
             !input.Frames.IsDefault && input.Frames.Length is >= 2 and <= 64,
             "Unsupported memory calendar.");
+        var (calendars, cooldown) = BindIssueCalendar(plan.Calendar, input, token);
+        int phase = 0, gap = 0;
+        bool halted = false;
         var initialFrame = input.Frames[0] ??
             throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Missing initial frame.");
         var contract = plan.Scenario.ClockedPair ?? throw new InvalidDataException("Missing clock contract.");
         byte[] image = input.InitialImage.ToArray();
-        var pending = new Dictionary<int, byte>();
+        var pending = new Dictionary<int, (int Ordinal, byte Data)>();
         int eventIndex = 0, reads = 0, writes = 0, resets = 0;
         int slot = 0, retired = 0, frameReads = 0, heldStores = 0, idleAfterBusy = 0;
         bool heldAfterStore = false;
+        int firstStoreEdge = -1;
         bool committed = false;
         bool faultSeen = false, retried = false, staleIgnored = false;
         int staleResetEdge = -1;
@@ -170,7 +237,8 @@ internal static class LiveCpuStepMemoryObservation
                 Require(reset && Number(q, "pc") == initialFrame.ProgramCounter &&
                     Number(q, "accumulator") == initialFrame.Accumulator &&
                     Number(q, "ordinal") == 0 && Bit(q, "retired") == "0" &&
-                    Bit(q, "request") == "0" && Bit(q, "write") == "0",
+                    Bit(q, "request") == "0" && Bit(q, "write") == "0" && Bit(q, "fault") == "0" &&
+                    Number(q, "phase") == 0 && Number(q, "gap") == 0,
                     "Initial reset differs from the independent CPU frame.");
                 continue;
             }
@@ -181,7 +249,79 @@ internal static class LiveCpuStepMemoryObservation
                 "Low sample differs from pre-edge Q.");
             bool request = Bit(prior, "request") == "1";
             bool write = Bit(prior, "write") == "1";
-            Require(!write || request, "Write without request.");
+            var calendar = retired < calendars.Length ? calendars[retired] : default;
+            Require(phase == 0 || retired < calendars.Length, "Active phase after the final retirement.");
+            int scheduled = calendar.RequestAt(phase);
+            Require(Number(prior, "phase") == (ulong)phase && Number(prior, "gap") == (ulong)gap &&
+                Bit(prior, "fault") == (halted ? "1" : "0") &&
+                request == (scheduled >= 0) && write == (scheduled == 3),
+                $"RAM issue or controller phase differs from the certified calendar at edge {edge}.");
+            if (scheduled is >= 0 and < 3)
+                Require(Number(prior, "address") == input.Frames[retired].Reads[scheduled].Address,
+                    $"Visible read address differs from the independent frame at edge {edge}.");
+
+            bool retirement = false;
+            if (reset)
+            {
+                phase = gap = 0;
+                halted = false;
+            }
+            else if (!enable)
+            {
+                retirement = Bit(prior, "retired") == "1";
+            }
+            else
+            {
+                // Reset and the one explicit response fault cancel this
+                // instruction. Disabled physical edges never advance it.
+                bool injectFault = faultProbe && edge == plan.EdgeCount - 4;
+                retirement = !halted && !injectFault && phase > 0 && phase - 1 == calendar.Retire;
+                bool launch = !halted && phase == 0 && gap == 0 && start;
+                halted |= injectFault;
+                if (halted || retirement) phase = 0;
+                else if (phase > 0 || launch) phase++;
+                gap = retirement ? cooldown : Math.Max(0, gap - 1);
+            }
+            var nextState = high.ExpectedOutputs;
+            Require(Number(nextState, "phase") == (ulong)phase && Number(nextState, "gap") == (ulong)gap &&
+                Bit(nextState, "retired") == (retirement ? "1" : "0") &&
+                Bit(nextState, "fault") == (halted ? "1" : "0"),
+                $"Enabled advance, reset, or retirement differs from the certified calendar at edge {edge}.");
+            // Validate the visible store even when reset or a hold prevents
+            // acceptance. Only the enabled, non-reset path consumes an event.
+            if (write)
+            {
+                Require(retired < input.Frames.Length && !committed && pending.Count == 0 && frameReads == 3 &&
+                    input.Frames[retired] is { Reads.Length: 3, Write: { } store } sta &&
+                    Number(prior, "address") == store.Address && Number(prior, "write_data") == store.Value &&
+                    Number(prior, "opcode") == 0x32 && Number(prior, "low") == sta.Reads[1].Value &&
+                    Number(prior, "high") == sta.Reads[2].Value && Number(prior, "pc") == sta.ProgramCounter &&
+                    Number(prior, "accumulator") == sta.Accumulator && Number(prior, "ordinal") == (ulong)retired &&
+                    Bit(prior, "retired") == "0" && Bit(prior, "fault") == "0",
+                    $"Pending store differs from the independent STA frame at edge {edge}.");
+            }
+            // The producer offers the same unsolicited byte on a disabled
+            // slot and the following enabled slot, up to and including retirement.
+            bool afterStore = host.Profile == "post-store-response" && retired == 0 && committed;
+            if (afterStore)
+            {
+                Require(firstStoreEdge >= 0 && enable == ((edge - firstStoreEdge) % 2 == 0) &&
+                    !reset && !start && !request && pending.Count == 0 && frameReads == 3 &&
+                    Bit(high.Inputs, "response_valid") == "1" &&
+                    Number(high.Inputs, "read_data") == initialFrame.Reads[2].Value,
+                    $"Post-store response stimulus differs at edge {edge}.");
+                var next = high.ExpectedOutputs;
+                bool retiring = Bit(next, "retired") == "1";
+                Require(Bit(next, "fault") == "0" && Bit(next, "request") == "0" &&
+                    Bit(next, "write") == "0" && Number(next, "accumulator") == initialFrame.Accumulator &&
+                    Number(next, "opcode") == initialFrame.Reads[0].Value &&
+                    Number(next, "low") == initialFrame.Reads[1].Value &&
+                    Number(next, "high") == initialFrame.Reads[2].Value &&
+                    (retiring || Number(next, "pc") == initialFrame.ProgramCounter &&
+                        Number(next, "ordinal") == 0 && Bit(next, "cycles") == Bit(prior, "cycles") &&
+                        Number(next, "phase") == Number(prior, "phase") + (enable ? 1UL : 0UL)),
+                    $"Post-store response changed the STA state at edge {edge}.");
+            }
             if (reset)
             {
                 resets++;
@@ -262,7 +402,7 @@ internal static class LiveCpuStepMemoryObservation
                 Require((edge - staleResetEdge) switch
                 {
                     1 or 2 => enable == (edge == staleResetEdge + 2) && !start && !request &&
-                        responseValid && pending.TryGetValue(slot, out byte stale) && data == stale,
+                        responseValid && pending.TryGetValue(slot, out var stale) && data == stale.Data,
                     3 => enable && start && !request && !responseValid && data == 0 && staleIgnored,
                     4 => !enable && !start && request && !responseValid && data == 0,
                     _ => false
@@ -304,7 +444,6 @@ internal static class LiveCpuStepMemoryObservation
                         Number(high.ExpectedOutputs, "address") == frame.ProgramCounter,
                         "A fresh start must launch exactly one fetch after the idle edge.");
             }
-            bool afterStore = host.Profile == "post-store-response" && retired == 0 && committed;
             if (request)
             {
                 ushort address = checked((ushort)Number(prior, "address"));
@@ -312,10 +451,14 @@ internal static class LiveCpuStepMemoryObservation
                 {
                     Require(!storeStall || writes > 0 || heldStores == 3, "Missing hold sequence before the first store.");
                     byte data = checked((byte)Number(prior, "write_data"));
-                    Require(!committed && frameReads == frame.Reads.Length && pending.Count == 0 &&
-                        frame.Write is { } store && store.Address == address && store.Value == data,
-                        "Store differs from the independent frame or was already accepted.");
+                    Require(Bit(high.ExpectedOutputs, "retired") == "0" && Bit(high.ExpectedOutputs, "fault") == "0" &&
+                        Bit(high.ExpectedOutputs, "request") == "0" && Bit(high.ExpectedOutputs, "write") == "0" &&
+                        Number(high.ExpectedOutputs, "pc") == frame.ProgramCounter &&
+                        Number(high.ExpectedOutputs, "accumulator") == frame.Accumulator &&
+                        Number(high.ExpectedOutputs, "ordinal") == (ulong)retired,
+                        "Store acceptance must clear the request before retirement.");
                     MatchEvent(edge, "write", address, data);
+                    if (writes == 0) firstStoreEdge = edge;
                     image[address] = data;
                     committed = true;
                     writes++;
@@ -327,12 +470,13 @@ internal static class LiveCpuStepMemoryObservation
                         frame.Reads[frameReads].Address == address && frame.Reads[frameReads].Value == data,
                         "Read differs from the independent frame or follows its store.");
                     MatchEvent(edge, "read", address, data);
-                    Require(pending.TryAdd(checked(slot + latency), data), "Read responses overlap.");
+                    Require(pending.TryAdd(checked(slot + latency), (frameReads, data)), "Read responses overlap.");
                     frameReads++;
                     reads++;
                 }
             }
-            bool due = pending.Remove(slot++, out byte response);
+            bool due = pending.Remove(slot++, out var scheduledRead);
+            byte response = scheduledRead.Data;
             bool valid = Bit(high.Inputs, "response_valid") == "1";
             ulong busData = Number(high.Inputs, "read_data");
             if (faultProbe && edge >= plan.EdgeCount - 4)
@@ -365,7 +509,8 @@ internal static class LiveCpuStepMemoryObservation
                             response == frame.Reads[0].Value,
                         "unsolicited-response" => !due && valid && busData == 0,
                         "early-high-response" => frameReads == 3 && !due && valid && latency > 0 &&
-                            pending.TryGetValue(slot, out byte next) && busData == next && next == frame.Reads[2].Value,
+                            pending.TryGetValue(slot, out var next) && next.Ordinal == 2 &&
+                            busData == next.Data && next.Data == frame.Reads[2].Value,
                         "late-high-response" => frameReads == 3 && due && !valid && busData == response,
                         _ => false
                     }), "Injected response differs from the selected fault profile.");
@@ -404,12 +549,19 @@ internal static class LiveCpuStepMemoryObservation
                     "Expected an unaccepted fetch after ignoring the stale response.");
             }
             else if (afterStore)
-                Require(!due && frameReads == 3 && Bit(high.Inputs, "response_valid") == "1" &&
-                    Number(high.Inputs, "read_data") == frame.Reads[2].Value,
-                    "Expected the unsolicited high byte after the accepted store.");
+                Require(!due, "The post-store probe overlapped a scheduled response.");
             else
-                Require((Bit(high.Inputs, "response_valid") == "1") == due &&
-                    (!due || Number(high.Inputs, "read_data") == response), "Read response differs from the memory image or latency.");
+                Require(valid == due && (!due || busData == response),
+                    "Read response differs from the memory image or latency.");
+            // A cancelled fetch may still arrive at the bus, but it no
+            // longer owns a destination in the controller.
+            int destination = due && !(staleFetch && resets == 1) ? scheduledRead.Ordinal : -1;
+            var outputs = high.ExpectedOutputs;
+            Require(destination is >= -1 and <= 2 &&
+                Number(outputs, "opcode") == (destination == 0 ? response : Number(prior, "opcode")) &&
+                Number(outputs, "low") == (destination == 1 ? response : Number(prior, "low")) &&
+                Number(outputs, "high") == (destination == 2 ? response : Number(prior, "high")),
+                $"Read response changed the wrong CPU latch or missed its destination at edge {edge}.");
             if (Bit(high.ExpectedOutputs, "retired") == "1")
             {
                 Require(!storeReset && pending.Count == 0 && frameReads == frame.Reads.Length &&

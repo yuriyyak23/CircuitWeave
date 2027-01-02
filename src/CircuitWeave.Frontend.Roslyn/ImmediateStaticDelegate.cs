@@ -43,7 +43,9 @@ internal static class ImmediateStaticDelegate
             !captures.TryGetValue(reference.Id, out var capture) ||
             capture.Call.SyntaxTree != invocation.Syntax.SyntaxTree || capture.Call.Span != invocation.Syntax.Span ||
             !SymbolEqualityComparer.Default.Equals(capture.Invoke, invocation.TargetMethod) ||
-            !SymbolEqualityComparer.Default.Equals(capture.Invoke.ContainingType, reference.Type))
+            !SymbolEqualityComparer.Default.Equals(capture.Invoke.ContainingType, reference.Type) ||
+            !SymbolEqualityComparer.Default.Equals(capture.Invoke.ReturnType, invocation.Type) ||
+            !HasExactArguments(invocation, capture.Invoke))
             return false;
         target = capture.Target;
         return true;

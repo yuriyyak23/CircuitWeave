@@ -26,9 +26,19 @@ SourceReviewed, Release CLI BuildConfirmed. Runtime, RTL и внешнее ис�
 
 ### FG-15/O14 · Literal default on immediate delegate invocation
 
-Для exact immediate static delegate допускается compiler-synthesized implicit `DefaultValue` только когда его литерал имеет тот же scalar type, что и формальный параметр `Invoke`, равен явно заданному default этого параметра и параметр не имеет атрибутов. Явные аргументы по-прежнему вычисляются в source order и связываются с target по ordinal; receiver должен оставаться точным static method group. Пример: `delegate int D(int left, int right, int bias = 7); static int Mix(int a, int b, int z = 99) => a - b + z; ((D)Mix).Invoke(right: y, left: flag ? x : 0)` передаёт `bias = 7` из контракта делегата. Caller-info, `params`, сохранённые delegates и omitted defaults у direct helper calls остаются вне допуска. SourceReviewed, Release CLI BuildConfirmed (2130 warnings, 0 errors), acceptance NotRun. Следующий результат — независимый CLR oracle для named/reordered аргументов и cast/default, с отказами на несовпадающий тип/значение default и attributes. [O14 queue](../../TEST_TODO.md#fg-15o14--delegate-literal-default).
+Для exact immediate static delegate допускается compiler-synthesized implicit `DefaultValue` только когда его литерал имеет тот же scalar type, что и формальный параметр `Invoke`, равен явно заданному default этого параметра и параметр не имеет атрибутов. Явные аргументы по-прежнему вычисляются в source order и связываются с target по ordinal; receiver должен оставаться точным static method group. Пример: `delegate int D(int left, int right, int bias = 7); static int Mix(int a, int b, int z = 99) => a - b + z; ((D)Mix).Invoke(right: y, left: flag ? x : 0)` передаёт `bias = 7` из контракта делегата. Caller-info, `params` и сохранённые delegates остаются вне допуска. SourceReviewed, Release CLI BuildConfirmed (2130 warnings, 0 errors), acceptance NotRun. Следующий результат — независимый CLR oracle для named/reordered аргументов и cast/default, с отказами на несовпадающий тип/значение default и attributes. [O14 queue](../../TEST_TODO.md#fg-15o14--delegate-literal-default).
+
+<a id="fg-15o14--direct-local-literal-default"></a>
+
+Тот же `IsLiteralDefaultArgument` допускает omitted default для точного direct static local helper и immediate delegate. Обычный direct helper с omitted default получает отказ. Порядок явных аргументов и привязка к ordinal сохраняются. Проверка диапазона для checked narrowing использует более узкий диапазон helper только при наличии `ownedExpressions` и существующего доказательства. При отсутствии доказательства возможен консервативный отказ. SourceReviewed, CLI Release BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. [O14 queue](../../TEST_TODO.md#fg-15o14--direct-local-literal-default).
 
 [Immediate delegate](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1) · [Capture review](../../TEST_TODO.md#fg-15--immediate-static-delegate-capture-review) · [Static local delegate](../../TEST_TODO.md#fg-15--immediate-static-local-delegate) · [Direct local helper](../../TEST_TODO.md#fg-15--direct-static-local-helper) · [Sibling graph](../../TEST_TODO.md#fg-15--static-local-sibling-graph)
+
+<a id="fg-15--captured-static-delegate-exact-arguments"></a>
+
+### FG-15/02 · Captured static delegate exact arguments
+
+При восстановлении immediate receiver из CFG capture resolver дополнительно сверяет return type с точным `Invoke` и проверяет каждый аргумент по той же сигнатуре, что source resolver. Сохраняются source order, ordinal binding, допустимые literal defaults и запрет escape. Несовпадающий тип, ordinal или неподдержанный default отклоняется до восстановления target. SourceReviewed, CLI Release BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner предоставляет pinned source и независимый CLR oracle для named/reordered аргументов с ветвлением, Host — inputs для проверки отказов. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Очередь](../../TEST_TODO.md#fg-15--captured-static-delegate-exact-arguments).
 
 <a id="fg-16--fresh-bounded-zero-array-v1"></a><a id="fg-16--owned-local-bounded-zero-array-v1"></a><a id="fg-16--bounded-zero-array-shape-queries"></a><a id="fg-16--constant-empty-array-shape"></a><a id="fg-16--framework-empty-array-shape"></a><a id="fg-16--framework-empty-array-structured-helpers"></a><a id="fg-16--constant-zero-initialized-array"></a><a id="fg-16--initialized-sz-table-int64-shape"></a><a id="fg-16--initialized-rectangular-int64-shape"></a>
 
@@ -133,6 +143,18 @@ For CFG jagged reads and direct row shape queries, `IndexProofRead` can restore 
 ## FG-16/M02 · CFG fresh dimension proof
 
 Для свежих SZ и прямоугольных массивов доказательство диапазона размера допускает запрос формы ранее объявленного локального массива. Если CFG не содержит SemanticModel, восстанавливаются исходные dimension expressions по точной аллокации, дереву, типу и span каждой оси. Lowering использует текущие CFG dimensions в исходном порядке. SourceReviewed, CLI Release BuildConfirmed (2130 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-16m02--cfg-fresh-dimension-proof).
+
+<a id="fg-1516--masked-local-index"></a>
+
+### FG-15/16 · Masked static local index
+
+`TryLocalMaskedIndex` допускает точный direct static local helper вида `static int Index(int x) => x & 3` для индекса ограниченной таблицы. Параметр может стоять с любой стороны встроенного `&`, другая сторона должна быть неотрицательной константой Int32. Проверяются точный символ helper, единственный явный аргумент и возвращаемое выражение. Диапазон доказывается для всех значений формального параметра. `TryBind` требует попадания в границы каждой оси. `LowerConstantLookup` вычисляет исходный вызов и его аргумент на месте, включая случай единственной достижимой ячейки. Отрицательная маска, другая операция, захват, произвольный helper или индекс вне границ не получают этого допуска. SourceReviewed, CLI Release BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs) · [Lowering](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Очередь](../../TEST_TODO.md#fg-1516--masked-local-index).
+
+<a id="fg-16m02--checked-fresh-bounded-shape"></a>
+
+### FG-16/M02 · Checked narrowing from fresh bounded shape
+
+`TryPromotedRange` использует `TryBoundedShapeRange` для непосредственно свежего массива с ограниченными размерами. Например, `checked((byte)(new byte[n & 7, 2]).LongLength)` имеет диапазон 0…14. Проверяются все оси и максимальный объём до 256, общий бюджет доказательства 2048. Для `byte` объём 256 не проходит checked narrowing. Верхняя граница пустой оси равна −1 и не представима в `uint`. Локальный receiver остаётся вне этого допуска. Прежняя проверка singleton сохраняется отдельно. Диапазон служит только доказательством, lowering вычисляет размеры в исходном порядке. SourceReviewed, CLI Release BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Range facts](../../../src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs) · [Очередь](../../TEST_TODO.md#fg-16m02--checked-fresh-bounded-shape).
 
 <a id="fg-16m02--checked-fresh-constant-shape"></a>
 

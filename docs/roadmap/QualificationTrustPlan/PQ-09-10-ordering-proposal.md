@@ -8,7 +8,7 @@
 
 Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` from fresh handoff. Core and shared docs contain unrelated local changes; HB had no reported local changes. Preserve all.
 
-Inputs: [QualificationTrustPlan queue](README.md), [updated PQ-09 checklist](PQ-09-capture-checklist.md), [PQ-10 observer contract](PQ-10-observer-contract.md), [PQ-09/10 coverage crosswalk](PQ-09-10-capture-crosswalk.md), [phase 03](03-deployment-capture.md), [reader recheck](PQ-09-10-reader-recheck.md), fresh Core/HB and Studio handoffs. These are design references, not trusted evidence.
+Inputs: [QualificationTrustPlan queue](README.md), [updated PQ-09 checklist](PQ-09-capture-checklist.md), [PQ-10 observer contract](PQ-10-observer-contract.md), [PQ-09/10 coverage crosswalk](PQ-09-10-capture-crosswalk.md), [phase 03](03-deployment-capture.md), [reader recheck](../archive/QualificationTrustPlan/PQ-09-10-reader-recheck.md), fresh Core/HB and Studio handoffs. These are design references, not trusted evidence.
 
 ## Candidate reader-side representation
 

@@ -2,7 +2,9 @@
 
 ## Действующая спецификация P1/P2
 
-[ADR-0031](../../adr/ADR-0031-optional-qualification.md) задаёт совместимость. Обычные Standard/ExtendedLocal имеют отдельные подтверждённые live publication проходы. Для packed CPU admission/publication остаются открыты; CandidateOnlyVerified не закрывает их. Сохранить чтение прежних архивов и typed refusal до появления authority.
+Ниже приведены критерии приёмки и границы контракта. Указанные операции описывают требуемое поведение; факт реализации и доказательства по конкретным ревизиям см. в разделе текущей границы и handoff.
+
+[ADR-0031](../../adr/ADR-0031-optional-qualification.md) задаёт совместимость. Standard/ExtendedLocal отделены от StrictIndependent. Для текущей межпроектной публикации требуется same-attempt evidence; CandidateOnlyVerified не подтверждает admission. Сохранить чтение прежних архивов и typed refusal до появления authority.
 
 ### P1.1 · CW-RP-01, 05, 07–09, 18 · модель и SDK
 
@@ -70,22 +72,11 @@ Engineering или Qualification с StrictIndependent получают `PolicyPr
 <a id='p2'></a>
 Текущая зависимость — Local store admission и mutation-bound CAS из фаз 03/05. До live ExpectedContext из того же Host scope и подтверждённого commit сохранять AppliedRunAuthorityUnavailable; capability не объявлять. ReaderReady draft 1 не является WriterReady.
 
-## Historical status · 2026-12-23 · P2 ordinary Local reported closed for one attempt
 
-The recorded ordinary Local Standard attempt reported Core CompilePipeline, Local store admission, one AuthorityLock CAS, commit document delivery and Studio `TryReadAppliedRunV2` passing with the same invocation, attempt, claim, ledger and manifest pins. Its capability record was `circuitweave.csharp-hls-applied-run-capability/v1` with `WriterReady=true` and `Integrated=true`. This is a historical, attempt-scoped report, not current approval for later revisions. LegacyStrict and typed refusal remain unchanged. ExtendedLocal, resumed/recovery, lost ACK, concurrent writers and protected PQ acceptance remain separate.
+## Текущая граница F15/F16
 
-Current cross-project status is **not confirmed as WriterReady/Integrated**. The latest 2026-12-27 reconciliation in [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md) requires current same-attempt Host `ExpectedContext`, independently pinned raw receipt/observation, approved bridge DLL/SHA and durable ACK evidence before promoting the historical claim.
+По [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md) проверка исходников не подтверждает WriterReady или Integrated. Core PreflightRunPolicyV2 возвращает AppliedRunAuthorityUnavailable без trusted Host authority; StrictIndependent и неподдержанные providers дают PolicyProviderUnavailable. Прямой CLI сохраняет typed refusal. LegacyStrict относится к старому внешнему контракту. Optional ExtendedLocal observations с неполным результатом дают Incomplete.
 
-## Актуальность и оставшаяся работа
+Host/Deployment должны предоставить утверждённую DLL с независимым SHA, исходные scope/claim/lease/deadline и ExpectedContext. Studio получает raw receipt/observation с независимыми pins; после CAS подтверждает ту же попытку по ledger. До этого capability не активировать. Проверка исходников и выборочная сборка не заменяют same-attempt admission. Команды и результаты сборок фиксируются в handoff. Runtime, restore и проверки остаются NotRun без разрешения.
 
-Действующая очередь и межпроектные зависимости: [CURRENT.md](CURRENT.md). Верхние разделы этого документа сохраняют acceptance contract; формулировки исходного предложения не означают, что перечисленная реализация всё ещё отсутствует. Статус устанавливается по CURRENT и свежим handoff.
-
-Полная прежняя хронология, исходные ID/заголовки, точные pins и runtime evidence сохранены в [архиве](../archive/RepairPlan-refresh-20261224/RepairPlan/02-policy.md) и [индексе](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Исторические результаты действуют только для своих входов; не переносятся на новый runtime.
-
-## F15/P1/P2 · Core source audit · 2026-12-27 · Blocked/NotRun
-
-Independent read-only review `/root/review_f15_policy` found no confirmed local policy-resolution defect. `CompileCoreAsync` calls `PreflightRunPolicyV2` before request parsing/compilation. A resolvable v2 request still returns typed `AppliedRunAuthorityUnavailable` with `authority=None` when the trusted Host route is absent; `StrictIndependent` and nonempty provider selections return typed `PolicyProviderUnavailable`. The direct CLI recognizes applied-run/v2 or an explicit evidence profile and refuses before execution. The v2 resolver profiles are Standard, ExtendedLocal and StrictIndependent; Core has no `LegacyStrict` symbol, so LegacyStrict compatibility remains a legacy/external contract and is not inferred from this source review.
-
-Applied-run/v2 staging requires every mandatory check to pass. Optional ExtendedLocal observations are declared in the policy; if any declared observation is not Passed, staged result evidence is `Incomplete`. Core stages its three policy supplements before publish, but exposes applied pins only after `Outcome == Committed`, exact manifest match and fresh live-pin readback. HB `CommitAndDeliverAuthorizedPublicationAsync` performs CAS before delivery; its confirmed commit is the sixth document. This source trace does not establish that Studio admitted six raw documents on a current same-attempt run.
-
-Current status remains **not WriterReady/Integrated**. Host must supply immutable policy/selection derived from the original invocation scope, original claim/lease/deadline, exact same-attempt ExpectedContext and confirmed CAS/ledger; Deployment must provide the approved HB assembly, independent SHA and matching SDK/runtime/flags; Studio must provide the agreed six-document reader/raw-pin contract and post-commit same-attempt readback. Resume reader-first after those inputs match one attempt; then use the exact conditional Release graph and separately authorized runtime evidence. Keep direct CLI typed refusal while authority/policy is unresolved. Tests, smoke and restore remain NotRun; WinUI excluded.
+[Очередь](CURRENT.md) и [реестр](../RepairPlanErrorsTask/README.md) определяют актуальный статус. Прежняя хронология и pins сохранены в [архиве](archive/phase-history-legacy-20261230.md).

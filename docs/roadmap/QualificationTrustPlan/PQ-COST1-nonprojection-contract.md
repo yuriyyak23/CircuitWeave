@@ -8,7 +8,7 @@
 
 ## Exact inputs and commands
 
-Read [assessment envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [envelope compatibility review](PQ-COST1-envelope-compatibility.md), [row mapping review](PQ-COST1-row-mapping-review.md), [row completeness review](PQ-COST1-row-completeness-review.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), current [queue](README.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
+Read [assessment envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [envelope compatibility review](PQ-COST1-envelope-compatibility.md), [row mapping review](../archive/QualificationTrustPlan/PQ-COST1-row-mapping-review.md), [row completeness review](../archive/QualificationTrustPlan/PQ-COST1-row-completeness-review.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), current [queue](README.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
 
 Read-only commands: `git rev-parse HEAD`, `git status --short`, scoped `git status --short -- src`, `Get-Content` of named docs/handoff tails and scoped `rg` for envelope/version, evidence, receipt, publisher/verifier/signer, applicability and terminal status. Revisions above were rechecked. No build/test/restore/runtime/measurement command ran. This is a static proposal; no actual envelope, credential, trust key, authority, receipt or live provider was tested.
 
@@ -70,11 +70,11 @@ Current status: no envelope instance or runtime provider evidence; COST1/COST2 `
 
 Next pool: owners version the standalone COST1 contract and role/cardinality/receipt decisions; Publishing and Studio define reader and UI handling against that version; then profile/schema owners decide if a future PQ version can reference it without weakening row applicability and `Passed` semantics. Only after those inputs can static reader review proceed. No measurement, COST2, pair assessment or qualification until separately gated.
 
-Evidence: [envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [compatibility review](PQ-COST1-envelope-compatibility.md), [row completeness](PQ-COST1-row-completeness-review.md), [row mapping](PQ-COST1-row-mapping-review.md), [PQ v1 schema](PQ-17-20-scoped-verdict-schema.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.
+Evidence: [envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [compatibility review](PQ-COST1-envelope-compatibility.md), [row completeness](../archive/QualificationTrustPlan/PQ-COST1-row-completeness-review.md), [row mapping](../archive/QualificationTrustPlan/PQ-COST1-row-mapping-review.md), [PQ v1 schema](PQ-17-20-scoped-verdict-schema.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.
 
 ## Proposed display and cache boundary · adversarial review follow-up
 
-This supplement is `Proposed`, not owner-approved. It answers the consumer-side gaps in [PQ-COST1 non-projection adversarial review](PQ-COST1-nonprojection-review.md). Preserve the original envelope bytes and typed result through every API/UI layer; do not convert the result into PQ v1 row/status or generic qualification state.
+This supplement is `Proposed`, not owner-approved. It answers the consumer-side gaps in [PQ-COST1 non-projection adversarial review](../archive/QualificationTrustPlan/PQ-COST1-nonprojection-review.md). Preserve the original envelope bytes and typed result through every API/UI layer; do not convert the result into PQ v1 row/status or generic qualification state.
 
 ### Type and version isolation
 
@@ -115,7 +115,7 @@ If the approved max-age, trusted-time source, revocation semantics or cache inva
 - **Review ID:** `PQ-COST1-nonprojection-contract-display-cache-20261227-01`.
 - **Owner:** COST/Deployment + Publishing + trust governance for policy; Studio reader/UI owner for eventual consumer behavior. No implementation authorized here.
 - **Observed revisions:** Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; Studio `76ffca4459ac417b072cc06288601538a0dad062`; HybridCPU Compilers `9b71dd854d34f220998249558c5d5509a8cdf93c`. Core has parallel local edits preserved; scoped Studio Integration/ToolProviders and HB `src` status were clean when checked.
-- **Exact inputs:** this contract; [adversarial review](PQ-COST1-nonprojection-review.md); [envelope proposal](PQ-COST1-assessment-envelope-proposal.md); [compatibility review](PQ-COST1-envelope-compatibility.md); [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md); fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
+- **Exact inputs:** this contract; [adversarial review](../archive/QualificationTrustPlan/PQ-COST1-nonprojection-review.md); [envelope proposal](PQ-COST1-assessment-envelope-proposal.md); [compatibility review](PQ-COST1-envelope-compatibility.md); [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md); fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
 - **Commands/outcome:** read-only `git rev-parse HEAD`, `git status --short`, scoped `git status --short -- src`, `Get-Content` of these documents and handoff tails. No tests, restore, build, runtime, measurement or UI inspection ran. No schema or other shared document edited.
 - **Status/blockers:** supplement `Proposed / Blocked`; COST1/COST2 `NotRun`. Missing approved standalone version/applicability contract, publisher/resolver and receipt membership, trusted publisher/verifier/signer roles, freshness/revocation source and max-age, cache invalidation decisions, and Studio consumer type/scope handling. No credentials, pins, approvals, receipts or verdict are present or invented.
 - **Next pool:** owners version type/status and receipt/freshness/cache rules; Studio reader owner reviews a concrete non-qualification display contract after the versioned inputs exist; then static review any explicit PQ cross-reference. No capability activation or measurement before those gates.

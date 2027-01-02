@@ -138,6 +138,7 @@ internal static class CpuWindowCheckpointReader
                 {
                     Require(i > 0 && dedicated.Plan.CmaComplement is not null && frame.IsCma() &&
                         retained.EffectMap is null && frame.EffectMapSha256 is null, $"Invalid CMA at {i}.");
+                    RequireCmaMemoryBir(retained.CanonicalBir, stepSymbol!, memory, token);
                     // Architectural replay is independent of the typed BIR replay at the CLI boundary.
                     oracle.Add(new CpuWindowFrame(expected.AttemptId, i, frame.ProgramCounter, frame.Accumulator,
                         initialSha, initialSha, unchecked((ushort)(frame.ProgramCounter + 1)), 4,
@@ -228,6 +229,113 @@ internal static class CpuWindowCheckpointReader
     private static bool IsMethodId(string? symbol) =>
         symbol is { Length: > 2 } && symbol.StartsWith("M:", StringComparison.Ordinal) &&
         !symbol.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
+
+    // Store can independently check the source-bound header and unchanged
+    // memory version without depending on the Roslyn typed BIR decoder.
+    private static void RequireCmaMemoryBir(byte[] bytes, string stepSymbol, byte[] image, CancellationToken token)
+    {
+        using var document = JsonDocument.Parse(bytes.AsMemory(),
+            new JsonDocumentOptions { MaxDepth = 48, AllowDuplicateProperties = false });
+        var root = document.RootElement;
+        Require(root.ValueKind == JsonValueKind.Object && root.GetProperty("schemaVersion").GetInt32() == 3 &&
+            IsMethodId(stepSymbol) && root.GetProperty("exactSymbol").GetString() == stepSymbol &&
+            Digest(root.GetProperty("semanticTextSha256").GetString()), "Invalid CMA BIR header.");
+
+        var targets = root.GetProperty("memoryTargets");
+        Require(targets.GetArrayLength() == 1, "CMA requires one memory target.");
+        var memory = targets[0];
+        Require(memory.GetProperty("id").GetString() == "memory" &&
+            memory.GetProperty("elementCount").GetInt32() == image.Length &&
+            memory.GetProperty("elementOffset").GetInt32() == 0 &&
+            memory.GetProperty("currentVersion").GetInt32() == 0,
+            "CMA retained memory target differs.");
+        var elements = memory.GetProperty("initialElements");
+        Require(elements.GetArrayLength() == image.Length, "CMA retained memory length differs.");
+        int index = 0;
+        foreach (var element in elements.EnumerateArray())
+        {
+            if ((index & 511) == 0) token.ThrowIfCancellationRequested();
+            Require(element.GetString() == image[index].ToString("x16", System.Globalization.CultureInfo.InvariantCulture),
+                $"CMA retained image differs at byte {index}.");
+            index++;
+        }
+
+        var operations = root.GetProperty("memoryOperations");
+        Require(operations.GetArrayLength() == 1, "CMA requires a single memory read.");
+        var read = operations[0];
+        Require(read.GetProperty("kind").GetString() == "read" &&
+            read.GetProperty("order").GetInt32() == 1 &&
+            read.GetProperty("blockId").GetString() == "entry" && read.GetProperty("targetId").GetString() == "memory" &&
+            read.GetProperty("indexValueId").GetString() == "pc" && read.GetProperty("inputVersion").GetInt32() == 0 &&
+            read.GetProperty("resultValueId").GetString() == "opcode" &&
+            read.GetProperty("outputVersion").ValueKind == JsonValueKind.Null &&
+            read.GetProperty("valueId").ValueKind == JsonValueKind.Null &&
+            read.GetProperty("guardValueId").ValueKind == JsonValueKind.Null &&
+            read.GetProperty("holdValueId").ValueKind == JsonValueKind.Null,
+            "CMA retained fetch or memory effect differs.");
+        Require(root.GetProperty("memoryPhis").GetArrayLength() == 0, "CMA memory cannot merge versions.");
+        var identities = root.GetProperty("memoryVersionIdentities");
+        Require(identities.GetArrayLength() == 1 &&
+            identities[0].GetProperty("targetId").GetString() == "memory" &&
+            identities[0].GetProperty("version").GetInt32() == 0 &&
+            identities[0].GetProperty("sourceVersionId").GetString() == "mem_v0",
+            "CMA retained memory identity differs.");
+        var versions = root.GetProperty("memoryBlockVersions");
+        Require(versions.GetArrayLength() == 1 && versions[0].GetProperty("blockId").GetString() == "entry" &&
+            versions[0].GetProperty("targetId").GetString() == "memory" &&
+            versions[0].GetProperty("entryVersion").GetInt32() == 0 &&
+            versions[0].GetProperty("exitVersion").GetInt32() == 0, "CMA retained memory version changed.");
+        RequireCmaStateCommits(root);
+    }
+
+    // The architectural oracle requires exactly two writes in this order.
+    // Check their retained storage and selector identities before bus replay.
+    private static void RequireCmaStateCommits(JsonElement root)
+    {
+        const string pc = "cpu.Registers.ProgramCounter";
+        const string accumulator = "cpu.Registers.A";
+        static bool Scalar(JsonElement type, string clrType, int width) =>
+            type.GetProperty("clrType").GetString() == clrType &&
+            type.GetProperty("width").GetInt32() == width &&
+            !type.GetProperty("isSigned").GetBoolean() && !type.GetProperty("isBoolean").GetBoolean();
+        static bool Target(JsonElement target, string id, string clrType, int width) =>
+            target.GetProperty("id").GetString() == id && target.GetProperty("currentVersion").GetInt32() == 0 &&
+            !target.TryGetProperty("initialBits", out _) && Scalar(target.GetProperty("type"), clrType, width);
+        static bool Selector(JsonElement selector, int ordinal, string value, int order) =>
+            selector.GetProperty("resultOrdinal").GetInt32() == ordinal &&
+            selector.GetProperty("blockId").GetString() == "entry" &&
+            selector.GetProperty("value").GetString() == value &&
+            selector.GetProperty("effectOrder").GetInt32() == order;
+
+        static bool Commit(JsonElement commit, string id, string clrType, int width,
+            string input, int readOrder, int ordinal, string output, int writeOrder)
+        {
+            var reads = commit.GetProperty("reads");
+            var write = commit.GetProperty("write");
+            var incoming = write.GetProperty("incoming");
+            return Target(commit.GetProperty("target"), id, clrType, width) &&
+                reads.GetArrayLength() == 1 && reads[0].GetProperty("state").GetString() == id &&
+                reads[0].GetProperty("version").GetInt32() == 0 &&
+                reads[0].GetProperty("value").GetString() == input &&
+                reads[0].GetProperty("effectOrder").GetInt32() == readOrder &&
+                Scalar(reads[0].GetProperty("type"), clrType, width) &&
+                write.GetProperty("state").GetString() == id && write.GetProperty("version").GetInt32() == 1 &&
+                Scalar(write.GetProperty("type"), clrType, width) &&
+                incoming.GetArrayLength() == 1 && Selector(incoming[0], ordinal, output, writeOrder);
+        }
+
+        var targets = root.GetProperty("stateTargets");
+        var commits = root.GetProperty("stateCommits");
+        var selectors = root.GetProperty("selectors");
+        Require(targets.GetArrayLength() == 2 && Target(targets[0], pc, "ushort", 16) &&
+            Target(targets[1], accumulator, "byte", 8) &&
+            commits.GetArrayLength() == 2 &&
+            Commit(commits[0], accumulator, "byte", 8, "a", 2, 2, "a.next", 7) &&
+            Commit(commits[1], pc, "ushort", 16, "pc", 0, 1, "pc.next", 8) &&
+            selectors.GetArrayLength() == 4 &&
+            Selector(selectors[1], 1, "pc.next", 8) && Selector(selectors[2], 2, "a.next", 7),
+            "CMA retained PC/A commits differ.");
+    }
 
     private static void RequireFetchBir(byte[] bytes, string sourceSha, string stepSymbol, string processSymbol)
     {

@@ -4,12 +4,16 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CircuitWeave.Contracts;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Verification.External.Simulation;
 
 namespace CircuitWeave.Cli;
 
 /// <summary>Pairs the same validated handshake wrapper with two pinned core implementations.</summary>
 internal static class ElasticCoreCirctPair
 {
+    private const string WrapperPrefix =
+        "// Candidate only. Global stall preserves all pipeline stages.\n// core-rtl-sha256: ";
+
     internal static string Build(ElasticHandshakePlan plan, byte[] nativeCore, byte[] nativeWrapper,
         string checkedSvReceipt, string reportSha256, string svReceiptSha256, Guid originalInvocation,
         string handshakeSha256, CancellationToken token, IReadOnlyDictionary<string, string> options)
@@ -32,12 +36,11 @@ internal static class ElasticCoreCirctPair
         // Wrap emits this exact provenance line. Change only the digest,
         // keeping all declarations, connections and sequential logic identical.
         string wrapper = utf8.GetString(nativeWrapper);
-        const string prefix = "// Candidate only. Global stall preserves all pipeline stages.\n// core-rtl-sha256: ";
-        string expected = prefix + plan.RtlSha256 + "\n";
+        string expected = WrapperPrefix + plan.RtlSha256 + "\n";
         if (!wrapper.StartsWith(expected, StringComparison.Ordinal) ||
-            wrapper.IndexOf("// core-rtl-sha256:", prefix.Length, StringComparison.Ordinal) >= 0)
+            wrapper.IndexOf("// core-rtl-sha256:", WrapperPrefix.Length, StringComparison.Ordinal) >= 0)
             throw Refuse("Native wrapper provenance marker differs.");
-        byte[] circtWrapper = utf8.GetBytes(prefix + circtCoreSha + "\n" + wrapper[expected.Length..]);
+        byte[] circtWrapper = utf8.GetBytes(WrapperPrefix + circtCoreSha + "\n" + wrapper[expected.Length..]);
 
         const int limit = CSharpHlsProducerReceiptContractV1.MaximumBytes - 2;
         long total = (long)nativeCore.Length + nativeWrapper.Length + circtCore.Length + circtWrapper.Length + 2;
@@ -94,6 +97,32 @@ internal static class ElasticCoreCirctPair
         return utf8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
     }
 
-    private static string Sha(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+    internal static void RequireMatchedWrappers(byte[] native, string nativeCore, string nativeWrapper,
+        byte[] circt, string circtCore, string circtWrapper)
+    {
+        var nativeBody = ReadWrapperBody(native, nativeCore, nativeWrapper);
+        var circtBody = ReadWrapperBody(circt, circtCore, circtWrapper);
+        if (!nativeBody.SequenceEqual(circtBody))
+            throw Refuse("Native and CIRCT wrapper bodies differ.");
+    }
+
+    private static ReadOnlySpan<byte> ReadWrapperBody(byte[] combined, string coreSha, string wrapperSha)
+    {
+        if (!ExternalSimulationDigests.IsSha256(coreSha) || !ExternalSimulationDigests.IsSha256(wrapperSha))
+            throw Refuse("Missing core or wrapper pin.");
+        byte[] boundary = Encoding.ASCII.GetBytes("\n" + WrapperPrefix);
+        int split = combined.AsSpan().IndexOf(boundary);
+        if (split <= 0 || combined.AsSpan(split + 1).IndexOf(boundary) >= 0)
+            throw Refuse("Expected one boundary between the core and its wrapper.");
+
+        ReadOnlySpan<byte> wrapper = combined.AsSpan(split + 1);
+        byte[] header = Encoding.ASCII.GetBytes(WrapperPrefix + coreSha + "\n");
+        if (wrapper.Length <= header.Length || !wrapper.StartsWith(header) ||
+            Sha(combined.AsSpan(0, split)) != coreSha || Sha(wrapper) != wrapperSha)
+            throw Refuse("Embedded core or wrapper bytes differ from their pins.");
+        return wrapper[header.Length..];
+    }
+
+    private static string Sha(ReadOnlySpan<byte> value) => Convert.ToHexStringLower(SHA256.HashData(value));
     private static InvalidDataException Refuse(string reason) => new("FG14-ELASTIC-CIRCT-PAIR: " + reason);
 }

@@ -50,7 +50,7 @@ No approved G1 tuple, independent expected pins, observer adapter/version or sam
 
 **Owner:** HB observer governance with Core verifier; Deployment/controller supplies G1, independent observer owns capture/receipt. **Status:** `Proposed`; live capture `Blocked` / `EvidenceUnavailable`; G1 and G2 `NotRun`. This refresh is a one-attempt worksheet, not capture evidence.
 
-**Revision basis:** Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` from handoff. Core has other local edits and several concurrent untracked QualificationTrustPlan reviews; HB showed no local changes. Preserve them. Exact design inputs: [PQ-10 contract](PQ-10-observer-contract.md), [PQ-09/10 reader recheck](PQ-09-10-reader-recheck.md), [phase 03](03-deployment-capture.md), and existing Core `Execution`, `KernelTrace`, `CompilerWitness` readers. No source was edited.
+**Revision basis:** Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` from handoff. Core has other local edits and several concurrent untracked QualificationTrustPlan reviews; HB showed no local changes. Preserve them. Exact design inputs: [PQ-10 contract](PQ-10-observer-contract.md), [PQ-09/10 reader recheck](../archive/QualificationTrustPlan/PQ-09-10-reader-recheck.md), [phase 03](03-deployment-capture.md), and existing Core `Execution`, `KernelTrace`, `CompilerWitness` readers. No source was edited.
 
 ### One-attempt worksheet
 

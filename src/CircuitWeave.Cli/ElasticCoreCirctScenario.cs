@@ -51,9 +51,9 @@ internal static class ElasticCoreCirctScenario
             expected.ReportSha256 == reportSha256 && expected.SvReceiptSha256 == svReceiptSha256 &&
             expected.TransferInputs is { } && expected.TransferInputs.Invocation == originalInvocation &&
             expected.TransferInputs.WrapperSha256 == plan.WrapperSha256 &&
-            !expected.TransferInputs.Trace.IsDefault && expected.TransferInputs.Trace.Length is >= 2 and <= 4096 &&
+            !expected.TransferInputs.Trace.IsDefault && expected.TransferInputs.Trace.Length is >= 5 and <= 4096 &&
             !expected.Vectors.IsDefault && expected.Vectors.Length == 2 * expected.TransferInputs.Trace.Length - 1,
-            "Expected pinned wrapper transactions and 2–4096 rising edges.");
+            "Expected pinned wrapper transactions and 5–4096 rising edges.");
 
         var replay = plan.ReplayTransfersWithPostEdges(expected.TransferInputs with { Invocation = plan.Invocation }, token);
         Require(replay.Transfers.Retired > 0, "At least one transaction must retire.");
@@ -100,7 +100,7 @@ internal static class ElasticCoreCirctScenario
             Equal(pre.Inputs, reset, Bit(row!.Reset));
             Equal(pre.Inputs, "out_ready", Bit(row.OutReady));
             Equal(pre.Inputs, HwClockedProfiles.ValidInput, Bit(row.InValid));
-            if (!row.Reset && row.InValid)
+            if (row.InValid && (!row.Reset || row.Input is not null))
             {
                 Require(row.Input is not null && !row.Input.Fields.IsDefault && row.Input.Fields.Length == inputPorts.Length,
                     "Missing valid input payload.");

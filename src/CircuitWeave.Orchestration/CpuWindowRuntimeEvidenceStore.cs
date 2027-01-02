@@ -24,13 +24,28 @@ public static class CpuWindowRuntimeEvidenceStore
     public static (CompilerStageKey Key, string? ManifestSha256) Bind(CompilerStageStore store,
         CpuWindowCheckpointHandle checkpoint, CompilerStageGraph parent, byte[] receiptBytes,
         string receiptSha256, string contextSha256, bool retain, string? openEvidenceManifest,
-        CancellationToken token)
+        CancellationToken token) =>
+        Bind(store, checkpoint, parent, receiptBytes, receiptSha256, contextSha256, retain,
+            openEvidenceManifest, null, token);
+
+    public static (CompilerStageKey Key, string? ManifestSha256) Bind(CompilerStageStore store,
+        CpuWindowCheckpointHandle checkpoint, CompilerStageGraph parent, byte[] receiptBytes,
+        string receiptSha256, string contextSha256, bool retain, string? openEvidenceManifest,
+        DateTimeOffset? checkedDeadlineUtc, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(checkpoint);
         ArgumentNullException.ThrowIfNull(parent);
         ArgumentNullException.ThrowIfNull(receiptBytes);
         token.ThrowIfCancellationRequested();
+        void CheckDeadline()
+        {
+            token.ThrowIfCancellationRequested();
+            if (checkedDeadlineUtc is { } deadline && (deadline.Offset != TimeSpan.Zero || deadline <= DateTimeOffset.UtcNow))
+                throw new CircuitWeave.Verification.IndependentLadder.VerificationRefusal(
+                    "FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED", "The receipt context expired before local evidence commit.");
+        }
+        CheckDeadline();
         if (store.RequireRetainedOwnership || store.HasExternalRetention)
             throw new InvalidDataException("CPU runtime evidence requires a local diagnostic store without Host custody.");
         if (retain && openEvidenceManifest is not null)
@@ -61,7 +76,9 @@ public static class CpuWindowRuntimeEvidenceStore
             Contract = "cw.cpu-window-runtime-evidence/v1", checkpoint.ManifestSha256, receiptSha256, contextSha256
         }, CompilerStep.Rtl);
         CompilerStageKey key = evidence.Keys[^1];
-        string? address = retain ? store.Retain(evidence, receipt, token) : openEvidenceManifest;
+        CheckDeadline();
+        string? address = retain ? store.Retain(evidence, receipt, token,
+            checkedDeadlineUtc is null ? null : CheckDeadline) : openEvidenceManifest;
         if (address is not null)
         {
             var reopened = store.Open(address, token);
@@ -72,6 +89,7 @@ public static class CpuWindowRuntimeEvidenceStore
             CpuWindowCheckpointStore.Recheck(store, address, token);
         }
         CpuWindowCheckpointStore.Recheck(store, checkpoint.ManifestSha256, token);
+        CheckDeadline();
         return (key, address);
     }
 }

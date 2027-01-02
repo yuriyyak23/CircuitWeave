@@ -44,9 +44,7 @@ public sealed partial class CSharpHlsCompileService
                 switches);
             if (options.TryGetValue("--dual-elastic-require-coverage", out var coverage) && !IsDualCoverageMode(coverage))
                 throw new InvalidDataException($"FG-08/09-COVERAGE: Expected {DualCoverageModes}.");
-            if (options.TryGetValue("--include-replay-summary", out var summary) &&
-                (summary != "true" || !options.ContainsKey("--dual-elastic-host")))
-                throw new InvalidDataException("FG-08/09-EXT03: Replay summary requires true and pinned Host and capture inputs.");
+            _ = RequireDualRootReplaySummary(options);
             var spec = DecodeDualExt03<Composition>(CpuWindowInspectCommand.ReadPinnedJson(
                 options["--composition"], options["--composition-sha256"], 65536, token), token);
             options.Remove("--composition");

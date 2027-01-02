@@ -137,7 +137,8 @@ public sealed class CompilerStageStore
         return Path.Combine(directory, digest + ".cw-stage");
     }
 
-    internal string Retain(CompilerStageGraph graph, byte[] payload, CancellationToken token)
+    internal string Retain(CompilerStageGraph graph, byte[] payload, CancellationToken token,
+        Action? beforeLocalCommit = null)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         long? lockTicks = null, writeTicks = null, retainedTicks = null;
@@ -149,6 +150,8 @@ public sealed class CompilerStageStore
             ArgumentNullException.ThrowIfNull(graph);
             ArgumentNullException.ThrowIfNull(payload);
             token.ThrowIfCancellationRequested();
+            if (beforeLocalCommit is not null && (RequireRetainedOwnership || HasExternalRetention))
+                throw new InvalidDataException("A local commit guard cannot authorize external retention.");
             if (RequireRetainedOwnership && (commitRetained is null || openRetained is null))
                 throw new InvalidDataException("The retained workspace requires both publication and ownership callbacks.");
             graph.Validate();
@@ -189,6 +192,7 @@ public sealed class CompilerStageStore
                     Interlocked.Increment(ref retainedReads);
                 }
                 phase = System.Diagnostics.Stopwatch.GetTimestamp();
+                beforeLocalCommit?.Invoke();
                 try { PublishRetained(graph, bytes, digest, token); }
                 finally { if (commitRetained is not null) retainedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phase; }
                 outcome = CompilerStageOperationOutcome.Completed;
@@ -238,6 +242,11 @@ public sealed class CompilerStageStore
                 finally { if (commitRetained is not null) retainedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phase; }
                 try
                 {
+                    if (beforeLocalCommit is not null)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        beforeLocalCommit();
+                    }
                     File.Move(pending, path, overwrite: false);
                     owned = false;
                     Interlocked.Increment(ref writes);

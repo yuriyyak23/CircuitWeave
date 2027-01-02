@@ -4,7 +4,7 @@
 
 ## Revisions and inputs
 
-Reviewed Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`, Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`. Core has concurrent edits in docs/handoffs and source; all preserved. Exact inputs: [PQ-13–16 template](PQ-13-16-evidence-template.md), [template review](PQ-13-16-template-review.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [negative/refusal review](PQ-17-20-negative-refusal-review.md), [QualificationTrustPlan queue](README.md), latest visible [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md). Read-only commands: `Get-Content`, `git rev-parse HEAD`, `git status --short --untracked-files=no`. No build, test, restore, runtime, WinUI or project-graph command was run.
+Reviewed Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`, Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`. Core has concurrent edits in docs/handoffs and source; all preserved. Exact inputs: [PQ-13–16 template](PQ-13-16-evidence-template.md), [template review](../archive/QualificationTrustPlan/PQ-13-16-template-review.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [negative/refusal review](../archive/QualificationTrustPlan/PQ-17-20-negative-refusal-review.md), [QualificationTrustPlan queue](README.md), latest visible [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md). Read-only commands: `Get-Content`, `git rev-parse HEAD`, `git status --short --untracked-files=no`. No build, test, restore, runtime, WinUI or project-graph command was run.
 
 ## Required shared binding
 

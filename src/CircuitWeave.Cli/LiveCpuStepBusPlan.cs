@@ -10,7 +10,7 @@ namespace CircuitWeave.Cli;
 
 internal sealed record LiveCpuStepBusArtifacts(string ModuleName, string Profile, string HwirSha256, byte[] NativeRtl,
     string NativeRtlSha256, string PlanSha256, string ClockSha256, string HarnessSha256, string DriverSha256,
-    int EdgeCount, int SampleCount, ExternalSimulationScenario Scenario)
+    int EdgeCount, int SampleCount, ExternalSimulationScenario Scenario, CpuWindowPlan Calendar)
 {
     internal object Describe() => new
     {
@@ -26,7 +26,7 @@ internal sealed record LiveCpuStepBusArtifacts(string ModuleName, string Profile
 internal static class LiveCpuStepBusPlan
 {
     internal static LiveCpuStepBusArtifacts Build(HwValidatedDesign design, byte[] hwir, string hwirSha256,
-        string profile, IReadOnlyList<LiveCpuStepBusEdge> edges, CancellationToken token)
+        string profile, IReadOnlyList<LiveCpuStepBusEdge> edges, CpuWindowPlan calendar, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(design);
         ArgumentNullException.ThrowIfNull(hwir);
@@ -106,6 +106,6 @@ internal static class LiveCpuStepBusPlan
         var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(module.Name, scenario);
         return new(module.Name, profile, hwirSha256, rtl, ExternalSimulationDigests.Sha256(rtl),
             ExternalSimulationDigests.PlanSha256(scenario), ExternalSimulationDigests.ClockSha256(scenario),
-            artifacts.HarnessSha256, artifacts.DriverSha256, edges.Count, samples.Count, scenario);
+            artifacts.HarnessSha256, artifacts.DriverSha256, edges.Count, samples.Count, scenario, calendar);
     }
 }

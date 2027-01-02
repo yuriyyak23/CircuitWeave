@@ -1755,6 +1755,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         chargeExpansion();
 
         IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
+        bool allowLiteralDefaults = delegateInvoke is not null || method.MethodKind == MethodKind.LocalFunction;
         var orderedArguments = actuals.OrderBy(argument => argument.ArgumentKind != ArgumentKind.Explicit)
             .ThenBy(argument => argument.Syntax.SpanStart).ToArray();
         foreach (IArgumentOperation argument in orderedArguments)
@@ -1772,15 +1773,14 @@ internal sealed class BehavioralScalarExpressionLowerer(
                   SymbolEqualityComparer.Default.Equals(argument.Parameter, invocationParameter) &&
                   SymbolEqualityComparer.Default.Equals(invocationParameter.Type, expectedParameter.Type);
             if ((argument.ArgumentKind != ArgumentKind.Explicit &&
-                 (delegateInvoke is null && method.MethodKind != MethodKind.LocalFunction ||
-                  !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
+                 (!allowLiteralDefaults || !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
                 !exactParameter ||
                 argumentValues[ordinal] is not null || argument.Parameter!.RefKind != RefKind.None)
                 throw new BehavioralExpressionRefusalException("Helper arguments must bind exactly once to ordinary value parameters.");
             argumentValues[ordinal] = argument.Value;
         }
         if (argumentValues.Any(argument => argument is null))
-            throw new BehavioralExpressionRefusalException("Optional or omitted helper arguments are unsupported.");
+            throw new BehavioralExpressionRefusalException("A helper parameter has no bound argument.");
 
         // Evaluate in source argument order, then bind the converted values by exact parameter ordinal.
         Dictionary<IParameterSymbol, string> bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);

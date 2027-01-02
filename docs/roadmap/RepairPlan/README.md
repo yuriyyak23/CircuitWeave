@@ -1,10 +1,12 @@
 # CircuitWeave 4.0 · функциональный RepairPlan
 
-Начинай с [открытых направлений](CURRENT.md), [реестра ошибок и блокеров](../RepairPlanErrorsTask/README.md) и актуальных записей в журналах [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md). Журналы append-only: сверяй ID, версию, редактора, ревизии и pins. Критерии фаз 01–09 остаются контрактами приёмки; исторические результаты применимы только к записанным попыткам.
+Начинай с [открытых направлений](CURRENT.md), [реестра ошибок и блокеров](../RepairPlanErrorsTask/README.md) и актуальных записей в журналах [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md). Активные журналы индексируют текущие пакеты; исходные записи сохраняются в архиве. Сверяй ID, версию, редактора, ревизии и pins. Критерии фаз 01–09 остаются контрактами приёмки.
 
 [ADR-0031](../../adr/ADR-0031-optional-qualification.md) определяет Standard/ExtendedLocal, стандартный Roslyn и внутреннюю Local authority. [QualificationTrustPlan](../QualificationTrustPlan/README.md) ведёт отдельную квалификацию.
 
 ## Приоритет и порядок
+
+Функциональные расширения и актуальные CPU-пакеты ведутся в [CWFunctionalGapPlan](../CWFunctionalGapPlan/README.md). RepairPlan связывает их с реальным capture, Host custody, admission и Studio. Начинай с доступного пакета из CURRENT, а не с повторного аудита уже проверенных исходников без изменения ревизии или контракта.
 
 1. [H1–H3](01-capture.md) закрепляют фактические SDK/runtime, import closure, ordered Csc inputs и generated output одной попытки Host.
 2. [R1/R2](03-retention.md) регистрируют Local capture в постоянном store под активной lease исходной попытки.
@@ -35,7 +37,7 @@
 <a id="build"></a>
 ## Выборочные production-сборки
 
-В рамках применимых AGENTS тесты не создавать, не менять и не запускать; адресные запросы записывать в [TEST_TODO](../../TEST_TODO.md) как NotRun. Перед сборкой проверить references, assets, SDK, RID и условные flags. Отсутствие assets фиксировать как блокер, restore не выполнять. Старый результат не подтверждает новый срез. WinUI исключён из чтения, правок, сборки и запуска, включая транзитивные ссылки.
+Основные чаты модернизации не создают, не меняют и не запускают тесты. Адресные запросы передаются в отдельный test-пул через [TEST_TODO](../../TEST_TODO.md). Уполномоченный test owner записывает фактический Pass/Fail/NotRun с областью покрытия. Перед сборкой проверить references, assets, SDK, RID и условные flags. Отсутствие assets фиксировать как блокер, restore не выполнять. Старый результат не подтверждает новый срез. WinUI исключён из чтения, правок, сборки и запуска, включая транзитивные ссылки.
 
 Команда для затронутого проекта: `dotnet build <проект> -c Release --no-restore`. Для выборочного net11.0 добавляется `-p:TargetFramework=net11.0`. Защищённый комплект требует независимо утверждённые `-p:BridgeCaptureAssembly=$dll` и `-p:BridgeCaptureAssemblySha256=$sha`. Для Core CLI дополнительно применяются `-p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true`.
 
@@ -50,3 +52,7 @@
 | E | `src/CircuitWeave.Visualization.Export/CircuitWeave.Visualization.Export.csproj`, net11.0 |
 | S | `src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj`; Integration отдельно: `src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj` |
 | UI | `src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -p:Platform=x64 -r win-x64`, без bridge flags |
+
+## Архив и рабочий порядок
+
+[Рабочий порядок](WORK_PROMPT.md) · [Исторические материалы](archive/README.md). Архив нужен для сверки старого ID или evidence; в текущей работе используй актуальные разделы и TEST_TODO.

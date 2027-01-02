@@ -14,7 +14,7 @@ internal static class CpuWindowPhysicalAxes
         new("FG-CPU-WINDOW-TARGET", reason);
 
     internal static bool IsPhysicalAxis(string? axis) =>
-        axis is "target-clock" or "target-fu-budget" or "target-fu-capacity" or "target-fu-ii";
+        axis is "target-clock" or "target-fu-budget" or "target-fu-capacity" or "target-fu-ii" or "target-ram-read-latency";
 
     private static ScheduleProblemInput FirstProblem(CpuWindowPlan plan) =>
         !plan.Schedules.IsDefaultOrEmpty && plan.Schedules[0] is { } first
@@ -22,6 +22,29 @@ internal static class CpuWindowPhysicalAxes
 
     private static string Digest<T>(T value) =>
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+
+    private static ScheduleProblemInput NormalizeRamReadLatency(ScheduleProblemInput problem, int readLatency)
+    {
+        int delta = readLatency - problem.MemoryPorts.Single().ReadLatencyCycles;
+        return problem with
+        {
+            MemoryPorts = problem.MemoryPorts.Select(port => port with { ReadLatencyCycles = readLatency }).ToImmutableArray(),
+            Operations = problem.Operations.Select(operation =>
+                operation.Id is "step.fetch-opcode" or "sta.read-low" or "sta.read-high"
+                    ? operation with { ResultLatencyCycles = operation.ResultLatencyCycles + delta,
+                        ResourceOccupancyCycles = operation.ResourceOccupancyCycles + delta } : operation)
+                .ToImmutableArray(),
+            Dependences = problem.Dependences.Select(edge => edge switch
+            {
+                { ProducerId: "step.fetch-opcode", ConsumerId: "sta.read-low" or "step.next-pc",
+                  Kind: ScheduleDependenceKind.Control, IterationDistance: 0 } or
+                { ProducerId: "sta.read-low" or "sta.read-high", ConsumerId: "sta.form-address",
+                  Kind: ScheduleDependenceKind.Value, IterationDistance: 0 } =>
+                    edge with { MinimumSeparationCycles = edge.MinimumSeparationCycles + delta },
+                _ => edge
+            }).ToImmutableArray()
+        };
+    }
 
     private static object Target(CpuWindowPlan plan)
     {
@@ -77,6 +100,7 @@ internal static class CpuWindowPhysicalAxes
 
         bool capacityAxis = axis is "target-fu-budget" or "target-fu-capacity";
         bool issueIntervalAxis = axis is "target-fu-budget" or "target-fu-ii";
+        bool readLatencyAxis = axis == "target-ram-read-latency";
         bool anyFuChange = false;
         object CompareSide(string side, CpuWindowPlan a, CpuWindowPlan b)
         {
@@ -92,9 +116,13 @@ internal static class CpuWindowPhysicalAxes
             var usedResources = first.Operations.Select(op => op.RequiredResourceId)
                 .Append(a.OperandAddress?.RequiredResourceId).Append(a.CmaComplement?.RequiredResourceId)
                 .OfType<string>().ToHashSet(StringComparer.Ordinal);
-            if (!first.MemoryPorts.SequenceEqual(second.MemoryPorts) ||
+            if (first.MemoryPorts is not [var beforeMemory] || second.MemoryPorts is not [var afterMemory] ||
+                (readLatencyAxis
+                    ? beforeMemory.ReadLatencyCycles == afterMemory.ReadLatencyCycles ||
+                      beforeMemory != (afterMemory with { ReadLatencyCycles = beforeMemory.ReadLatencyCycles })
+                    : beforeMemory != afterMemory) ||
                 first.Resources.Length != second.Resources.Length)
-                throw Refuse("Memory ports or resource inventory changed.");
+                throw Refuse("Memory ports or resource inventory differ outside the selected axis.");
 
             var oldResources = first.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
             var newResources = second.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
@@ -153,12 +181,22 @@ internal static class CpuWindowPhysicalAxes
                         }).ToImmutableArray()
                         : y.Problem.Resources
                 };
+                if (readLatencyAxis)
+                    normalized = NormalizeRamReadLatency(normalized, beforeMemory.ReadLatencyCycles);
                 if (x.Problem.ComputeDigest(token) != normalized.ComputeDigest(token) ||
                     x.Problem.ClockPeriodPicoseconds != first.ClockPeriodPicoseconds ||
                     y.Problem.ClockPeriodPicoseconds != second.ClockPeriodPicoseconds ||
+                    !x.Problem.MemoryPorts.SequenceEqual(first.MemoryPorts) ||
+                    !y.Problem.MemoryPorts.SequenceEqual(second.MemoryPorts) ||
                     !x.Problem.Resources.SequenceEqual(first.Resources) || !y.Problem.Resources.SequenceEqual(second.Resources))
                     throw Refuse($"Other target or semantic facts changed in {side} frame {i}.");
-                problems.Add(new { ordinal = i, before = x.Problem.ComputeDigest(token), after = y.Problem.ComputeDigest(token) });
+                string beforeProblem = x.Problem.ComputeDigest(token);
+                string afterProblem = y.Problem.ComputeDigest(token);
+                problems.Add(readLatencyAxis
+                    ? new { ordinal = i, before = beforeProblem, after = afterProblem,
+                        beforeReadLatencyCycles = beforeMemory.ReadLatencyCycles, afterReadLatencyCycles = afterMemory.ReadLatencyCycles,
+                        beforeRetirementCycle = x.RetirementCycle, afterRetirementCycle = y.RetirementCycle }
+                    : new { ordinal = i, before = beforeProblem, after = afterProblem });
             }
             if (Digest(a.OperandAddress) != Digest(b.OperandAddress) || Digest(a.CmaComplement) != Digest(b.CmaComplement))
                 throw Refuse("Optional target operations changed.");

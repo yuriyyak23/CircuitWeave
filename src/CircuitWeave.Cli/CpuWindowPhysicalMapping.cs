@@ -91,6 +91,9 @@ internal static partial class CpuWindowInspectCommand
             ExternalTargetDescriptorAdapter.IsSha256(capture.AbcExecutableSha256) &&
             capture.Dedicated is not null && capture.Shared is not null &&
             capture.Dedicated.Audit is not null && capture.Shared.Audit is not null &&
+            ClockedParityObservation.CanonicalLinuxPath(capture.Dedicated.WorkingDirectory) &&
+            ClockedParityObservation.CanonicalLinuxPath(capture.Shared.WorkingDirectory) &&
+            capture.Dedicated.WorkingDirectory != "/" && capture.Shared.WorkingDirectory != "/" &&
             capture.Dedicated.WorkingDirectory != capture.Shared.WorkingDirectory &&
             capture.Dedicated.Audit.InputSha256 != capture.Shared.Audit.InputSha256,
             "Mapping must bind two distinct invocations to a complete physical pair.");

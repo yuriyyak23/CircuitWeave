@@ -8,7 +8,7 @@
 
 ## Exact inputs and commands
 
-Read [COST1 assessment envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [row completeness review](PQ-COST1-row-completeness-review.md), [row mapping review](PQ-COST1-row-mapping-review.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), current [queue](README.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
+Read [COST1 assessment envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [row completeness review](../archive/QualificationTrustPlan/PQ-COST1-row-completeness-review.md), [row mapping review](../archive/QualificationTrustPlan/PQ-COST1-row-mapping-review.md), [PQ-17/20 schema v1](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), current [queue](README.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
 
 Read-only commands: `git rev-parse HEAD`, `git status --short`, scoped `git status --short -- src`, `Get-Content` of named docs/handoff tails and scoped `rg` for row/profile applicability, COST1/2, requirements/evidence/cardinality, signature/receipt, status and non-projection terms. Revisions above were rechecked. No build/test/restore/runtime/measurement command ran. This is a declared-contract review; no provider, signer, receipt, external authority or envelope instance was tested.
 
@@ -58,4 +58,4 @@ Blockers: separate media-type/canonical-bytes/signature contract; versioned COST
 
 Next pool: contract owners freeze the standalone schema, requirement/cardinality/bounds, receipt and signer/verifier policy; Publishing/Studio define reader/display handling as non-qualification; then PQ profile/schema owners decide whether a future version may reference it while explicitly preserving COST2 and other row semantics. Re-review only against those versioned artifacts and actual trust inputs. Measurement and verdict remain gated.
 
-Evidence: [envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [row completeness](PQ-COST1-row-completeness-review.md), [row mapping](PQ-COST1-row-mapping-review.md), [PQ schema](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.
+Evidence: [envelope proposal](PQ-COST1-assessment-envelope-proposal.md), [row completeness](../archive/QualificationTrustPlan/PQ-COST1-row-completeness-review.md), [row mapping](../archive/QualificationTrustPlan/PQ-COST1-row-mapping-review.md), [PQ schema](PQ-17-20-scoped-verdict-schema.md), [phase 06](06-verdict.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.

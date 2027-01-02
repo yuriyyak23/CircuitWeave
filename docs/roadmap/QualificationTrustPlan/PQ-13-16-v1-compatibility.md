@@ -4,7 +4,7 @@
 
 ## Revisions and exact inputs
 
-Checked Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`, Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`. Core has concurrent edits, preserved. Reviewed [cardinality cross-review](PQ-13-16-cardinality-cross-review.md), [owner decision framework](PQ-13-16-receipt-cardinality-decisions.md), [artifact closure proposal](PQ-13-16-artifact-closure-proposal.md), [evidence template](PQ-13-16-evidence-template.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), current queue and latest visible Core/HB + Studio handoffs. Commands were read-only `Get-Content`, `git rev-parse HEAD`, `git status --short --untracked-files=no`. No build, test, restore, runtime, WinUI or graph command was run.
+Checked Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`, Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`. Core has concurrent edits, preserved. Reviewed [cardinality cross-review](../archive/QualificationTrustPlan/PQ-13-16-cardinality-cross-review.md), [owner decision framework](PQ-13-16-receipt-cardinality-decisions.md), [artifact closure proposal](PQ-13-16-artifact-closure-proposal.md), [evidence template](PQ-13-16-evidence-template.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), current queue and latest visible Core/HB + Studio handoffs. Commands were read-only `Get-Content`, `git rev-parse HEAD`, `git status --short --untracked-files=no`. No build, test, restore, runtime, WinUI or graph command was run.
 
 ## Exact v1 gaps
 

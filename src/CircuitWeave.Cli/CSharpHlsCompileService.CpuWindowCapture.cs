@@ -199,7 +199,7 @@ public sealed partial class CSharpHlsCompileService
             throw new VerificationRefusal(refusal, "Observed effects differ from the independent trace.");
 
         return new(graph.SemanticId, sha, bytes, observed, busPlan is null ? null :
-            LiveCpuStepBusPlan.Build(validation.Validated, bytes, sha, busPlan, busEdges, token),
+            LiveCpuStepBusPlan.Build(validation.Validated, bytes, sha, busPlan, busEdges, witness, token),
             validation, bound.Frontend, bound.Request);
     }
 

@@ -10,7 +10,7 @@
 
 ## Exact inputs and limits
 
-Read [QualificationTrustPlan queue](README.md), [PQ-18 authority phase](02-authority.md#pq-18-ротация-и-отзыв), current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs, [admission-control sequence review](PQ-18-admission-control-sequence-review.md), [governance decision packet](PQ-18-governance-decision-packet.md), and [governance packet v2 review](PQ-18-governance-packet-v2-review.md). Core HEAD/status, HB HEAD/status, and Studio HEAD/status were checked. Existing local changes were preserved; status cannot establish the complete parallel-chat inventory. WinUI and its graph were not inspected.
+Read [QualificationTrustPlan queue](README.md), [PQ-18 authority phase](02-authority.md#pq-18-ротация-и-отзыв), current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs, [admission-control sequence review](../archive/QualificationTrustPlan/PQ-18-admission-control-sequence-review.md), [governance decision packet](PQ-18-governance-decision-packet.md), and [governance packet v2 review](../archive/QualificationTrustPlan/PQ-18-governance-packet-v2-review.md). Core HEAD/status, HB HEAD/status, and Studio HEAD/status were checked. Existing local changes were preserved; status cannot establish the complete parallel-chat inventory. WinUI and its graph were not inspected.
 
 This template covers only the gap between assignment lifecycle/revocation read and evidence admission. It does not choose an atomicity strategy, define governance authority, or close PQ-18 runtime gates. Assignment existence and operational gate evidence remain separate. No numeric freshness interval, lease duration, retry count or timing is selected.
 

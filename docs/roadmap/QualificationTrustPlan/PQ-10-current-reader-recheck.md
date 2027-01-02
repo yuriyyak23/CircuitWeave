@@ -8,7 +8,7 @@
 
 Core HEAD `66026e17ac1e0ed0f491feb54207eff62711ebeb`; HB HEAD `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`; Studio HEAD `6ceb6e049b3174a174a54e1d95e06f241b94bcb7`. Core and handoff documents have local changes; preserved. WinUI and its graph were not read.
 
-Inputs: [QualificationTrustPlan queue](../QualificationTrustPlan/README.md), [phase 03 deployment/capture](../QualificationTrustPlan/03-deployment-capture.md), [RepairPlan CURRENT](CURRENT.md), fresh [Core/HB handoff](handoff-core-hb.md), [Studio handoff](handoff-studio.md), `src/CircuitWeave.Cli/CSharpHlsExactCaptureBindingV1.CompilerWitness.cs`, and `src/CircuitWeave.Cli/CSharpHlsExactCaptureBindingV1.KernelTrace.cs`.
+Inputs: [QualificationTrustPlan queue](../QualificationTrustPlan/README.md), [phase 03 deployment/capture](../QualificationTrustPlan/03-deployment-capture.md), [RepairPlan CURRENT](../RepairPlan/CURRENT.md), fresh [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md), `src/CircuitWeave.Cli/CSharpHlsExactCaptureBindingV1.CompilerWitness.cs`, and `src/CircuitWeave.Cli/CSharpHlsExactCaptureBindingV1.KernelTrace.cs`.
 
 ## Source correspondences
 

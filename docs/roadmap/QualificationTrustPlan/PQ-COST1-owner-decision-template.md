@@ -8,7 +8,7 @@
 
 ## Exact inputs and commands
 
-Read current [QualificationTrustPlan queue](README.md), [COST1 contract adversarial review](PQ-COST1-contract-adversarial-review.md), [updated non-projection contract](PQ-COST1-nonprojection-contract.md), [cache boundary review](PQ-COST1-cache-boundary-review.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
+Read current [QualificationTrustPlan queue](README.md), [COST1 contract adversarial review](../archive/QualificationTrustPlan/PQ-COST1-contract-adversarial-review.md), [updated non-projection contract](PQ-COST1-nonprojection-contract.md), [cache boundary review](../archive/QualificationTrustPlan/PQ-COST1-cache-boundary-review.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
 
 Read-only commands/outcomes: `git rev-parse HEAD`, `git status --short`, scoped `git status --short -- src`, `Get-Content` of named docs/handoff tails and scoped `rg` for cache, freshness, revocation, status, cardinality, roles, evidence and refusal. Actual Core HEAD matches the expected revision above; other local changes were preserved. No build/test/restore/runtime/measurement/cache/reader command ran. Review is documentary only.
 
@@ -104,4 +104,4 @@ No owner responses or source artifacts are supplied by this template. D1–D7 re
 
 Next pool: named owners fill D1–D7 with versioned source artifacts and approval provenance; independent verifier checks cross-field consistency and refusal semantics; then the reader/UI contract can be statically cross-reviewed against those exact versions. No measurement/cache/reader run before the external inputs and separate authorization exist.
 
-Evidence: [COST1 contract adversarial review](PQ-COST1-contract-adversarial-review.md), [non-projection contract](PQ-COST1-nonprojection-contract.md), [cache boundary review](PQ-COST1-cache-boundary-review.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.
+Evidence: [COST1 contract adversarial review](../archive/QualificationTrustPlan/PQ-COST1-contract-adversarial-review.md), [non-projection contract](PQ-COST1-nonprojection-contract.md), [cache boundary review](../archive/QualificationTrustPlan/PQ-COST1-cache-boundary-review.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared files edited; no WinUI graph accessed.

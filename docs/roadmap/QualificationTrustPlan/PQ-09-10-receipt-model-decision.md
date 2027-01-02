@@ -8,7 +8,7 @@
 
 Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c` with unrelated local source change preserved; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` per handoff. Concurrent Core local documents and HB source change are preserved.
 
-Exact inputs: [G2 receipt proposal](PQ-09-10-g2-receipt-proposal.md), [receipt scenarios](PQ-09-10-receipt-scenarios.md), [verdict closure map](PQ-09-10-verdict-closure-map.md), [ordering decisions](PQ-09-10-ordering-decisions.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [PQ-17/20 verdict review](PQ-17-20-verdict-review.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md), [Studio](../RepairPlan/handoff-studio.md), [Studio roadmap](../handoff-studio.md) handoffs. These are design references only.
+Exact inputs: [G2 receipt proposal](PQ-09-10-g2-receipt-proposal.md), [receipt scenarios](PQ-09-10-receipt-scenarios.md), [verdict closure map](PQ-09-10-verdict-closure-map.md), [ordering decisions](PQ-09-10-ordering-decisions.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [PQ-17/20 verdict review](../archive/QualificationTrustPlan/PQ-17-20-verdict-review.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md), [Studio](../RepairPlan/handoff-studio.md), [Studio roadmap](../handoff-studio.md) handoffs. These are design references only.
 
 ## Model comparison
 

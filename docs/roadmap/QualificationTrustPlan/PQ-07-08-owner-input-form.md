@@ -10,13 +10,13 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c`.
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062`.
-- [Owner input sequence v2](PQ-07-08-owner-input-sequence.md), [sequence review](PQ-07-08-sequence-review.md), [pin decision status](PQ-07-08-pin-decision-status.md), [pin owner decisions](PQ-07-08-pin-owner-decisions.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
+- [Owner input sequence v2](PQ-07-08-owner-input-sequence.md), [sequence review](../archive/QualificationTrustPlan/PQ-07-08-sequence-review.md), [pin decision status](PQ-07-08-pin-decision-status.md), [pin owner decisions](PQ-07-08-pin-owner-decisions.md), and current [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoffs (F18/ST07 and F16).
 
 These documents/handoffs contain uncommitted content; the HEAD values do not freeze those bytes. The base transport contract header is older than current handoff revisions (Core `fb14dc8…`, HB `add92ff…`, Studio `5f5e585…`); its ACK note cites Studio `76ffca4…`. F18/ST07 says the approved transport tuple and producer receipt are absent; F16 says Host owns the immutable ExpectedContext/receipt source and same-attempt authority, whose inputs are still needed.
 
-**Revision note v2:** incorporates R1–R4 from [owner form completeness review](PQ-07-08-owner-form-review.md): stage 0 has only a non-readiness intake disposition; signer algorithm allowlist approval is captured as external evidence; pin-selection binding is explicitly a versioned deployment artifact reference and not an evidence ID; CA and Deployment D5 approvals have separate fields. All fields remain blank and all D1–D6 states remain Proposed.
+**Revision note v2:** incorporates R1–R4 from [owner form completeness review](../archive/QualificationTrustPlan/PQ-07-08-owner-form-review.md): stage 0 has only a non-readiness intake disposition; signer algorithm allowlist approval is captured as external evidence; pin-selection binding is explicitly a versioned deployment artifact reference and not an evidence ID; CA and Deployment D5 approvals have separate fields. All fields remain blank and all D1–D6 states remain Proposed.
 
-**Revision note v3:** the allowlist-to-PQ-02 evidence-reference link is unresolved after reader-first review. `PQ02-EV-SIGNER-REFERENCE` records a signer's approved algorithm/key reference, while `PQ02-EV-REGISTRY-REFS` names schema-registry records; the reviewed contracts do not explicitly map either slot to the exact allowlist artifact, its approval/signature and custody. No slot is selected by inference. See [PQ-07/08 algorithm link review](PQ-07-08-algorithm-link-review.md).
+**Revision note v3:** the allowlist-to-PQ-02 evidence-reference link is unresolved after reader-first review. `PQ02-EV-SIGNER-REFERENCE` records a signer's approved algorithm/key reference, while `PQ02-EV-REGISTRY-REFS` names schema-registry records; the reviewed contracts do not explicitly map either slot to the exact allowlist artifact, its approval/signature and custody. No slot is selected by inference. See [PQ-07/08 algorithm link review](../archive/QualificationTrustPlan/PQ-07-08-algorithm-link-review.md).
 
 ## How to fill this form
 

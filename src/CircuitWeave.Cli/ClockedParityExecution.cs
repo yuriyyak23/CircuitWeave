@@ -103,7 +103,7 @@ public sealed partial class CSharpHlsCompileService
         var approved = host.Approved;
         var export = CpuWindowInspectCommand.ReadPinnedJson(exportPath, approved.ExportSha256, 8 * 1024 * 1024, token);
         var expected = CpuWindowInspectCommand.ReadPinnedJson(expectationsPath, approved.ExpectedSha256, 8 * 1024 * 1024, token);
-        var inputs = ClockedParityCommand.Open(export, approved.ExportSha256, expected);
+        var inputs = ClockedParityCommand.Open(export, approved.ExportSha256, expected, token);
         token.ThrowIfCancellationRequested();
         byte[] bytes = ClockedParityReceipt.Seal(result, host, hostProfileSha256, inputs);
         token.ThrowIfCancellationRequested();
@@ -123,7 +123,7 @@ public sealed partial class CSharpHlsCompileService
 
         byte[] exportBytes = CpuWindowInspectCommand.ReadPinnedJson(exportPath, approved.ExportSha256, 8 * 1024 * 1024, token);
         byte[] expectations = CpuWindowInspectCommand.ReadPinnedJson(expectationsPath, approved.ExpectedSha256, 8 * 1024 * 1024, token);
-        var pair = ClockedParityCommand.Open(exportBytes, approved.ExportSha256, expectations);
+        var pair = ClockedParityCommand.Open(exportBytes, approved.ExportSha256, expectations, token);
         var (plan, scenario) = ClockedParityExecution.Bind(pair, approved.ExportSha256, approved.ExpectedSha256);
         if (plan != approved)
             throw new InvalidDataException("FG14-CLOCKED-PLAN: Reopened pair differs from the approved plan.");

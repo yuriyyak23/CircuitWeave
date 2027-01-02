@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using CircuitWeave.Verification.External;
 using CircuitWeave.Verification.External.Simulation;
 
@@ -12,8 +11,6 @@ internal static class GuardedRamBankVcd
 {
     private sealed record Map(string Schema, string PlanSha256, int Bank, Dictionary<string, Side> Sides);
     private sealed record Side(string RtlSha256, string[] Cells);
-    private static readonly Regex Timescale = new(@"\$timescale\s+1\s*ps\s+\$end",
-        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static InvalidDataException Refuse(string reason) => new("FG14-GUARDED-BANK-VCD: " + reason);
 
     internal static Dictionary<string, int> Verify(IReadOnlyDictionary<string, string> options,
@@ -59,13 +56,7 @@ internal static class GuardedRamBankVcd
     private static byte[][] Read(byte[] wave, ExternalSimulationScenario scenario, string[] paths,
         IReadOnlyList<ExternalSimulationSample> captured, string side, CancellationToken token)
     {
-        string text = new UTF8Encoding(false, true).GetString(wave);
-        const string endMarker = "$enddefinitions $end";
-        int end = text.IndexOf(endMarker, StringComparison.Ordinal);
-        if (end < 0) throw Refuse($"Missing declaration terminator for {side}.");
-        string header = text[..end];
-        if (Timescale.Matches(header).Count != 1)
-            throw Refuse($"Expected a 1 ps timescale for {side}.");
+        using var lines = new StringReader(new UTF8Encoding(false, true).GetString(wave));
 
         string clock = scenario.ClockedPair!.ClockPort;
         var wanted = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -81,25 +72,33 @@ internal static class GuardedRamBankVcd
         var found = new HashSet<string>(StringComparer.Ordinal);
         var symbols = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var scopes = new List<string>();
-        foreach (string line in header.Split('\n'))
+        bool hasTimescale = false;
+        while (true)
         {
             token.ThrowIfCancellationRequested();
-            string trimmed = line.Trim();
-            if (trimmed.StartsWith("$scope ", StringComparison.Ordinal))
+            var fields = Fields(lines.ReadLine() ?? throw Refuse($"Missing declaration terminator for {side}."));
+            if (fields.Length == 0) continue;
+            if (fields is ["$enddefinitions", "$end"]) break;
+            if (fields[0] is "$date" or "$version" or "$comment" or "$timescale")
             {
-                var fields = Fields(trimmed);
+                bool timing = fields[0] == "$timescale";
+                if (timing && hasTimescale) throw Refuse($"Duplicate timescale for {side}.");
+                ReadMetadata(lines, fields, timing, side, token);
+                hasTimescale |= timing;
+            }
+            else if (fields[0] == "$scope")
+            {
                 if (fields.Length != 4 || fields[^1] != "$end" || scopes.Count >= 64 ||
                     fields[2].Contains('/')) throw Refuse($"Invalid VCD scope for {side}.");
                 scopes.Add(fields[2]);
             }
-            else if (trimmed == "$upscope $end")
+            else if (fields is ["$upscope", "$end"])
             {
                 if (scopes.Count == 0) throw Refuse($"Unbalanced VCD scope for {side}.");
                 scopes.RemoveAt(scopes.Count - 1);
             }
-            else if (trimmed.StartsWith("$var ", StringComparison.Ordinal))
+            else if (fields[0] == "$var")
             {
-                var fields = Fields(trimmed);
                 if (fields.Length is not (6 or 7) || fields[^1] != "$end" || fields[4].Contains('/'))
                     throw Refuse($"Invalid signal declaration for {side}.");
                 string path = string.Join('/', scopes) + "/" + fields[4];
@@ -122,14 +121,44 @@ internal static class GuardedRamBankVcd
                     throw Refuse($"Incompatible signal alias for {side}, {path}.");
                 aliases.Add(index);
             }
+            else throw Refuse($"Unsupported VCD header directive for {side}.");
         }
+        if (!hasTimescale) throw Refuse($"Missing 1 ps timescale for {side}.");
         if (scopes.Count != 0 || found.Count != wanted.Count)
             throw Refuse($"Missing top-level port or selected Q declaration for {side}.");
-        return ReadValues(text[(end + endMarker.Length)..], scenario, captured,
+        return ReadValues(lines, scenario, captured,
             symbols, widths, outputs, inputs, paths.Length, side, token);
     }
 
-    private static byte[][] ReadValues(string body, ExternalSimulationScenario scenario,
+    // Metadata can span several lines. Never interpret text in a comment,
+    // date or version as a declaration of a mapped cell or the time base.
+    private static void ReadMetadata(StringReader lines, string[] fields, bool timing, string side,
+        CancellationToken token)
+    {
+        int first = 1;
+        var scale = new List<string>(2);
+        while (true)
+        {
+            for (int i = first; i < fields.Length; i++)
+            {
+                if (fields[i] == "$end")
+                {
+                    if (i != fields.Length - 1) throw Refuse($"Unexpected tokens after metadata for {side}.");
+                    if (timing && scale is not (["1ps"] or ["1", "ps"]))
+                        throw Refuse($"Expected a 1 ps timescale for {side}.");
+                    return;
+                }
+                if (!timing) continue;
+                if (scale.Count == 2) throw Refuse($"Invalid timescale for {side}.");
+                scale.Add(fields[i]);
+            }
+            token.ThrowIfCancellationRequested();
+            fields = Fields(lines.ReadLine() ?? throw Refuse($"Unterminated metadata for {side}."));
+            first = 0;
+        }
+    }
+
+    private static byte[][] ReadValues(StringReader lines, ExternalSimulationScenario scenario,
         IReadOnlyList<ExternalSimulationSample> captured, Dictionary<string, List<int>> symbols,
         int[] widths, ExternalSimulationPort[] outputs, ExternalSimulationPort[] inputs,
         int cells, string side, CancellationToken token)
@@ -175,7 +204,6 @@ internal static class GuardedRamBankVcd
             snapshots[index / 2] = state;
         }
 
-        using var lines = new StringReader(body);
         while (lines.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();

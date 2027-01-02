@@ -8,7 +8,7 @@
 
 CircuitWeave Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HybridCPU Compilers HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062` from the fresh handoff. Core has other local modifications and concurrent QualificationTrustPlan files; HB has no reported working changes. They are preserved.
 
-Exact inputs: [PQ-09 capture checklist](PQ-09-capture-checklist.md) including the 2026-12-27 refresh; [PQ-10 observer contract](PQ-10-observer-contract.md) including v1.1 appendix; [phase 03 deployment/capture](03-deployment-capture.md); [Core reader recheck](PQ-09-10-reader-recheck.md); current Core/HB and Studio handoff tails. These are design/source references, not captured evidence.
+Exact inputs: [PQ-09 capture checklist](PQ-09-capture-checklist.md) including the 2026-12-27 refresh; [PQ-10 observer contract](PQ-10-observer-contract.md) including v1.1 appendix; [phase 03 deployment/capture](03-deployment-capture.md); [Core reader recheck](../archive/QualificationTrustPlan/PQ-09-10-reader-recheck.md); current Core/HB and Studio handoff tails. These are design/source references, not captured evidence.
 
 ## Coverage mapping
 

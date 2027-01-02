@@ -100,6 +100,16 @@ public sealed partial class CSharpHlsCompileService
 
         var first = Inspect(dedicated, expected.Dedicated, a.Flow, a.Profile);
         var second = Inspect(shared, expected.Shared, b.Flow, b.Profile);
+        if (first.Metrics is not null && second.Metrics is not null)
+        {
+            // A distinct aggregate report digest does not establish that the
+            // underlying stage invocations were distinct on the two variants.
+            var dedicatedInvocations = dedicated.Chain!.Stages
+                .Select(stage => stage.Audit.InputSha256).ToHashSet(StringComparer.Ordinal);
+            if (shared.Chain!.Stages.Any(stage => dedicatedInvocations.Contains(stage.Audit.InputSha256)))
+                throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-PAIR",
+                    "The two physical reports reuse a stage invocation identity.");
+        }
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         Sky130HdPhysicalMetrics? delta = first.Metrics is { } x && second.Metrics is { } y
             ? new(y.AreaUm2 - x.AreaUm2, y.PowerMw - x.PowerMw,

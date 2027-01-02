@@ -29,9 +29,11 @@ internal static class ClockedParityCommand
     internal sealed record Inputs(JsonElement Export, Guid Invocation, HwModule Module, string Clock,
         string Reset, JsonElement Edges, Dictionary<string, int> InputWidths, ClockedParityRegister[] Outputs);
 
-    internal static Inputs Open(byte[] exportBytes, string exportPin, byte[] expectations)
+    internal static Inputs Open(byte[] exportBytes, string exportPin, byte[] expectations, CancellationToken token = default)
     {
         JsonElement export = JsonSerializer.Deserialize<JsonElement>(exportBytes, Strict);
+        if (FixedPointParity.IsExport(export))
+            return FixedPointParity.Open(export, expectations, token);
         return Open(export, ClockedParityExport.Open(export), exportPin, expectations);
     }
 
@@ -88,6 +90,8 @@ internal static class ClockedParityCommand
                     JsonSerializerOptions.Web));
                 return 0;
             }
+            if (FixedPointParity.IsExport(pair.Export))
+                throw new InvalidDataException("Fixed-point parity requires an audited paired receipt.");
             string simulator = options["--simulator-sha256"];
             if (!ExternalSimulationDigests.IsSha256(simulator))
                 throw new InvalidDataException("Expected a lowercase simulator SHA-256.");

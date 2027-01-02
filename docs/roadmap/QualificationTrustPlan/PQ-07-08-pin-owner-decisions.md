@@ -10,7 +10,7 @@
 - Core HEAD: `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`.
 - HB HEAD: `9b71dd854d34f220998249558c5d5509a8cdf93c`.
 - Studio HEAD: `76ffca4459ac417b072cc06288601538a0dad062`.
-- [QualificationTrustPlan queue](README.md), [PQ-07/08 two-sided pin path review](PQ-07-08-pin-path-review.md), [PQ-07/08 pin-to-verdict join review](PQ-07-08-pin-verdict-join.md), [PQ-07/08 server pin receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), [PQ-07/08 reader contract](PQ-07-08-reader-contract.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and [PQ-18 owner decisions](PQ-18-owner-decisions.md).
+- [QualificationTrustPlan queue](README.md), [PQ-07/08 two-sided pin path review](../archive/QualificationTrustPlan/PQ-07-08-pin-path-review.md), [PQ-07/08 pin-to-verdict join review](PQ-07-08-pin-verdict-join.md), [PQ-07/08 server pin receipt proposal](PQ-07-08-server-pin-receipt-proposal.md), [PQ-07/08 reader contract](PQ-07-08-reader-contract.md), [PQ-02 external-input register](PQ-02-external-input-register.md), and [PQ-18 owner decisions](PQ-18-owner-decisions.md).
 - Current [Core/HB handoff](../RepairPlan/handoff-core-hb.md) and [Studio handoff](../RepairPlan/handoff-studio.md), including F18/ST07 and F16 context entries.
 
 The referenced planning files and handoffs contain uncommitted content; the HEAD values identify repository revisions and do not freeze those bytes. The reader contract's revision header predates the current handoff revisions. Its client-leaf statement is treated here as a document assertion only, not a current source or live-session result. No production source, WinUI project or transitive graph was inspected.

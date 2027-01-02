@@ -270,6 +270,35 @@ internal static partial class OwnedConstantLookup
         return constant.HasValue;
     }
 
+    private static bool TryLocalMaskedIndex(IInvocationOperation call, CancellationToken token,
+        out IBinaryOperation expression)
+    {
+        expression = null!;
+        if (call.SemanticModel is not { } model ||
+            call.Arguments is not [{ ArgumentKind: ArgumentKind.Explicit }] ||
+            !ImmediateStaticDelegate.TryResolveDirectLocal(call, out var method) ||
+            method.ReturnType.SpecialType != SpecialType.System_Int32 ||
+            method.Parameters is not [{ Type.SpecialType: SpecialType.System_Int32 } parameter] ||
+            !SymbolEqualityComparer.Default.Equals(model.Compilation.Assembly, method.ContainingAssembly) ||
+            ImmediateStaticDelegate.GetOwnedBody(model, method.DeclaringSyntaxReferences[0].GetSyntax(token), token)
+                is not { } body ||
+            OwnedScalarExpressions.ReturnedValue(body) is not { } result ||
+            Unwrap(result) is not IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                  Type.SpecialType: SpecialType.System_Int32 } mask)
+            return false;
+
+        static bool Matches(IOperation value, IOperation bits, IParameterSymbol formal) =>
+            Unwrap(value) is IParameterReferenceOperation reference &&
+            SymbolEqualityComparer.Default.Equals(reference.Parameter, formal) &&
+            bits.ConstantValue is { HasValue: true, Value: int literal } && literal >= 0;
+
+        if (!Matches(mask.LeftOperand, mask.RightOperand, parameter) &&
+            !Matches(mask.RightOperand, mask.LeftOperand, parameter)) return false;
+        expression = mask;
+        return true;
+    }
+
     private static bool TryIndexRange(IOperation operation,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, ref int budget,
         CancellationToken token, out (BigInteger Min, BigInteger Max) range, int depth = 0, bool correlate = true)
@@ -312,6 +341,13 @@ internal static partial class OwnedConstantLookup
         }
         if (TryBoundedShapeRange(operation, ref budget, token, out range, depth, correlate))
             return true;
+        if (operation is IInvocationOperation invocation &&
+            TryLocalMaskedIndex(invocation, token, out var maskExpression))
+        {
+            // Prove the result for every value of the formal. The actual
+            // argument and the call are still lowered at the original site.
+            return TryIndexRange(maskExpression, null, ref budget, token, out range, depth + 1, correlate: false);
+        }
         if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus,
                 OperatorMethod: null, IsLifted: false, Type: { } unaryType, Operand: { } operand } &&
             SymbolEqualityComparer.Default.Equals(operand.Type, unaryType) &&
