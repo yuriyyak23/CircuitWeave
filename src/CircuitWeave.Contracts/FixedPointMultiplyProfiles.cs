@@ -15,18 +15,21 @@ public static class FixedPointMultiplyProfiles
     public const string SignedQ15FloorSaturate = "signed16-q15-floor-saturate";
     public const string SignedFloorSaturate = "signed16-floor-saturate";
     public const string UnsignedFloorSaturate = "unsigned16-floor-saturate";
+    public const string UnsignedCeilingSaturate = "unsigned16-ceiling-saturate";
 
     public static bool IsSupported(string? profile, int fraction) => profile switch
     {
         SignedFloorWrap or SignedTowardZeroWrap or SignedNearestTiesPositiveWrap or
             SignedNearestTiesEvenWrap or SignedCeilingWrap => fraction is >= 1 and <= 15,
         UnsignedFloorWrap or UnsignedNearestHalfUpWrap or UnsignedNearestTiesEvenWrap or
-            UnsignedFloorSaturate or UnsignedCeilingWrap => fraction is >= 1 and <= 16,
+            UnsignedFloorSaturate or UnsignedCeilingWrap or UnsignedCeilingSaturate => fraction is >= 1 and <= 16,
         SignedQ15FloorSaturate => fraction == 15,
         SignedFloorSaturate => fraction is >= 1 and <= 15,
         _ => false
     };
 
-    public static bool IsSaturating(string? profile) => profile is SignedQ15FloorSaturate or SignedFloorSaturate or UnsignedFloorSaturate;
-    public static bool IsCeiling(string? profile) => profile is SignedCeilingWrap or UnsignedCeilingWrap;
+    public static bool IsUnsignedSaturating(string? profile) => profile is UnsignedFloorSaturate or UnsignedCeilingSaturate;
+    public static bool IsSaturating(string? profile) =>
+        profile is SignedQ15FloorSaturate or SignedFloorSaturate || IsUnsignedSaturating(profile);
+    public static bool IsCeiling(string? profile) => profile is SignedCeilingWrap or UnsignedCeilingWrap or UnsignedCeilingSaturate;
 }

@@ -50,7 +50,7 @@ public static class FixedPointMultiplyProfile
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool saturate = profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
         bool clamp = profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
-        bool unsignedClamp = profile == FixedPointMultiplyProfiles.UnsignedFloorSaturate;
+        bool unsignedClamp = FixedPointMultiplyProfiles.IsUnsignedSaturating(profile);
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             graph.Roots.Length != 1 || graph.Sources.Length != 1 || graph.Sources[0] is not { Projection: { } p, Candidate: { } design } ||
             design.Modules is not [var module])
@@ -60,9 +60,11 @@ public static class FixedPointMultiplyProfile
         string multiply = $"Multiply:{wide}({wide},{wide})";
         string shift = $"ShiftRight:{wide}({wide},int)";
         string truncate = $"Convert.Truncate:{narrow}({wide})";
-        if (p.Operations.Count != (tiesEven || clamp ? 9 : saturate || unsignedClamp ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
+        if (p.Operations.Count != (tiesEven || clamp ? 9 : unsignedClamp ? (biasedRounding ? 8 : 7) :
+            saturate ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
             throw Refuse("Unexpected fixed-point operation count.");
-        var shr = p.Operations[saturate || clamp || unsignedClamp ? 3 : p.Operations.Count - 2];
+        int shiftIndex = saturate || clamp || unsignedClamp ? (biasedRounding ? 4 : 3) : p.Operations.Count - 2;
+        var shr = p.Operations[shiftIndex];
         if (p.Operations is not [var a, var b, var mul, .., var trunc] ||
             a.Signature != widen || b.Signature != widen || mul.Signature != multiply || shr.Signature != shift ||
             trunc.Signature != truncate || a.OperandValueIds is not [var av] || b.OperandValueIds is not [var bv] ||
@@ -137,8 +139,8 @@ public static class FixedPointMultiplyProfile
         }
         if (unsignedClamp)
         {
-            var compare = p.Operations[4];
-            var select = p.Operations[5];
+            var compare = p.Operations[shiftIndex + 1];
+            var select = p.Operations[shiftIndex + 2];
             if (compare.Signature != "GreaterThan:bool(uint,uint)" ||
                 compare.OperandValueIds is not [var subject, var limit] || subject != shr.ResultValueId ||
                 select.Signature != "Select:uint(bool,uint,uint)" ||
@@ -194,7 +196,7 @@ public static class FixedPointMultiplyProfile
 
     private static bool IsSigned(string profile) => profile is not (FixedPointMultiplyProfiles.UnsignedFloorWrap or
         FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or FixedPointMultiplyProfiles.UnsignedNearestTiesEvenWrap or
-        FixedPointMultiplyProfiles.UnsignedFloorSaturate or FixedPointMultiplyProfiles.UnsignedCeilingWrap);
+        FixedPointMultiplyProfiles.UnsignedCeilingWrap) && !FixedPointMultiplyProfiles.IsUnsignedSaturating(profile);
 
     private static void CheckLogic(HwModule module, string[] ids, string[] inputs, string output,
         FixedPointMultiplyAdmission admission, FixedBindingReport? physical, CancellationToken token)
@@ -297,8 +299,9 @@ public static class FixedPointMultiplyProfile
         }
         bool saturate = admission.Profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
         bool clamp = admission.Profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
-        bool unsignedClamp = admission.Profile == FixedPointMultiplyProfiles.UnsignedFloorSaturate;
-        CheckShift(ids[saturate || clamp || unsignedClamp ? 3 : ids.Length - 2], dividend, admission.ShiftCount, admission.Fraction);
+        bool unsignedClamp = FixedPointMultiplyProfiles.IsUnsignedSaturating(admission.Profile);
+        int shiftIndex = saturate || clamp || unsignedClamp ? (admission.RoundingBias is null ? 3 : 4) : ids.Length - 2;
+        CheckShift(ids[shiftIndex], dividend, admission.ShiftCount, admission.Fraction);
         if (saturate)
         {
             var compare = Op(ids[4], "eq", new HwBitVectorType(1), 2);
@@ -326,9 +329,10 @@ public static class FixedPointMultiplyProfile
         }
         if (unsignedClamp)
         {
-            var compare = Op(ids[4], "lt_unsigned", new HwBitVectorType(1), 2);
-            var select = Op(ids[5], "mux", wide, 3);
-            if (Arg(compare, 1) != ids[3] || Arg(select, 0) != ids[4] || Arg(select, 2) != ids[3])
+            string shifted = ids[shiftIndex];
+            var compare = Op(ids[shiftIndex + 1], "lt_unsigned", new HwBitVectorType(1), 2);
+            var select = Op(ids[shiftIndex + 2], "mux", wide, 3);
+            if (Arg(compare, 1) != shifted || Arg(select, 0) != compare.Id || Arg(select, 2) != shifted)
                 throw Refuse("Unsigned saturation comparison or select wiring differs.");
             CheckConstant(Arg(compare, 0), ushort.MaxValue, wide);
             CheckConstant(Arg(select, 1), ushort.MaxValue, wide);

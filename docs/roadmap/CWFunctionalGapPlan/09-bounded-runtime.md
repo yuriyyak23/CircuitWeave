@@ -2,59 +2,35 @@
 
 <a id="fg-15--immediate-static-delegate-v1"></a><a id="fg-15--immediate-static-local-delegate"></a><a id="fg-15--direct-static-local-helper"></a><a id="fg-15--static-local-sibling-graph"></a><a id="fg-15--immediate-sibling-delegate"></a>
 
-## FG-15 · Закрытые scalar helpers и static local graph
+## FG-15/02 · Exact static helpers and immediate delegates
 
-Roslyn допускает exact source-owned scalar helpers в пределах одной Compilation. Аргументы lowerятся в исходном порядке и связываются по ordinal. Для immediate static delegate допускается точный target с одним source declaration, scalar value parameters и scalar result. Статическая локальная функция должна быть в верхнем блоке обычного метода, без capture. Прямые sibling calls разрешены только внутри этого же lexical owner и source tree.
+`csharp-hls produce` допускает source-owned scalar helpers одной Compilation и immediate static method group с точной сигнатурой. Static local functions объявляются в верхнем блоке одного метода; достижимые sibling calls, включая immediate delegate, ограничены 32 методами и 16 384 операциями. Closure отклоняет рекурсию, capture, escape, сохранённый delegate, dynamic dispatch и неподтверждённые calls. Project graph остаётся вне профиля. `pipeline qualified-candidate` использует тот же pinned source closure.
 
-Closure проходит только достижимые local targets. Он отклоняет dynamic dispatch, рекурсию, вложенные owners, захват, сохранение или escape method group и неподтверждённые calls. Граф sibling helpers ограничен 32 методами и 16 384 операциями. Обычный потребитель — csharp-hls produce. Независимый pipeline qualified-candidate использует тот же pinned source closure. Project graph и runtime delegate dispatch остаются вне профиля.
+[Immediate delegate](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1) · [Capture review](../../TEST_TODO.md#fg-15--immediate-static-delegate-capture-review) · [Static local delegate](../../TEST_TODO.md#fg-15--immediate-static-local-delegate) · [Direct local helper](../../TEST_TODO.md#fg-15--direct-static-local-helper) · [Sibling graph](../../TEST_TODO.md#fg-15--static-local-sibling-graph) · [Sibling delegate](../../TEST_TODO.md#fg-15--immediate-sibling-delegate)
 
-Статическая локальная функция A может непосредственно вызвать соседнюю B через делегат, например `((Func<int,int>)B)(x)`. Обе функции должны быть объявлены в верхнем блоке одного метода. Прямой вызов и вызов через делегат используют общую проверку символа вызывающей функции и дерева исходника. Сохранение делегата, рекурсия и захват переменных отклоняются.  [Immediate sibling delegate](../../TEST_TODO.md#fg-15--immediate-sibling-delegate)
+<a id="fg-15--cfg-static-local-source-model"></a><a id="fg-15o14--immediate-delegate-identity-conversion"></a><a id="fg-15--captured-static-delegate-exact-arguments"></a>
 
-<a id="fg-15--cfg-static-local-source-model"></a>
+### Source and CFG binding
 
-Для CFG-lowering builder передаёт validated source `SemanticModel` в scalar lowerer. Если CFG `IInvocationOperation` не содержит модели, immediate-delegate и direct-static-local resolvers повторно получают operation по точному source syntax, сравнивают target method с CFG target и только затем выполняют прежние owner/declaration checks. Подписи параметров, static/capture-free профиль, запреты escape и ref/out не меняются.  [Очередь](../../TEST_TODO.md#fg-15--cfg-static-local-source-model)
+Identity conversion допускается только для того же freshly created delegate type. Source resolver, verifier и lowering сверяют точный target и Invoke. CFG восстанавливает source operation по syntax и сохраняет receiver metadata лишь при одинаковой definition на всех предшественниках. Scalar и receiver capture IDs не пересекаются, общий лимит 64. Target signature и invocation site проверяются до использования текущих CFG arguments. Delegate value и scalar phi для receiver не выпускаются.
 
-<a id="fg-15o14--immediate-delegate-identity-conversion"></a>
+[CFG builder](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs) · [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [CFG source model](../../TEST_TODO.md#fg-15--cfg-static-local-source-model) · [Identity conversion](../../TEST_TODO.md#fg-15o14--immediate-delegate-identity-conversion) · [Captured arguments](../../TEST_TODO.md#fg-15--captured-static-delegate-exact-arguments)
 
-Immediate static method-group calls accept an explicit built-in identity conversion when it keeps the exact same delegate type around the freshly created delegate. Direct invocation and `.Invoke` use the shared resolver, source-closure walk, independent verifier and existing BIR lowering path. Non-identity or user-defined conversions, ref/out arguments, captures, stored delegates and escape remain refused. Dynamic delegate selection remains open. SourceReviewed, Release CLI BuildConfirmed,  Independent CLR assertions and runner are tracked in the [O14 queue](../../TEST_TODO.md#fg-15o14--immediate-delegate-identity-conversion).
+<a id="fg-15o14--delegate-literal-default"></a><a id="fg-15o14--direct-local-literal-default"></a><a id="fg-15--typed-optional-default"></a><a id="fg-15--user-conversion-arguments"></a><a id="fg-15--parenthesized-user-conversion"></a>
 
-For an immediate call whose scalar arguments introduce CFG branches, the builder can retain the exact static method group as receiver metadata. It checks the source invocation and delegate type and keeps a capture at a merge only when every predecessor carries the same definition. Lowering checks the invocation site and target signature, then uses the existing argument values and parameter ordinals. No delegate value or scalar phi is emitted for the receiver. The resolver searches invocation ancestors including the syntax node itself and compares the source method-reference tree and span. At joins, scalar and receiver capture IDs must be disjoint and their combined count must stay within 64. Stored delegates and dynamic selection remain outside the profile.  Check branching arguments against an independent CLR oracle and reject mismatched invocation sites or receiver definitions. [CFG builder](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs) · [Receiver resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [O14 queue](../../TEST_TODO.md#fg-15o14--immediate-delegate-identity-conversion).
+### Arguments and refusal
 
-SourceReviewed, Release CLI BuildConfirmed. Runtime, RTL и внешнее исполнение NotRun. Владелец CPU предоставляет pinned source request и независимые expectations; Host/Linux предоставляет approved tools и capture для внешней проверки.
+Explicit arguments вычисляются в source order и связываются по ordinal. Omitted scalar default допускается для exact immediate delegate по контракту Invoke или direct static local helper по его сигнатуре. Literal/typed default должен совпадать с explicit default формального параметра без атрибутов. Обычный direct helper с omitted default, caller-info, params и ref/out остаются вне допуска. User-defined conversion отклоняется также под скобками; checked narrowing требует существующего range proof с ownedExpressions.
 
-<a id="fg-15o14--delegate-literal-default"></a>
+SourceReviewed, Release CLI BuildConfirmed, acceptance и runtime NotRun. Kernel и Verification предоставляют pinned source и независимый CLR/BIR oracle для named/reordered, branching и omitted arguments; Host/Linux — captures. Следующий результат — сверить значения и порядок, отказ при изменённом target, default или user conversion.
 
-### FG-15/O14 · Literal default on immediate delegate invocation
-
-Для exact immediate static delegate допускается compiler-synthesized implicit `DefaultValue` только когда его литерал имеет тот же scalar type, что и формальный параметр `Invoke`, равен явно заданному default этого параметра и параметр не имеет атрибутов. Явные аргументы по-прежнему вычисляются в source order и связываются с target по ordinal; receiver должен оставаться точным static method group. Пример: `delegate int D(int left, int right, int bias = 7); static int Mix(int a, int b, int z = 99) => a - b + z; ((D)Mix).Invoke(right: y, left: flag ? x : 0)` передаёт `bias = 7` из контракта делегата. Caller-info, `params` и сохранённые delegates остаются вне допуска.  Следующий результат — независимый CLR oracle для named/reordered аргументов и cast/default, с отказами на несовпадающий тип/значение default и attributes. [O14 queue](../../TEST_TODO.md#fg-15o14--delegate-literal-default).
-
-<a id="fg-15o14--direct-local-literal-default"></a>
-
-Тот же `IsLiteralDefaultArgument` допускает omitted default для точного direct static local helper и immediate delegate. Обычный direct helper с omitted default получает отказ. Порядок явных аргументов и привязка к ordinal сохраняются. Проверка диапазона для checked narrowing использует более узкий диапазон helper только при наличии `ownedExpressions` и существующего доказательства. При отсутствии доказательства возможен консервативный отказ.  [O14 queue](../../TEST_TODO.md#fg-15o14--direct-local-literal-default).
-
-[Immediate delegate](../../TEST_TODO.md#fg-15--immediate-static-delegate-v1) · [Capture review](../../TEST_TODO.md#fg-15--immediate-static-delegate-capture-review) · [Static local delegate](../../TEST_TODO.md#fg-15--immediate-static-local-delegate) · [Direct local helper](../../TEST_TODO.md#fg-15--direct-static-local-helper) · [Sibling graph](../../TEST_TODO.md#fg-15--static-local-sibling-graph)
-
-<a id="fg-15--user-conversion-arguments"></a>
-
-### FG-15/02 · User conversion arguments
-
-Exact argument binding для immediate delegate и direct static local helper отклоняет user-defined conversion в In/OutConversion и цепочке `IConversionOperation` значения. Roslyn может разместить преобразование в самом Value. Например, `((D)Mix).Invoke(box)` с `implicit operator int(Box)` получает отказ до lowering. Обычные scalar conversions сохраняют прежнюю проверку, source order и ordinal binding. Kernel и verification owners предоставляют независимый CLR oracle, Host — входы проверки. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Очередь](../../TEST_TODO.md#fg-15--user-conversion-arguments).
-
-<a id="fg-15--typed-optional-default"></a>
-
-### FG-15/02 · Typed optional default
-
-Для omitted scalar argument допускается Roslyn `IDefaultValueOperation` с непустой constant value, exact scalar type и совпадением с explicit default формального параметра без атрибутов. Прежний literal путь сохраняется. Source/CFG связывают значение по ordinal с Invoke или exact direct static local; caller-info, иной тип и user conversion отклоняются. Lowering выдаёт typed zero для default. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel и verification owners предоставляют независимый CLR oracle для named/branching и omitted default; Host — pinned inputs. [Очередь](../../TEST_TODO.md#fg-15--typed-optional-default).
-
-<a id="fg-15--captured-static-delegate-exact-arguments"></a>
-
-### FG-15/02 · Captured static delegate exact arguments
-
-При восстановлении immediate receiver из CFG capture resolver дополнительно сверяет return type с точным `Invoke` и проверяет каждый аргумент по той же сигнатуре, что source resolver. Сохраняются source order, ordinal binding, допустимые literal defaults и запрет escape. Несовпадающий тип, ordinal или неподдержанный default отклоняется до восстановления target.  Kernel owner предоставляет pinned source и независимый CLR oracle для named/reordered аргументов с ветвлением, Host — inputs для проверки отказов. [Resolver](../../../src/CircuitWeave.Frontend.Roslyn/ImmediateStaticDelegate.cs) · [Очередь](../../TEST_TODO.md#fg-15--captured-static-delegate-exact-arguments).
+[Delegate default](../../TEST_TODO.md#fg-15o14--delegate-literal-default) · [Direct local default](../../TEST_TODO.md#fg-15o14--direct-local-literal-default) · [Typed default](../../TEST_TODO.md#fg-15--typed-optional-default) · [User conversion](../../TEST_TODO.md#fg-15--user-conversion-arguments) · [Parenthesized conversion](../../TEST_TODO.md#fg-15--parenthesized-user-conversion)
 
 <a id="fg-16--fresh-bounded-zero-array-v1"></a><a id="fg-16--owned-local-bounded-zero-array-v1"></a><a id="fg-16--bounded-zero-array-shape-queries"></a><a id="fg-16--constant-empty-array-shape"></a><a id="fg-16--framework-empty-array-shape"></a><a id="fg-16--framework-empty-array-structured-helpers"></a><a id="fg-16--constant-zero-initialized-array"></a><a id="fg-16--initialized-sz-table-int64-shape"></a><a id="fg-16--initialized-rectangular-int64-shape"></a>
 
 ## FG-16 · Bounded array shape and scalar projection
+
+Профили формы — [fresh rectangular](#fg-16m02--fresh-bounded-rectangular-shape), [owned rectangular](#fg-16m02--owned-local-rectangular-shape), [checked bounded](#fg-16m02--checked-fresh-bounded-shape) и [checked constant](#fg-16m02--checked-fresh-constant-shape). Чтения — [fresh](#fg-16m02--fresh-rectangular-zero-read), [owned](#fg-16m02--owned-local-rectangular-zero-read), [correlated rectangular](#fg-16m02--correlated-rectangular-zero-read), [correlated mask](#fg-16--correlated-fresh-mask-read). Доказательства — [fresh shape](#fg-16--fresh-shape-index-range), [local shape](#fg-16--local-shape-index-range), [CFG index](#fg-16m02--cfg-source-owned-array-index-proof), [CFG dimensions](#fg-16m02--cfg-fresh-dimension-proof), [masked local index](#fg-1516--masked-local-index). [Owned initialized shape](#fg-16m02--owned-initialized-table-shape-range).
 
 Fresh and exact owned-local SZ arrays use a bounded scalar projection. A dynamic Int32 extent must be proven in 0..256. Shape queries include Length, LongLength, Rank, and exact System.Array dimension methods with supported constant Int32 axes. Length/GetLength return Int32, LongLength/GetLongLength return Int64, Rank is one, lower bound is zero, and upper bound is extent minus one. A local extent is captured once and reused in SSA. Fresh extent expressions are evaluated once per query.
 
@@ -152,6 +128,8 @@ An exact fresh rectangular array creation without an element initializer may als
 
 For CFG jagged reads and direct row shape queries, `IndexProofRead` can restore the source operation for proof only at the supported nested access depth of one row selection. It matches the outer access and coordinate spans/types, receiver type, and exact local/static-field symbol or fresh allocation source. `SameIndex` then sees the original stable selector expressions for paired row/column and from-end checks. `JaggedRows.Index` remains the current CFG operation, so `LowerJagged` and `LowerRowProperty` emit from actual CFG operands and preserve source evaluation order. A full captured receiver or a deeper nested access is outside this profile.  Next result is independent CLR/BIR replay for direct row shape and nested row reads, including same-selector arms, source/CFG mismatch and deeper-access refusal. [Proof](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Jagged admission](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.Jagged.cs) · [Lowering](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) · [Queue](../../TEST_TODO.md#fg-16m03--cfg-jagged-index-proof)
 
+<a id="fg-16m02--cfg-fresh-dimension-proof"></a>
+
 ## FG-16/M02 · CFG fresh dimension proof
 
 Для свежих SZ и прямоугольных массивов доказательство диапазона размера допускает запрос формы ранее объявленного локального массива. Если CFG не содержит SemanticModel, восстанавливаются исходные dimension expressions по точной аллокации, дереву, типу и span каждой оси. Lowering использует текущие CFG dimensions в исходном порядке.  [Очередь](../../TEST_TODO.md#fg-16m02--cfg-fresh-dimension-proof).
@@ -173,6 +151,12 @@ For CFG jagged reads and direct row shape queries, `IndexProofRead` can restore 
 ### FG-16 · Correlated fresh mask read
 
 Для свежего zero-initialized SZ массива разрешён read `(new int[(n & 3) + 1])[n & 3]`. Range proof требует одинаковый exact by-value Int32 formal и встроенную неотрицательную маску до 255 в extent и index. Extent равен masked value + 1, поэтому index всегда в пределах массива. Lowering вычисляет текущие extent и index в исходном порядке. Другие символы, маски, эффекты и превышение лимита остаются вне допуска. SourceReviewed, CLI Release BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимый CLR/BIR oracle и отрицательные пары. [Proof](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--correlated-fresh-mask-read).
+
+<a id="fg-16m02--correlated-rectangular-zero-read"></a>
+
+### FG-16/M02 · Correlated rectangular zero read
+
+Для свежего прямоугольного zero-initialized массива proof допускает по каждой оси константную пару extent/index либо одинаковый exact by-value Int32 formal и mask в extent `((n & mask) + 1)` и index `n & mask`. Общий объём не превышает 256. Lowering вычисляет размеры и текущие CFG indices в CLR порядке, возвращая typed zero без heap. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимый CLR/BIR oracle и отрицательные пары. [Proof](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16m02--correlated-rectangular-zero-read).
 
 <a id="fg-16m02--owned-initialized-table-shape-range"></a>
 

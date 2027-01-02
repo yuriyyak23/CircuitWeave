@@ -307,27 +307,50 @@ internal static partial class OwnedConstantLookup
         extent = null!;
         if (!TryFreshBoundedExtent(read.ArrayReference, token, out var candidate, out int minimumLength, sourceModel) ||
             !TryBoundedZeroIndex(read, minimumLength, token, sourceModel) &&
-            !TryCorrelatedFreshMaskIndex(read, candidate, sourceModel, token))
+            !TryCorrelatedFreshMaskIndices(read, sourceModel, token))
             return false;
         extent = candidate;
         return true;
     }
 
-    private static bool TryCorrelatedFreshMaskIndex(IArrayElementReferenceOperation read, IOperation extent,
+    private static bool TryCorrelatedFreshMaskIndices(IArrayElementReferenceOperation read,
         SemanticModel? sourceModel, CancellationToken token)
     {
-        if (read.Indices.Length != 1 || !IsZeroArrayValueRead(read) ||
-            Unwrap(read.ArrayReference) is not IArrayCreationOperation creation) return false;
-        IOperation proofExtent = DimensionProofOperands(creation, sourceModel, token)[0];
-        if (Unwrap(proofExtent) is not IBinaryOperation
+        if (!IsZeroArrayValueRead(read) || Unwrap(read.ArrayReference) is not IArrayCreationOperation creation)
+            return false;
+        var dimensions = DimensionProofOperands(creation, sourceModel, token);
+        var indices = IndexProofOperands(read, sourceModel, token);
+        if (dimensions.Length != indices.Length) return false;
+
+        // A sibling dimension or index must not mutate the formal between
+        // evaluating the allocation dimensions and evaluating the coordinates.
+        for (int axis = 0; axis < dimensions.Length; axis++)
+        {
+            token.ThrowIfCancellationRequested();
+            IOperation dimension = dimensions[axis], index = indices[axis];
+            if (dimension.Type?.SpecialType != SpecialType.System_Int32 ||
+                index.Type?.SpecialType != SpecialType.System_Int32)
+                return false;
+            if (dimension.ConstantValue is { HasValue: true, Value: int length } &&
+                index.ConstantValue is { HasValue: true, Value: int offset } &&
+                offset >= 0 && offset < length)
+                continue;
+            if (!MatchesMaskExtent(dimension, index)) return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesMaskExtent(IOperation extent, IOperation index)
+    {
+        if (Unwrap(extent) is not IBinaryOperation
             { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, IsLifted: false,
               Type.SpecialType: SpecialType.System_Int32 } addition) return false;
         IOperation left = Unwrap(addition.LeftOperand), right = Unwrap(addition.RightOperand);
         IOperation? mask = right.ConstantValue is { HasValue: true, Value: 1 } ? left :
             left.ConstantValue is { HasValue: true, Value: 1 } ? right : null;
         if (mask is null || !TryParameterMask(mask, out var extentParameter, out int extentMask) ||
-            extentMask > 255 || !TryParameterMask(IndexProofOperands(read, sourceModel, token)[0],
-                out var indexParameter, out int indexMask) || extentMask != indexMask ||
+            extentMask > 255 || !TryParameterMask(index, out var indexParameter, out int indexMask) ||
+            extentMask != indexMask ||
             !SymbolEqualityComparer.Default.Equals(extentParameter, indexParameter)) return false;
         // Both expressions read the same by-value Int32 formal and use the same
         // built-in mask. The extent is that value plus one, without overflow.
@@ -362,7 +385,8 @@ internal static partial class OwnedConstantLookup
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
             read.Indices.IsDefaultOrEmpty || !IsZeroArrayValueRead(read) ||
             !TryBoundedRectangularCreation(creation, token, ref indexBudget, out var minimumExtents, sourceModel) ||
-            !TryProveRectangularIndices(IndexProofOperands(read, sourceModel, token), minimumExtents, ref indexBudget, token))
+            (!TryProveRectangularIndices(IndexProofOperands(read, sourceModel, token), minimumExtents, ref indexBudget, token) &&
+             !TryCorrelatedFreshMaskIndices(read, sourceModel, token)))
             return false;
         extents = creation.DimensionSizes;
         return true;

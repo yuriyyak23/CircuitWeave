@@ -83,7 +83,7 @@ internal static partial class CpuWindowInspectCommand
                         CSharpHlsRequestReaderV2.MaxRequestBytes, token);
                     CpuWindowPhysicalAxes.RequireSameTarget(previous, snapshot, token);
                     RequireSameRetirements(previous, snapshot, "FG-CPU-WINDOW-COMPILATION", token);
-                    axisEvidence = CpuWindowCompilationAxes.Compare(change!, baselineRequest, candidateRequest, pins, expected, token);
+                    axisEvidence = CpuWindowCompilationAxes.Compare(change!, baselineRequest, candidateRequest, previous, snapshot, token);
                 }
                 else if (physicalAxis)
                     axisEvidence = CpuWindowPhysicalAxes.Compare(change!, previous, snapshot, token);

@@ -39,7 +39,7 @@ public static class FixedPointPipelineReplay
             FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
             FixedPointMultiplyProfiles.SignedCeilingWrap ||
             profile is FixedPointMultiplyProfiles.SignedQ15FloorSaturate or FixedPointMultiplyProfiles.SignedFloorSaturate;
-        bool unsignedSaturate = profile == FixedPointMultiplyProfiles.UnsignedFloorSaturate;
+        bool unsignedSaturate = FixedPointMultiplyProfiles.IsUnsignedSaturating(profile);
         bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);
         bool ceiling = FixedPointMultiplyProfiles.IsCeiling(profile);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;

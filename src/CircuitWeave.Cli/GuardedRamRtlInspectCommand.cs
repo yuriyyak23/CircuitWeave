@@ -179,7 +179,8 @@ internal static class GuardedRamRtlInspectCommand
                 simulation.DriverSha256 == artifacts.DriverSha256, "Scenario or generated artifact differs from its pin.");
             CheckSequence(scenario, vectors.Transactions, probe, token, stateProbe ? resetBank : null, intentProbe, calendar);
             if (calendar is not null)
-                coverage!.CheckSide(name, calendar.Path, calendar.Images, (scenario.Vectors.Count + 1) / 2);
+                coverage!.CheckSide(name, calendar.Path, calendar.ResetImage, calendar.Images,
+                    (scenario.Vectors.Count + 1) / 2);
             string work = host.Workspace + "/" + name;
             Require(IsNonRootLinuxPath(work + "/cw-ext03-00000000000000000000000000000000/cw_ext03_driver.py"), "Host path exceeds the approved Linux path budget.");
             return new(invocation, new ExternalSimulationRequest(simulation.RtlSha256, simulation.PlanSha256,
@@ -217,6 +218,7 @@ internal static class GuardedRamRtlInspectCommand
         private int enabledEdges;
         public List<GuardedRamProbeCoverage.Commit> Path { get; } = [];
         public List<int[][]> Images { get; } = [];
+        public int[][] ResetImage { get; }
 
         public ProbeCalendar(HwModule module, HwTransactionFsmInterface timing, GuardedRamWriteProbe wrapper)
         {
@@ -248,6 +250,7 @@ internal static class GuardedRamRtlInspectCommand
                 "Guarded replay requires shared synchronous register controls.");
             resetState = registers.ToDictionary(r => r.Id,
                 r => new HwScalarValue(r.Type, Convert.ToUInt64(r.Reset!.Value, 2)), StringComparer.Ordinal);
+            ResetImage = bankWrites.Snapshot(resetState);
             state = resetState;
         }
 

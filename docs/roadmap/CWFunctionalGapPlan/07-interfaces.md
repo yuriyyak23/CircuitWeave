@@ -1,5 +1,11 @@
 # Фаза 07 · Внешние интерфейсы, протоколы и DMA
 
+<a id="t29rw48--late-low-byte-response"></a>
+
+### T29/RW48 · Late low-byte response
+
+`late-low-response` пропускает ответ на сертифицированном due slot второго чтения STA. Повторный start с low byte оставляет fault sticky; disabled reset и новый fetch проверяются без high/store/retirement. Native/CIRCT reader сверяет принятые события и неизменный образ. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Нужны pinned CPU/SEM, календарь цели и независимые RAM/Host captures. [Фаза 03](03-cpu-schedule.md#t29rw48--late-low-byte-response) · [Очередь](../../TEST_TODO.md#t29rw48--late-low-byte-response).
+
 ## FG-12 · внешняя память, интерфейсные адаптеры и DMA
 
 C620. `prepare-cpu-rtl` подготавливает канонические векторы для обеих схем по закреплённому checkpoint. Профили охватывают запуск, первую запись, все границы и пропущенный старший байт. Host утверждает отдельные plan/clock/tool pins и custody до исполнения. EDA/runtime NotRun. [Очередь C620](../../TEST_TODO.md#c620--whole-cpu--rtl-plan-preparation)

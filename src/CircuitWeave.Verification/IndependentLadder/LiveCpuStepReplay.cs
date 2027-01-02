@@ -27,7 +27,8 @@ public static class LiveCpuStepReplay
     }
 
     public static bool SupportsBusProfile(string? profile) => profile is
-        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
+        "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-low-response"
+        or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
         or "reset-stale-fetch" or "store-stall" or "early-high-response" or "reset-before-store" or "reset-after-store";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
@@ -383,14 +384,17 @@ public static class LiveCpuStepReplay
                 }
                 if (valid)
                 {
-                    bool lateHigh = profile == "late-high-response" && staBranch && cycle == highSlot + latency;
-                    if (lateHigh)
-                        Require(reads.Count == 3 && reads[2].Address == unchecked((ushort)(pc + 2)) &&
-                            reads[2].Value == data && write is null,
-                            "The late response must correspond to the observed high-byte read before the store.");
+                    int lateOperand = !staBranch ? 0 :
+                        profile == "late-low-response" && cycle == lowSlot + latency ? 1 :
+                        profile == "late-high-response" && cycle == highSlot + latency ? 2 : 0;
+                    if (lateOperand != 0)
+                        Require(reads.Count == lateOperand + 1 &&
+                            reads[lateOperand].Address == unchecked((ushort)(pc + lateOperand)) &&
+                            reads[lateOperand].Value == data && write is null,
+                            "The late response must correspond to the observed operand read before the store.");
                     RequireResponseFault(0, data, i, cycle,
-                        lateHigh ? "late-high-response" : "missing-fetch-response", lateHigh || cycle == latency,
-                        lateHigh ? data : null);
+                        lateOperand != 0 ? profile! : "missing-fetch-response", lateOperand != 0 || cycle == latency,
+                        lateOperand != 0 ? data : null);
                     if (cycle == latency && profile == "unsupported-opcode" && !capturedProbe)
                     {
                         // Check the entire unsupported byte domain on isolated graph

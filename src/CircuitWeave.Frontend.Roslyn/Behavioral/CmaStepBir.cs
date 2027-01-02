@@ -6,7 +6,7 @@ internal static class CmaStepBir
 {
     /// <summary>Cold-check the canonical bounded CMA boundary without claiming source admission.</summary>
     internal static (ushort NextPc, byte NextAccumulator, int Cycles) ReplayCanonical(
-        ReadOnlySpan<byte> canonicalBir, string exactStepSymbol, ushort pc, byte accumulator,
+        ReadOnlySpan<byte> canonicalBir, string exactStepSymbol, BehavioralMemoryOrigin expectedFetch, ushort pc, byte accumulator,
         ReadOnlyMemory<byte> image, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -49,7 +49,7 @@ internal static class CmaStepBir
                     ResultValueId: "opcode", Origin: { } fetch, GuardValueId: null, HoldValueId: null }] ||
             !Origin(code[0].Origin) || !Origin(code[1].Origin) || !Origin(code[2].Origin) || !Origin(code[3].Origin) ||
             !Origin(code[4].Origin) || !Origin(code[5].Origin) || !Origin(code[6].Origin) || !Origin(code[7].Origin) ||
-            fetch.Path is not { Length: > 0 } || fetch.Start < 0 || fetch.Length <= 0 ||
+            fetch != expectedFetch ||
             boundary.MemoryVersionIdentities is not [{ TargetId: "memory", Version: 0, SourceVersionId: "mem_v0" }] ||
             boundary.MemoryBlockVersions is not [{ BlockId: "entry", TargetId: "memory", EntryVersion: 0, ExitVersion: 0 }] ||
             !MemoryBoundaryCheckpointCodec.Encode(boundary, token).AsSpan().SequenceEqual(canonicalBir))

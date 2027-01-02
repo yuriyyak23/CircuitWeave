@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Verification.IndependentLadder;
 
@@ -11,13 +13,13 @@ namespace CircuitWeave.Cli;
 internal static class CpuWindowCompilationAxes
 {
     internal static object Compare(string axis, byte[] baselineRequest, byte[] candidateRequest,
-        CpuWindowCheckpointPins baseline, CpuWindowCheckpointPins candidate, CancellationToken token)
+        CpuWindowCheckpointSnapshot baseline, CpuWindowCheckpointSnapshot candidate, CancellationToken token)
     {
         static void Require(bool condition, string reason)
         {
             if (!condition) throw new VerificationRefusal("RW47-COMPILATION-AXIS", reason);
         }
-        static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+        static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         static string ShapeHash(JsonNode node) => Hash(Encoding.UTF8.GetBytes(node.ToJsonString()));
         Require(axis is "source" or "reference" or "options", "Unsupported axis.");
         ArgumentNullException.ThrowIfNull(baselineRequest);
@@ -25,9 +27,11 @@ internal static class CpuWindowCompilationAxes
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(candidate);
 
-        (JsonObject FixedInputs, JsonArray Axis, string Snapshot, string Commit) Open(byte[] bytes, CpuWindowCheckpointPins pins)
+        (JsonObject FixedInputs, JsonArray Axis, string Snapshot, string Commit) Open(byte[] bytes,
+            CpuWindowCheckpointSnapshot checkpoint)
         {
             token.ThrowIfCancellationRequested();
+            var pins = checkpoint.Handle.Pins;
             Require(pins.AttemptId != Guid.Empty && Hash(bytes) == pins.RequestSha256, "Request pin differs.");
             var result = CSharpHlsRequestReaderV2.ReadForProduction(bytes, pins.RequestSha256, out var transition, token);
             Require(result is { Status: "Ready", Request: not null, Inputs: not null, SelectedRoot: not null } &&
@@ -117,21 +121,54 @@ internal static class CpuWindowCompilationAxes
                         Project(children[i]!.AsObject(), location + "/" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), false);
             }
             Project(root, "root", true);
+            RequireStepBinding(result, request, checkpoint);
             return (rest, selected, result.SnapshotDigest!, request.SourceIdentity.Commit);
+        }
+
+        void RequireStepBinding(CSharpHlsRequestResultV2 result, CSharpHlsRequestV2 request,
+            CpuWindowCheckpointSnapshot checkpoint)
+        {
+            var root = result.SelectedRoot!;
+            // The companion pins raw file bytes. The exact symbol fingerprint is
+            // resolved from the compiler snapshot and carried by the STA calendar.
+            Require(string.Equals(root.SourceSha256, Hash(checkpoint.StepSource.AsSpan()), StringComparison.OrdinalIgnoreCase),
+                "Companion Step source bytes differ from the retained checkpoint.");
+            Require(request.Toolchain.RoslynVersion == typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version?.ToString(),
+                "The loaded Roslyn version differs from the request.");
+            var toolchain = new HwToolchainIdentity(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
+                request.ProfileId, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
+            var resolved = CSharpHlsCompanionResolverV1.Resolve(Convert.FromBase64String(request.Companion.Base64),
+                checkpoint.Handle.Pins.SnapshotSha256, request.SourceIdentity.Repository, request.SourceIdentity.Commit,
+                result.Inputs!, toolchain, token);
+            var step = resolved.Bindings.SingleOrDefault(binding => binding.BindingId == root.RootId)?.Source;
+            Require(step is not null, $"The selected Step companion did not resolve ({resolved.Code}).");
+
+            foreach (var plan in new[] { checkpoint.Dedicated.Plan, checkpoint.Shared.Plan })
+            {
+                foreach (var schedule in plan.Schedules)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (schedule is null) continue;
+                    Require(schedule.Problem.BirIntent?.SymbolDigest == step!.SymbolDigest,
+                        "The selected Step symbol differs from a retained STA calendar.");
+                }
+            }
         }
 
         var a = Open(baselineRequest, baseline);
         var b = Open(candidateRequest, candidate);
-        Require(baseline.InitialImageSha256 == candidate.InitialImageSha256, "CPU image changed.");
+        var baselinePins = baseline.Handle.Pins;
+        var candidatePins = candidate.Handle.Pins;
+        Require(baselinePins.InitialImageSha256 == candidatePins.InitialImageSha256, "CPU image changed.");
         Require(JsonNode.DeepEquals(a.FixedInputs, b.FixedInputs), "Unrelated request, authority or compiler input changed.");
         string aHash = ShapeHash(a.Axis), bHash = ShapeHash(b.Axis);
         Require(aHash != bHash && a.Snapshot != b.Snapshot, "Selected axis or compiler snapshot did not change.");
         token.ThrowIfCancellationRequested();
         return new { schema = "circuitweave.cpu-compilation-axes/v1", status = "CandidateOnly", verification = "NotRun",
             classified = axis, baseline = new { axisSha256 = aHash, snapshotSha256 = a.Snapshot,
-                baseline.RequestSha256, sourceCommit = a.Commit },
+                baselinePins.RequestSha256, sourceCommit = a.Commit },
             candidate = new { axisSha256 = bHash, snapshotSha256 = b.Snapshot,
-                candidate.RequestSha256, sourceCommit = b.Commit },
+                candidatePins.RequestSha256, sourceCommit = b.Commit },
             sourceProvenanceChanged = a.Commit != b.Commit };
     }
 }

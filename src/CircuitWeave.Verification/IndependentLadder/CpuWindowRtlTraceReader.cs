@@ -122,6 +122,9 @@ public static class CpuWindowRtlTraceReader
                 if (i == 3) Require(step.StandardError.Length == 0 && step.StandardOutput.Length <= 2_097_152 &&
                     observation.TestReportSha256 == step.StdoutSha256, "Runtime diagnostics or report differs.");
             }
+            Require(observation.Steps.Select(step => step.InvocationSha256)
+                .Distinct(StringComparer.Ordinal).Count() == observation.Steps.Count,
+                "Repeated tool invocation in the CPU RTL capture.");
             string transcript = JsonSerializer.Serialize(observation.Steps.Select(s => new
             {
                 s.Stage, s.ToolId, s.BinarySha256, s.ExactVersion,

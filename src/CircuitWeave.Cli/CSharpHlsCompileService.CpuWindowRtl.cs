@@ -197,6 +197,7 @@ public sealed partial class CSharpHlsCompileService
                     return new(raw.Status == ExternalSimulationStatus.Mismatched
                             ? ExternalSimulationStatus.Mismatched : ExternalSimulationStatus.Blocked,
                         raw.DiagnosticCode, raw.FailureReason, raw, []);
+                if (captured is null) raw = FreezeCapturedObservation(raw);
                 if (missingHighResponse)
                 {
                     CpuWindowRtlTraceReader.ReadMissingHighResponse(plan, image, request, raw, token);
@@ -227,6 +228,14 @@ public sealed partial class CSharpHlsCompileService
         var a = await Observe(checkpoint.Dedicated.Plan, first, capture?.Dedicated.Observation).ConfigureAwait(false);
         var b = await Observe(checkpoint.Shared.Plan, second, capture?.Shared.Observation).ConfigureAwait(false);
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
+        if (a is { Status: ExternalSimulationStatus.Matched, ToolObservation: { } dedicated } &&
+            b is { Status: ExternalSimulationStatus.Matched, ToolObservation: { } shared } &&
+            (dedicated.ArtifactDirectory == shared.ArtifactDirectory ||
+             dedicated.ToolInvocationSha256 == shared.ToolInvocationSha256 ||
+             dedicated.Steps.Select(step => step.InvocationSha256)
+                 .Intersect(shared.Steps.Select(step => step.InvocationSha256), StringComparer.Ordinal).Any()))
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PAIR",
+                "Dedicated and shared traces require distinct run directories, transcripts and tool invocations.");
         return new(checkpoint.Handle, a, b) { MissingHighResponseProbe = missingHighResponse };
     }
 }

@@ -1,5 +1,17 @@
 # Фаза 04 · Циклическое планирование и размещение RAM
 
+<a id="t36rw54--all-bank-reset-image"></a>
+
+### T36/RW54 · All-bank reset image
+
+Общий cold reader сравнивает полный reset-образ shared/separate HWIR по физическим номерам банков, включая непробируемые. Несовпадение даёт `FG14-GUARDED-COVERAGE`. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимые reset/commit vectors, Host/Linux — pinned captures. Следующий результат — cold replay с различием в непробируемом банке и отказом. [Reader](../../../src/CircuitWeave.Cli/GuardedRamProbeCoverage.cs) · [Очередь](../../TEST_TODO.md#t36rw54--all-bank-reset-image).
+
+<a id="t36rw54--guarded-lane-per-commit"></a>
+
+### T36/RW54 · Guarded lane per commit
+
+Общий reader сверяет exact write step/phase и допускает максимум одного writer на объявленную lane за commit. Нарушение даёт `FG14-GUARDED-COVERAGE`. SourceReviewed, Release BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимые vectors, Host/Linux — pinned captures. [Очередь](../../TEST_TODO.md#t36rw54--guarded-lane-per-commit).
+
 <a id="fg-0703--bounded-loop-compilation-symbol"></a>
 
 ### FG-07/03 · Bounded loop compilation symbol

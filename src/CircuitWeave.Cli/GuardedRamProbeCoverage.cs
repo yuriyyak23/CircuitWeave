@@ -15,6 +15,7 @@ internal sealed class GuardedRamProbeCoverage
     private readonly GuardedRamTrace.Transaction[] transactions;
     private Commit[]? sharedPath;
     private IReadOnlyList<int[][]>? sharedImages;
+    private int[][]? sharedResetImage;
 
     internal GuardedRamProbeCoverage(JsonElement element, GuardedRamTrace.Vectors vectors, int bank)
     {
@@ -40,8 +41,13 @@ internal sealed class GuardedRamProbeCoverage
         }
     }
 
-    internal void CheckSide(string side, IReadOnlyList<Commit> logical, IReadOnlyList<int[][]> images, int edges)
+    internal void CheckSide(string side, IReadOnlyList<Commit> logical, int[][] resetImage,
+        IReadOnlyList<int[][]> images, int edges)
     {
+        if (sharedResetImage is null) sharedResetImage = resetImage;
+        else
+            Require(SameBankImage(sharedResetImage, resetImage),
+                "Shared and separate RAM reset images differ by physical bank ordinal.");
         Require(edges == (side == "shared" ? evidence.SharedEdges : evidence.SeparateEdges),
             "Guarded physical edge count differs from the plan.");
         CheckImages(images);
@@ -50,17 +56,27 @@ internal sealed class GuardedRamProbeCoverage
         if (sharedPath is null) sharedPath = logical.ToArray();
         else Require(sharedPath.SequenceEqual(logical), "Shared and separate logical commit paths differ.");
 
+        var laneKeys = evidence.Lanes.Select(lane => (lane.Phase, lane.Bank)).ToHashSet();
         int index = 0;
         foreach (var transaction in transactions)
         {
             Require(index < logical.Count && logical[index++].Phase == 0, "Missing guarded launch marker.");
             int start = index;
+            var writesByStep = transaction.Writes.ToLookup(write => write.Step);
             while (index < logical.Count && logical[index].Phase != 0)
             {
-                if (logical[index].WriteStep is int step)
-                    Require(step == index - start + 1, "Guarded write step differs from the logical commit path.");
+                int step = index - start + 1;
+                var writes = writesByStep[step].ToArray();
+                Require(logical[index].WriteStep == (writes.Length > 0 ? step : (int?)null) &&
+                    writes.All(write => write.Phase == logical[index].Phase),
+                    "Guarded write step or phase differs from the logical commit path.");
+                Require(writes.Where(write => laneKeys.Contains((write.Phase, write.Bank)))
+                        .CountBy(write => write.Bank).All(count => count.Value == 1),
+                    "Two writers fired on the same guarded lane in one commit.");
                 index++;
             }
+            Require(writesByStep.All(group => group.Key <= index - start),
+                "Guarded vector write falls outside the transaction commit path.");
         }
         Require(index == logical.Count, "Extra guarded launch marker.");
 
@@ -70,7 +86,7 @@ internal sealed class GuardedRamProbeCoverage
         foreach (var lane in evidence.Lanes)
         {
             var key = (lane.Phase, lane.Bank);
-            Require(seen.Add(key), "Repeated guarded lane.");
+            Require(lane.Bank < images[0].Length && seen.Add(key), "Unknown bank or repeated guarded lane.");
             var writes = stores[key];
             int first = writes.Count(w => w.Order == lane.FirstOrder);
             int second = writes.Count(w => w.Order == lane.SecondOrder);
@@ -103,13 +119,20 @@ internal sealed class GuardedRamProbeCoverage
             }
             string? match = targets.FirstOrDefault(Matches);
             Require(match is not null && targets.Remove(match), "Committed RAM image differs from the independent history.");
-            if (sharedImages is not null)
-                for (int i = 0; i < images.Count; i++)
-                    Require(sharedImages[i].Length == images[i].Length &&
-                        sharedImages[i][bank].AsSpan().SequenceEqual(images[i][bank]),
-                        "Shared and separate RAM images differ at retirement.");
         }
+        if (sharedImages is not null)
+            for (int i = 0; i < images.Count; i++)
+                Require(SameBankImage(sharedImages[i], images[i]),
+                    "Shared and separate RAM images differ at retirement.");
         sharedImages ??= images;
+    }
+
+    private static bool SameBankImage(int[][] first, int[][] second)
+    {
+        if (first.Length != second.Length) return false;
+        for (int bank = 0; bank < first.Length; bank++)
+            if (!first[bank].AsSpan().SequenceEqual(second[bank])) return false;
+        return true;
     }
 
     private static void Require(bool condition, string reason)

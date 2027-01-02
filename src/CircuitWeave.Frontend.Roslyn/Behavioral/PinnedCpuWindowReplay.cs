@@ -35,6 +35,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             byte[] source = stepSource.ToArray();
             string sourceSha = Sha(source);
             string? sourceRegion = null, backingRegion = null, stepSymbol = null, processSymbol = null;
+            bool mixed = plan.Frames.Any(frame => frame.IsCma());
+            BehavioralMemoryOrigin? staFetch = null;
             var observed = ImmutableArray.CreateBuilder<CpuWindowFrame>(plan.Frames.Length);
             for (int i = 0; i < plan.Frames.Length; i++)
             {
@@ -52,14 +54,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     $"artifact, image or accumulator lineage differs at {i}.");
                 if (frame.IsCma())
                 {
-                    Require(i > 0 && stepSymbol is not null && plan.Schedules[i] is null && map.Length == 0 &&
+                    Require(i > 0 && stepSymbol is not null && staFetch is not null && plan.Schedules[i] is null && map.Length == 0 &&
                         frame.EffectMapSha256 is null && image[frame.ProgramCounter] == 0x2F &&
                         frame.Reads.Length == 1 && frame.Reads[0] == new StaOracleRead(frame.ProgramCounter, 0x2F) &&
                         frame.Write is null && frame.Cycles == 4 &&
                         frame.NextPc == unchecked((ushort)(frame.ProgramCounter + 1)) &&
                         frame.ResultImageSha256 == imageSha && frame.NextAccumulator is not null,
                         $"invalid CMA at {i}.");
-                    var cma = CmaStepBir.ReplayCanonical(bir, stepSymbol, frame.ProgramCounter, frame.Accumulator, image, token);
+                    var cma = CmaStepBir.ReplayCanonical(bir, stepSymbol, staFetch,
+                        frame.ProgramCounter, frame.Accumulator, image, token);
                     Require(frame.NextAccumulator == cma.NextAccumulator && frame.NextPc == cma.NextPc &&
                         frame.Cycles == cma.Cycles && frame.ResultImageSha256 == imageSha,
                         $"typed CMA transition differs at {i}.");
@@ -90,6 +93,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     string? selected = json.RootElement.GetProperty("sourceRegionId").GetString();
                     Require(!string.IsNullOrWhiteSpace(selected), "missing source region.");
                     var projection = ProjectStepMemoryBir(boundary, selected!, frame.ProgramCounter, image);
+                    if (mixed)
+                    {
+                        var origin = boundary.MemoryOperations[0].Origin;
+                        staFetch ??= origin;
+                        Require(origin is not null && origin == staFetch, $"STA opcode fetch origin differs at {i}.");
+                    }
                     Require(StepEffectMapDraftJoin.Matches(map, projection, birSha, token) &&
                         (sourceRegion is null || sourceRegion == projection.SourceRegionId &&
                             backingRegion == projection.BackingRegionId), $"effect map or backing differs at {i}.");
@@ -116,7 +125,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 else
                 {
-                    Require(i > 0 && stepSymbol is not null && plan.Schedules[i] is null && map.Length == 0 &&
+                    Require(i > 0 && stepSymbol is not null && staFetch is not null && plan.Schedules[i] is null && map.Length == 0 &&
                         frame.EffectMapSha256 is null && image[frame.ProgramCounter] == 0, $"invalid NOP at {i}.");
                     string text = Encoding.UTF8.GetString(bir);
                     string[] lines = text.Split('\n');

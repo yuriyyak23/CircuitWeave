@@ -13,7 +13,7 @@ Host поставляет независимые AttemptId, OwnerId, CustodyId, 
 | ID | Владелец и ближайший результат |
 |---|---|
 | T29/RW48 · C554 | Core CLI, CPU/Host и target: preview/inspect/reopen STA/NOP, сверка RAM response latch, календаря и pins. Независимые SEM, 64 КиБ image, accepted events и Host/Linux captures нужны для исполнения. [Очередь](../../TEST_TODO.md#t29rw48--response-latch-destination) |
-| T36/RW54 | Core CLI, kernel и Host/Linux: guarded RAM bank Q и VCD header, четыре capture pins и утверждённая карта регистра. [Очередь](../../TEST_TODO.md#t36rw54--vcd-header-directives) |
+| T36/RW54 | Kernel owner — независимые reset/commit vectors, Core RAM — два плана одного BIR, Host/Linux — четыре точных захвата и tool pins. Проверить полный HWIR reset-образ и выбранный банк в RTL при reset, hold и записи. [Reset](../../TEST_TODO.md#t36rw54--all-bank-reset-image) · [VCD](../../TEST_TODO.md#t36rw54--vcd-header-directives) |
 | C593/RW47/T28 | Core CLI и target: сравнение осей с двумя утверждёнными RAM latency профилями и отдельными захватами. [Очередь](../../TEST_TODO.md#c593--target-ram-read-latency) |
 | C624 | Core Orchestration/CLI, CPU/sample и target: cold CMA memory и PC/A checks; mixed STA→CMA→STA→NOP требует независимых SEM1/SEM2, календаря и RTL captures. [Очередь](../../TEST_TODO.md#c624--cold-cma-state-commit) |
 | FG-08/09/14 · EXT03 | Core CLI и kernel/Host: dual-root summary opt-in и elastic pair custody; нужны pinned source/schedule, независимые ready/valid и Host captures. [Очередь](../../TEST_TODO.md#fg-080914--dual-root-summary-opt-in) |
@@ -110,6 +110,59 @@ Core Orchestration, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886
 ## FG-15/02 · Parenthesized user conversion
 
 Core Roslyn, редактор Codex, исходники субагент delegates. HEAD/tree из предыдущей записи, `ImmediateStaticDelegate.cs 47dd72f582775041530f98aca6e72196c05a553f`. Exact argument guard проходит скобки и отклоняет пользовательское преобразование до получения owned body. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-15--parenthesized-user-conversion).
+
+
+## T36/RW54 · Покрытие guarded lane по каждому commit
+
+Core CLI, редактор Codex. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`, `GuardedRamProbeCoverage.cs aa8cf378b5164f72264e7fc37175007d1e133b27`. Общий reader пары сверяет шаг и фазу каждого ожидаемого write с путём HWIR и ограничивает объявленную guarded lane одной записью на commit. Отказ `FG14-GUARDED-COVERAGE`. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#t36rw54--guarded-lane-per-commit).
+
+
+## FG-10/T06 · UInt16 ceiling saturate · Proposed
+
+Редактор Codex, владелец Core Numeric/Verification. HEAD 8725fc68acc7089a313d6858a6c0f5817999146e, tree 0c05121ecc6309cc9ffd05026559400e4f29574e. В работе FixedPointMultiplyProfiles.cs, FixedPointMultiplyProfile.cs, FixedPointPipelineReplay.cs и CSharpHlsCompileService.FixedPoint.cs. Локальный T36 и правки документации сохраняются. Предлагаемый профиль unsigned16-ceiling-saturate расширяет значения существующего profile token, F=1…16. Штатный вход csharp-hls produce с pinned C# request и fixed schedule. Existing receipt/pair readers проверяют profile, vectors, HWIR, RTL и tool pins. Kernel owner поставляет независимые numeric vectors, target — schedule, Host/Linux — captures.
+
+### FG-10/T06 · UInt16 ceiling saturate · Core
+
+Редактор Codex, точный HEAD/tree из Proposed. Рабочие blobs `FixedPointMultiplyProfiles.cs dfdd437218f1e3d4fa5f69f8788b33e93075ff28`, `FixedPointMultiplyProfile.cs 387a425aa033aca26ecbe458c53eada7141d324e`, `FixedPointPipelineReplay.cs dbc6aed850288ff05a6f9bb6b0496b76efdf142f`, `CSharpHlsCompileService.FixedPoint.cs 7b4a53c3f9c3a879d65d22efd98f2dd779cab0d9`. SourceReviewed, Release CLI BuildConfirmed (6196 warnings, 0 errors), acceptance и внешний обмен NotRun. [Очередь](../../TEST_TODO.md#fg-10t06--unsigned16-ceiling-saturate).
+
+
+## T29/RW48 C554 · Late low-byte response · Proposed
+
+Редактор Codex, владелец Core CLI/Verification. HEAD 8725fc68acc7089a313d6858a6c0f5817999146e, tree 0c05121ecc6309cc9ffd05026559400e4f29574e. В работе LiveCpuStepReplay.cs, LiveCpuStepMemoryObservation.cs, CpuStepCirctCommand.cs и usage в Program.cs. Локальные FG-10/T36 сохраняются. Opt-in late-low-response в preview-cpu-step и существующих native/CIRCT inspect/reopen. Один pinned STA-first запрос, SEM, serial calendar, exact 64 KiB и отдельно закреплённые RTL/capture/RAM inputs. На границе low transfer подавляется valid, байт предъявляется при повторном start, затем reset. Существующие схемы и лимиты. CPU/Host и target предоставляют независимые входы, Host/Linux — captures.
+
+### T29/RW48 C554 · Late low-byte response · Core
+
+Редактор Codex, точный HEAD/tree из Proposed. `LiveCpuStepReplay.cs af3f316342cf556ccb5f33e36a5e1573a4e8a1b1`, `LiveCpuStepMemoryObservation.cs c1aa8301e557fb448ffee0cabf2b7fadaa58df50`, `Program.cs d05f1f0fa4b16274a586812c5d1091a147613a35`. Штатная подготовка и общий RAM reader различают младший и старший ответы, проверяют exact due slot, byte, retry и reset. Отдельно справка FG-10 перечисляет unsigned16-ceiling-saturate, `CSharpHlsProduceCommand.cs 4d232b00cbe7696d43cffeaad0efd31e2c05b834`. SourceReviewed, Release CLI BuildConfirmed (1533 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#t29rw48--late-low-byte-response).
+
+
+### FG-08/09/14 · P07 · Dual EXT03 vector diagnostics
+
+Редактор Codex Core, владельцы Core Channels/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff этого этапа в `CSharpHlsCompileService.DualElasticExt03.cs` (blob `cf012f6f2baafafc5b7157d1ba312a91c5b23059`) локализует расхождение вектора с replay по фронту, фазе и порту. Сопутствующие локальные пакеты T29/RW48, T36/RW54 и FG-10/T06 сохранены. Штатные пути — `csharp-hls dual-root-inspect` и `csharp-hls produce --result-format elastic-dual-v1` с pinned EXT03 vectors. Контракт `cw.dual-elastic-vectors/v1` связывает векторы с trace SHA, 5…4096 фронтов. SourceReviewed и Release CLI BuildConfirmed, 960 предупреждений, 0 ошибок. Штатное исполнение, внешний capture и cold reopen NotRun. Kernel owner предоставляет два pinned roots и независимые expectations/phase vectors, target owner — retained schedules, Host/Linux — approved profile с pins Icarus и exact capture. [Очередь](../../TEST_TODO.md#fg-080914--dual-ext03-vector-diagnostics).
+
+
+### T36/RW54 · FG-04/07/11/14 · Полный reset-образ банков
+
+Редактор Codex Core, владельцы Core RAM/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff `GuardedRamRtlInspectCommand.cs` (blob `4b57edf9b8b54397604e5128fc7d7a274334ef81`) и `GuardedRamProbeCoverage.cs` (blob `040d157a56700c1d8f05aca2ac0504e3145f02bd`) сверяет все HWIR RAM reset bytes shared/separate по физическому bank ordinal перед выдачей подготовленных запросов. Прежний локальный diff по exact write step и фазе включён. При расхождении `FG14-GUARDED-COVERAGE`. Путь от `csharp-hls produce --result-format ram-guarded-pair-write-probe-plan-v3` до `prepare-guarded-ram-rtl` и `inspect-guarded-ram-circt-probe-parity`. Схемы и pins v1–v3 сохранены. SourceReviewed, Release CLI BuildConfirmed, 960 предупреждений, 0 ошибок. Исполнение, захваты и cold reopen NotRun. Владелец kernel передаёт независимые reset/commit expectations, Core RAM — два плана одного BIR, Host/Linux — четыре точных захвата. [Очередь](../../TEST_TODO.md#t36rw54--all-bank-reset-image).
+
+
+### FG-16/M02 · A05 · Correlated rectangular zero read
+
+Редактор Codex Core, владельцы Core Roslyn/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff `OwnedConstantLookup.FreshBoundedArray.cs` (blob `311da33abab88e8e71a4561edeeb9cf9443888be`) допускает read свежего zero-initialized массива ранга 2…4. Для корреляции каждая ось должна быть точной парой Int32 mask+1 / mask от одного by-value formal либо постоянной парой длина/индекс. Верхняя граница произведения размерностей 256. Preflight и lowering используют общий proof; lowering обходит текущие CFG dimensions и indices и выдаёт typed default. Штатный вход `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after bir`, дальше fixed HWIR с подходящим retained schedule. Не прошедшая оба способа доказательства форма сохраняет отказ preflight. SourceReviewed, Release CLI BuildConfirmed, 2131 предупреждение, 0 ошибок. Исполнение, cold reopen, acceptance NotRun. Kernel предоставляет C# и CLR oracle, target owner — расписание. [Очередь](../../TEST_TODO.md#fg-16m02--correlated-rectangular-zero-read).
+
+
+### C593 · RW47/T28 · Связь selected Step с холодной парой
+
+Редактор Codex Core, владельцы Core CLI/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff `CpuWindowCompilationAxes.cs` (blob `9140c0874b5fac79bfa3f7ef160035b01d5f9e20`) и `CpuWindowInspectCommand.cs` (blob `feab39c0742cc44798c81dbfb3ad6db5aa4ca6dc`) связывает каждый request с уже открытым checkpoint в `pipeline compare-cpu-window --change source|reference|options`. В scope ordinary request без generator/framework authority проверяются сырые Step bytes, загруженная версия Roslyn, точное разрешение выбранного companion и symbol digest всех STA calendars dedicated/shared. Подмена даёт `RW47-COMPILATION-AXIS`. Входы и схема CandidateOnly v3 сохранены. SourceReviewed, Release CLI BuildConfirmed, 960 предупреждений, 0 ошибок. Исполнение, cold reopen и проверка ключей NotRun. CPU/Host передаёт независимые requests, companions, SEM и образ, владелец цели — один поддержанный профиль для compiler-осей. [Очередь](../../TEST_TODO.md#c593--compiler-axis-step-binding).
+
+
+### C624 · T35/RW53 · Cold ProcessOp opcode-fetch origin
+
+Редактор Codex Core, владельцы Core Orchestration/Roslyn/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff `CpuWindowCheckpointReader.cs` (blob `d841dcbfc3c4a579a9faf0c5f01c5bf7a2986709`), `PinnedCpuWindowReplay.cs` (`037356a674989f17a2fa63a106e4a5d68cc1c92e`) и `CmaStepBir.cs` (`6330e64e862df5191fda90d5f8e62175f05957f1`). Путь `pipeline retain-cpu-window` → `pipeline inspect-cpu-window --include-retirement-state true` принимает выданный STA header v3 при связывании ProcessOp, сохраняет v1 для STA/NOP и сверяет exact path/span/raw SHA opcode fetch всех STA и CMA при mixed replay. Расхождение отклоняют Store checkpoint replay и typed CMA replay. Форматы checkpoint и inspection прежние. SourceReviewed, Release CLI BuildConfirmed, 3377 предупреждений, 0 ошибок. Исполнение, cold reopen, EXT03 и обмен NotRun. CPU/sample передаёт независимые SEM и approved source, Host/HB — same-attempt request/capture, владелец цели — календари. [Очередь](../../TEST_TODO.md#c624--cold-processop-fetch-origin).
+
+
+### C624 · T35/RW53 · EXT03 invocation separation
+
+Редактор Codex Core, владельцы Core CLI/Verification. HEAD `8725fc68acc7089a313d6858a6c0f5817999146e`, tree `0c05121ecc6309cc9ffd05026559400e4f29574e`. Локальный diff `CpuWindowRtlTraceReader.cs` (blob `cf842f3329d4d0ab8fcfc476a911c9782cd22d49`) и `CSharpHlsCompileService.CpuWindowRtl.cs` (blob `c34dd5df6a98869ab2ef015300dd4eac827b7bcb`). Штатные пути — `pipeline prepare-cpu-rtl`, Host `CaptureRetainedCpuWindowRtlAsync` и `pipeline inspect-cpu-rtl`. Reader требует четыре различные invocation SHA для каждой matched стороны; общий путь закрепляет коллекции matched observation и сверяет восемь invocation SHA, разные каталоги и transcript SHA пары. Отказы `HWV1044` и `FG-CPU-WINDOW-RTL-PAIR`. Capture/inspection схемы и CandidateOnly scope сохранены. SourceReviewed, Release CLI BuildConfirmed, 3950 предупреждений, 0 ошибок. Исполнение и обмен NotRun. CPU/sample предоставляет независимые SEM и retained input, target owner — календари, Host/Linux — exact captures, approved tool pins и custody. [Очередь](../../TEST_TODO.md#c624--distinct-ext03-tool-invocations).
 
 
 ## Ссылки на исторические передачи

@@ -140,7 +140,7 @@ internal static class LiveCpuStepMemoryObservation
         bool storeStall = host.Profile == "store-stall";
         bool busyStart = host.Profile == "busy-start";
         bool faultProbe = host.Profile is "missing-fetch-response" or "unsupported-opcode" or
-            "unsolicited-response" or "early-high-response" or "late-high-response";
+            "unsolicited-response" or "early-high-response" or "late-low-response" or "late-high-response";
         Require(storeReset || fetchReset || staleFetch || faultProbe ||
             host.Profile is "sta-nop" or "busy-start" or "post-store-response",
             "Unsupported memory observation profile.");
@@ -519,16 +519,22 @@ internal static class LiveCpuStepMemoryObservation
                         "early-high-response" => frameReads == 3 && !due && valid && latency > 0 &&
                             pending.TryGetValue(slot, out var next) && next.Ordinal == 2 &&
                             busData == next.Data && next.Data == frame.Reads[2].Value,
-                        "late-high-response" => frameReads == 3 && due && !valid && busData == response,
+                        "late-low-response" => frameReads == 2 && due && scheduledRead.Ordinal == 1 && !valid && busData == response,
+                        "late-high-response" => frameReads == 3 && due && scheduledRead.Ordinal == 2 && !valid && busData == response,
                         _ => false
                     }), "Injected response differs from the selected fault profile.");
                     faultSeen = true;
                 }
                 else
                 {
-                    bool highRetry = host.Profile is "early-high-response" or "late-high-response";
-                    Require(edge == plan.EdgeCount - 3 && !request && start && valid == highRetry &&
-                        (highRetry ? busData == frame.Reads[2].Value : busData == 0) &&
+                    int retryOperand = host.Profile switch
+                    {
+                        "late-low-response" => 1,
+                        "early-high-response" or "late-high-response" => 2,
+                        _ => 0
+                    };
+                    Require(edge == plan.EdgeCount - 3 && !request && start && valid == (retryOperand != 0) &&
+                        (retryOperand != 0 ? busData == frame.Reads[retryOperand].Value : busData == 0) &&
                         (host.Profile != "early-high-response" || due && response == busData),
                         "Expected a sticky fault on the immediate retry.");
                     retried = true;

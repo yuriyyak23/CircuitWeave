@@ -1,5 +1,11 @@
 # Фаза 05 · Иерархия, каналы, backpressure и clock domains
 
+<a id="fg-080914--dual-ext03-vector-diagnostics"></a>
+
+### FG-08/09/14 · Dual EXT03 vector diagnostics
+
+Общий dual EXT03 reader сообщает фазу reset warmup, pre-edge или post-edge, индекс фронта с нуля и точное имя несовпавшего порта в `FG-08/09-EXT03`. Проверки значений и pins прежние. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимо закреплённые vectors и expectations для двух workers, Host/Linux — capture и tool pins. [Reader](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.DualElasticExt03.cs) · [Очередь](../../TEST_TODO.md#fg-080914--dual-ext03-vector-diagnostics).
+
 ## FG-08 · GAP-08 · behavioral multi-root и иерархия
 
 HWIR выражает модули, экземпляры и связи. Пакетное планирование нескольких корней поддерживает проверку вариантов. Общая исполняемая композиция нескольких корней с раздельным состоянием и общими ресурсами остаётся открытой. Следующий результат Core — два экземпляра одного типа с закреплённой идентичностью, общим ресурсом и проверяемым порядком эффектов от BIR до RTL. [Фаза 01](01-identity-calls.md)

@@ -119,6 +119,14 @@ SourceReviewed, адресная проверка NotRun. Владелец kerne
 
 Независимый DivRem oracle увеличивает quotient только при положительном remainder, затем применяет UInt16 wrap.  Kernel owner предоставляет pinned request и CLR vectors, target owner — pinned schedule, Host/Linux — точные RTL captures и tool pins. Следующий результат — F=1…16, точная кратность и ненулевой остаток, максимум biased sum, wrap boundary, stall/reset/drain. [Profile](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Queue](../../TEST_TODO.md#fg-10--unsigned16-ceiling-wrap).
 
+<a id="fg-10t06--unsigned16-ceiling-saturate"></a>
+
+## FG-10/T06 · unsigned16 ceiling saturate
+
+`unsigned16-ceiling-saturate` допускает F=1…16. Восемь typed BIR операций включают два UInt16→UInt32 zext, mul, UInt32 add с bias `2^F−1`, logical shift на F, unsigned comparison, select и truncate. Clamp выбирает 65535 при превышении UInt16.MaxValue. Промежуточная сумма не переполняет UInt32.
+
+Независимый DivRem oracle увеличивает quotient при положительном остатке и ограничивает результат до 65535. Профиль использует обычные MLIR/SV/pair пути с отдельными pins. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимые vectors, target — schedule, Host/Linux — captures и tool pins. [Очередь](../../TEST_TODO.md#fg-10t06--unsigned16-ceiling-saturate).
+
 <a id="fg-10t06--fixed-point-circt-mlir-v1"></a>
 
 ## FG-10/T06 · Fixed-point CIRCT MLIR v1

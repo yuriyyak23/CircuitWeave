@@ -97,6 +97,7 @@ internal static class CpuWindowCheckpointReader
             bool hasCmaFrame = dedicated.Plan.Frames.Any(frame => frame.IsCma());
             string? processSymbol = null;
             string? sourceRegion = null;
+            FetchOrigin? fetchOrigin = null;
             byte[]? firstFetchBir = null;
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);
             for (int i = 0; i < frames.Length; i++)
@@ -119,11 +120,13 @@ internal static class CpuWindowCheckpointReader
                 {
                     Require(dedicated.Plan.Schedules[i]?.Problem.BirIntent?.ExactSymbol == stepSymbol &&
                         !string.IsNullOrWhiteSpace(stepSymbol), $"STA Step symbol differs at {i}.");
-                    if (hasFetchOnlyFrame)
+                    if (hasFetchOnlyFrame || hasCmaFrame)
                     {
-                        string symbol = ReadProcessSymbol(retained.CanonicalBir);
+                        var (symbol, origin) = ReadStaHeader(retained.CanonicalBir, hasCmaFrame);
                         processSymbol ??= symbol;
-                        Require(processSymbol == symbol, $"STA ProcessOp symbol differs at {i}.");
+                        fetchOrigin ??= origin;
+                        Require(processSymbol == symbol && fetchOrigin == origin,
+                            $"STA ProcessOp symbol or fetch origin differs at {i}.");
                     }
                     Require(retained.EffectMap is { Length: > 0 } && frame.EffectMapSha256 == Sha(retained.EffectMap),
                         $"Effect map pin differs at {i}.");
@@ -146,8 +149,9 @@ internal static class CpuWindowCheckpointReader
                 {
                     Require(i > 0 && dedicated.Plan.CmaComplement is not null && frame.IsCma() &&
                         retained.EffectMap is null && frame.EffectMapSha256 is null, $"Invalid CMA at {i}.");
-                    Require(sourceRegion is not null, "Missing STA source memory region for CMA.");
-                    RequireCmaMemoryBir(retained.CanonicalBir, stepSymbol!, sourceRegion!, memory, token);
+                    Require(sourceRegion is not null && fetchOrigin is not null,
+                        "Missing STA source memory region or fetch origin for CMA.");
+                    RequireCmaMemoryBir(retained.CanonicalBir, stepSymbol!, sourceRegion!, fetchOrigin!, memory, token);
                     // Architectural replay is independent of the typed BIR replay at the CLI boundary.
                     oracle.Add(new CpuWindowFrame(expected.AttemptId, i, frame.ProgramCounter, frame.Accumulator,
                         initialSha, initialSha, unchecked((ushort)(frame.ProgramCounter + 1)), 4,
@@ -219,20 +223,41 @@ internal static class CpuWindowCheckpointReader
 
     private static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 
-    // The pinned memory-boundary v1 header carries the ProcessOp identity.
-    // Decoding and checking the full typed body remains the frontend replay's job.
-    private static string ReadProcessSymbol(byte[] bytes)
+    private sealed record FetchOrigin(string Path, int Start, int Length, string SourceSha256);
+
+    // Both supported STA boundaries carry the ProcessOp identity. Mixed CMA
+    // windows also need the opcode-fetch origin written by the v3 producer.
+    private static (string Symbol, FetchOrigin? Origin) ReadStaHeader(byte[] bytes, bool requireFetchOrigin)
     {
         using var document = JsonDocument.Parse(bytes.AsMemory(),
             new JsonDocumentOptions { MaxDepth = 48, AllowDuplicateProperties = false });
         var root = document.RootElement;
         Require(root.ValueKind == JsonValueKind.Object &&
             root.TryGetProperty("schemaVersion", out var version) && version.ValueKind == JsonValueKind.Number &&
-            version.TryGetInt32(out int schema) && schema == 1, "Unsupported retained STA BIR header.");
+            version.TryGetInt32(out int schema) && (requireFetchOrigin ? schema == 3 : schema is 1 or 3),
+            "Unsupported retained STA BIR header.");
         string? symbol = root.TryGetProperty("exactSymbol", out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
         Require(IsMethodId(symbol), "Missing exact ProcessOp symbol in retained STA BIR.");
-        return symbol!;
+        if (!requireFetchOrigin) return (symbol!, null);
+        var operations = root.GetProperty("memoryOperations");
+        Require(operations.GetArrayLength() > 0, "Missing retained STA opcode fetch.");
+        var fetch = operations[0];
+        Require(fetch.GetProperty("kind").GetString() == "read" && fetch.GetProperty("order").GetInt32() == 1 &&
+            fetch.GetProperty("resultValueId").GetString() == "step.opcode", "Invalid retained STA opcode fetch.");
+        return (symbol!, ReadFetchOrigin(fetch));
+    }
+
+    private static FetchOrigin ReadFetchOrigin(JsonElement fetch)
+    {
+        var origin = fetch.GetProperty("origin");
+        string? path = origin.GetProperty("path").GetString();
+        int start = origin.GetProperty("start").GetInt32();
+        int length = origin.GetProperty("length").GetInt32();
+        string? sha = origin.GetProperty("sourceSha256").GetString();
+        Require(!string.IsNullOrWhiteSpace(path) && start >= 0 && length > 0 && Digest(sha),
+            "Invalid retained opcode fetch origin.");
+        return new(path!, start, length, sha!);
     }
 
     private static bool IsMethodId(string? symbol) =>
@@ -253,7 +278,7 @@ internal static class CpuWindowCheckpointReader
     // Store can independently check the source-bound header and unchanged
     // memory version without depending on the Roslyn typed BIR decoder.
     private static void RequireCmaMemoryBir(byte[] bytes, string stepSymbol, string sourceRegion,
-        byte[] image, CancellationToken token)
+        FetchOrigin fetchOrigin, byte[] image, CancellationToken token)
     {
         using var document = JsonDocument.Parse(bytes.AsMemory(),
             new JsonDocumentOptions { MaxDepth = 48, AllowDuplicateProperties = false });
@@ -300,6 +325,7 @@ internal static class CpuWindowCheckpointReader
             read.GetProperty("guardValueId").ValueKind == JsonValueKind.Null &&
             read.GetProperty("holdValueId").ValueKind == JsonValueKind.Null,
             "CMA retained fetch or memory effect differs.");
+        Require(ReadFetchOrigin(read) == fetchOrigin, "CMA opcode fetch origin differs from retained STA.");
         Require(root.GetProperty("memoryPhis").GetArrayLength() == 0, "CMA memory cannot merge versions.");
         var identities = root.GetProperty("memoryVersionIdentities");
         Require(identities.GetArrayLength() == 1 &&

@@ -45,7 +45,7 @@ public sealed partial class CSharpHlsCompileService
                 FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap => "NearestTiesPositive",
                 FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap or
                     FixedPointMultiplyProfiles.UnsignedNearestTiesEvenWrap => "NearestTiesEven",
-                FixedPointMultiplyProfiles.SignedCeilingWrap or FixedPointMultiplyProfiles.UnsignedCeilingWrap => "Ceiling",
+                var mode when FixedPointMultiplyProfiles.IsCeiling(mode) => "Ceiling",
                 FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap => "NearestHalfUp",
                 _ => "Floor"
             },

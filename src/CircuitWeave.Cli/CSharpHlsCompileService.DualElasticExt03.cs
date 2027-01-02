@@ -113,23 +113,22 @@ public sealed partial class CSharpHlsCompileService
                 CultureInfo.InvariantCulture);
         }
         static string Bit(bool value) => value ? "1" : "0";
-        static void Equal(IReadOnlyDictionary<string, string> map, string name, string expected, int? postEdge = null)
+        static void Equal(IReadOnlyDictionary<string, string> map, string name, string expected,
+            int edge, string phase)
         {
             if (map is null || !map.TryGetValue(name, out string? actual) || actual != expected)
-                throw new InvalidDataException(postEdge is { } edge
-                    ? $"FG-08/09-EXT03: Post-edge vector {edge} differs at port {name}."
-                    : "Dual EXT03 vector differs at port " + name + ".");
+                throw new InvalidDataException($"FG-08/09-EXT03: {phase} vector at edge {edge} differs at port {name}.");
         }
         // The physical tag and payload registers remain visible even when valid
         // is masked. Only a grant overwrites them, and synchronous reset clears
         // them at the rising edge, never at the preceding low sample.
         string heldTag = "0";
         string[] heldData = outputPorts.Select(p => new string('0', (p.Type.Width + 3) / 4)).ToArray();
-        void CheckSlot(IReadOnlyDictionary<string, string> outputs, int? postEdge = null)
+        void CheckSlot(IReadOnlyDictionary<string, string> outputs, int edge, string phase)
         {
-            Equal(outputs, "out_worker", heldTag, postEdge);
+            Equal(outputs, "out_worker", heldTag, edge, phase);
             for (int p = 0; p < outputPorts.Length; p++)
-                Equal(outputs, outputPorts[p].Name, heldData[p], postEdge);
+                Equal(outputs, outputPorts[p].Name, heldData[p], edge, phase);
         }
         for (int i = 0; i < edges.Length; i++)
         {
@@ -138,25 +137,26 @@ public sealed partial class CSharpHlsCompileService
             Require(edge is { Workers.Length: 2 }, "Missing worker edge.");
             var low = vectors.Vectors[i == 0 ? 0 : 2 * i - 1];
             var high = vectors.Vectors[2 * i];
-            Require(low is not null, "Missing vector.");
-            Require(high is not null, "Missing post-edge vector.");
-            Equal(low!.Inputs, clock, i == 0 ? "1" : "0");
-            Equal(low.Inputs, reset, Bit(edge.Reset));
-            Equal(low.Inputs, "out_ready", Bit(edge.OutReady));
-            Equal(low.ExpectedOutputs, "out_valid", Bit(edge.OutValid));
+            string lowPhase = i == 0 ? "Reset warmup" : "Pre-edge";
+            Require(low is not null, $"Missing {lowPhase} vector at edge {i}.");
+            Require(high is not null, $"Missing post-edge vector at edge {i}.");
+            Equal(low!.Inputs, clock, i == 0 ? "1" : "0", i, lowPhase);
+            Equal(low.Inputs, reset, Bit(edge.Reset), i, lowPhase);
+            Equal(low.Inputs, "out_ready", Bit(edge.OutReady), i, lowPhase);
+            Equal(low.ExpectedOutputs, "out_valid", Bit(edge.OutValid), i, lowPhase);
             if (edge.OutValid)
             {
                 Require(edge.OutWorker is 0 or 1 && edge.Output is not null &&
                     !edge.Output.Fields.IsDefault && edge.Output.Fields.Length == outputPorts.Length,
                     "Invalid output tuple.");
-                Equal(low.ExpectedOutputs, "out_worker", edge.OutWorker == 1 ? "1" : "0");
+                Equal(low.ExpectedOutputs, "out_worker", edge.OutWorker == 1 ? "1" : "0", i, lowPhase);
                 for (int p = 0; p < outputPorts.Length; p++)
-                    Equal(low.ExpectedOutputs, outputPorts[p].Name, Hex(edge.Output!.Fields[p], outputPorts[p].Type.Width));
+                    Equal(low.ExpectedOutputs, outputPorts[p].Name, Hex(edge.Output!.Fields[p], outputPorts[p].Type.Width), i, lowPhase);
             }
-            CheckSlot(low.ExpectedOutputs);
+            CheckSlot(low.ExpectedOutputs, i, lowPhase);
             var post = postEdges[i];
             Require(post is not null, "Missing post-edge expectation.");
-            Equal(high!.ExpectedOutputs, "out_valid", Bit(post.OutValid), i);
+            Equal(high!.ExpectedOutputs, "out_valid", Bit(post.OutValid), i, "Post-edge");
             if (post.OutValid)
             {
                 Require(post.OutWorker is 0 or 1 && post.Output is not null &&
@@ -176,22 +176,22 @@ public sealed partial class CSharpHlsCompileService
                         heldData[p] = new string('0', (outputPorts[p].Type.Width + 3) / 4);
                 }
             }
-            CheckSlot(high.ExpectedOutputs, i);
-            Equal(high.ExpectedOutputs, "w0_in_ready", Bit(post.Worker0InReady), i);
-            Equal(high.ExpectedOutputs, "w1_in_ready", Bit(post.Worker1InReady), i);
+            CheckSlot(high.ExpectedOutputs, i, "Post-edge");
+            Equal(high.ExpectedOutputs, "w0_in_ready", Bit(post.Worker0InReady), i, "Post-edge");
+            Equal(high.ExpectedOutputs, "w1_in_ready", Bit(post.Worker1InReady), i, "Post-edge");
             for (int w = 0; w < 2; w++)
             {
                 var sample = edge.Workers[w];
                 Require(sample is not null, "Missing worker sample.");
-                Equal(low.Inputs, $"w{w}_" + HwClockedProfiles.ValidInput, Bit(sample!.InValid));
-                Equal(low.ExpectedOutputs, $"w{w}_in_ready", Bit(sample.InReady));
+                Equal(low.Inputs, $"w{w}_" + HwClockedProfiles.ValidInput, Bit(sample!.InValid), i, lowPhase);
+                Equal(low.ExpectedOutputs, $"w{w}_in_ready", Bit(sample.InReady), i, lowPhase);
                 if (sample.InValid && (!edge.Reset || sample.Input is not null))
                 {
                     Require(sample.Input is not null && !sample.Input.Fields.IsDefault &&
                         sample.Input.Fields.Length == inputPorts.Length, "Invalid input tuple.");
                     for (int p = 0; p < inputPorts.Length; p++)
                         Equal(low.Inputs, $"w{w}_" + inputPorts[p].Name,
-                            Hex(sample.Input!.Fields[p], inputPorts[p].Type.Width));
+                            Hex(sample.Input!.Fields[p], inputPorts[p].Type.Width), i, lowPhase);
                 }
             }
         }
