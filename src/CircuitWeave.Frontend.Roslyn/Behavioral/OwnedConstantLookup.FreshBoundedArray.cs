@@ -342,26 +342,32 @@ internal static partial class OwnedConstantLookup
 
     private static bool MatchesMaskExtent(IOperation extent, IOperation index)
     {
-        if (Unwrap(extent) is not IBinaryOperation
-            { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, IsLifted: false,
-              Type.SpecialType: SpecialType.System_Int32 } addition) return false;
-        IOperation left = Unwrap(addition.LeftOperand), right = Unwrap(addition.RightOperand);
-        IOperation? mask = right.ConstantValue is { HasValue: true, Value: 1 } ? left :
-            left.ConstantValue is { HasValue: true, Value: 1 } ? right : null;
-        if (mask is null || !TryParameterMask(mask, out var extentParameter, out int extentMask) ||
-            extentMask > 255 || !TryParameterMask(index, out var indexParameter, out int indexMask) ||
-            extentMask != indexMask ||
+        if (!TryOffsetMask(extent, out var extentParameter, out int extentMask, out int extentOffset) ||
+            !TryOffsetMask(index, out var indexParameter, out int indexMask, out int indexOffset) ||
+            indexOffset < 0 || indexOffset >= extentOffset || extentOffset > 256 - extentMask ||
+            (indexMask & extentMask) != indexMask ||
             !SymbolEqualityComparer.Default.Equals(extentParameter, indexParameter)) return false;
-        // Both expressions read the same by-value Int32 formal and use the same
-        // built-in mask. The extent is that value plus one, without overflow.
+        // The masked index is at most the masked extent, and its offset is
+        // strictly smaller. Both sums fit Int32 before any array operation.
         // Lowering still evaluates the current extent and index, in that order.
         return true;
 
-        static bool TryParameterMask(IOperation value, out IParameterSymbol parameter, out int bits)
+        static bool TryOffsetMask(IOperation value, out IParameterSymbol parameter, out int bits, out int offset)
         {
             parameter = null!;
-            bits = 0;
-            if (Unwrap(value) is not IBinaryOperation
+            bits = offset = 0;
+            value = Unwrap(value);
+            if (value is IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, IsLifted: false,
+                  Type.SpecialType: SpecialType.System_Int32 } addition)
+            {
+                IOperation left = Unwrap(addition.LeftOperand), right = Unwrap(addition.RightOperand);
+                if (left.ConstantValue is { HasValue: true, Value: int }) (left, right) = (right, left);
+                if (right.ConstantValue is not { HasValue: true, Value: int bias }) return false;
+                value = left;
+                offset = bias;
+            }
+            if (value is not IBinaryOperation
                 { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                   Type.SpecialType: SpecialType.System_Int32 } maskOperation) return false;
             IOperation a = Unwrap(maskOperation.LeftOperand), b = Unwrap(maskOperation.RightOperand);

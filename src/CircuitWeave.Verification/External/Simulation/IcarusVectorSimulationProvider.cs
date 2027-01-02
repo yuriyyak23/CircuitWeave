@@ -59,6 +59,42 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
         _timeout = commandTimeout ?? DefaultCommandTimeout;
     }
 
+    /// <summary>Validate a staged request before starting either side of a paired run.</summary>
+    public void ValidatePreparedRequest(ExternalSimulationRequest request, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            Validate(request, _timeout);
+            var scenario = request.Scenario!;
+            bool large = IsCpu(scenario) || scenario.ClockedPair is not null;
+            RequirePlanBudget(ExternalSimulationDigests.Plan(scenario), large);
+            RequireHarnessBudget(BuildHarness(request.TopModule, scenario, request.RequestedWaveformFormats.Count != 0), large);
+            token.ThrowIfCancellationRequested();
+            _ = HashPinnedFile(request.SourcePath, request.SourceSha256, large);
+            _ = HashPinnedFile(request.RtlPath, request.RtlSetDigest, large);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (SimulationRefusal refusal)
+        {
+            throw new InvalidDataException(refusal.Code + ": " + refusal.Message, refusal);
+        }
+    }
+
+    private static int PlanByteLimit(bool large) => large ? 33_554_432 : 4_194_304;
+
+    private static void RequirePlanBudget(string canonicalPlan, bool large)
+    {
+        if (Encoding.UTF8.GetByteCount(canonicalPlan) > PlanByteLimit(large))
+            throw new SimulationRefusal("CWEXT03-PLAN-SIZE", "Canonical reference vector fixture exceeds the profile budget.");
+    }
+
+    private static void RequireHarnessBudget(string harness, bool large)
+    {
+        if (Encoding.UTF8.GetByteCount(harness) > (large ? 16_777_216 : 4_194_304))
+            throw new SimulationRefusal("CWEXT03-HARNESS-SIZE", "Harness exceeds profile budget.");
+    }
+
     public async Task<ExternalSimulationObservation> SimulateAsync(
         ExternalSimulationRequest request, CancellationToken cancellationToken)
     {
@@ -104,12 +140,9 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             ExternalSimulationScenario scenario = request.Scenario!;
             bool cpu = IsCpu(scenario);
             bool large = cpu || scenario.ClockedPair is not null;
-            int planLimit = large ? 33_554_432 : 4_194_304;
             string canonicalPlan = ExternalSimulationDigests.Plan(scenario);
             planHash = ExternalSimulationDigests.Text(canonicalPlan);
-            if (Encoding.UTF8.GetByteCount(canonicalPlan) > planLimit)
-                throw new SimulationRefusal("CWEXT03-PLAN-SIZE",
-                    "Canonical reference vector fixture exceeds the profile budget.");
+            RequirePlanBudget(canonicalPlan, large);
             clockHash = ExternalSimulationDigests.ClockSha256(scenario);
 
             // Bounded, strict hash check before writing any tool input.
@@ -130,8 +163,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             string tb = Path.Combine(runDirectory, "cw_ext03_tb.sv");
             string harness = BuildHarness(request.TopModule, scenario,
                 request.RequestedWaveformFormats.Count != 0);
-            if (Encoding.UTF8.GetByteCount(harness) > (large ? 16_777_216 : 4_194_304))
-                throw new SimulationRefusal("CWEXT03-HARNESS-SIZE", "Harness exceeds profile budget.");
+            RequireHarnessBudget(harness, large);
             File.WriteAllText(tb, harness, new UTF8Encoding(false));
             tbHash = ExternalSimulationDigests.Text(harness);
 
@@ -143,7 +175,7 @@ public sealed class IcarusVectorSimulationProvider : IExternalSimulationProvider
             driverHash = ExternalSimulationDigests.Text(driverText);
             string planFile = Path.Combine(runDirectory, "cw_ext03_plan.json");
             File.WriteAllText(planFile, canonicalPlan, new UTF8Encoding(false));
-            if (HashGeneratedFile(planFile, planLimit) != planHash)
+            if (HashGeneratedFile(planFile, PlanByteLimit(large)) != planHash)
                 throw new SimulationRefusal("CWEXT03-STALE",
                     "Reference vector fixture changed while writing.");
 

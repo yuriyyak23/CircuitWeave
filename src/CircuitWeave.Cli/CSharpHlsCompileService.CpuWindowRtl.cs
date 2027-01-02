@@ -117,6 +117,19 @@ public sealed partial class CSharpHlsCompileService
             dedicatedRequest, sharedRequest, stageRetainedInputs: true, capture: null, token);
     }
 
+    private static void ValidateStagedRequest(IcarusVectorSimulationProvider provider,
+        ExternalSimulationRequest request, string side, CancellationToken token)
+    {
+        try
+        {
+            provider.ValidatePreparedRequest(request, token);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new VerificationRefusal("FG-CPU-WINDOW-RTL-PREPARE", $"{side}: {ex.Message}");
+        }
+    }
+
     private static async Task<CpuWindowRtlPairObservation> CompareRetainedCpuWindowRtlCoreAsync(
         CompilerStageStore store, string manifestSha256, CpuWindowCheckpointPins expected,
         IExternalSimulationProvider? provider, ExternalSimulationRequest dedicatedRequest,
@@ -175,6 +188,11 @@ public sealed partial class CSharpHlsCompileService
         {
             CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
             (first, second) = CpuWindowRtlInputStage.Stage(checkpoint, first, second, token);
+            if (provider is IcarusVectorSimulationProvider icarus)
+            {
+                ValidateStagedRequest(icarus, first, "dedicated", token);
+                ValidateStagedRequest(icarus, second, "shared", token);
+            }
             CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         }
         if (capture is null && first.RtlPath == second.RtlPath)

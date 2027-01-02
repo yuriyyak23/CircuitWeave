@@ -72,19 +72,27 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     // Check the report against the frozen, admitted materialization. Canonical serialization
     // may reorder declarations, and CSE or conditional steering may share a physical node.
     internal void ValidateMaterialization(HwDesign design, FixedBindingReport report,
-        PreparedHardwareSchedule prepared, ScheduleCertificate certificate, CancellationToken token)
+        PreparedHardwareSchedule prepared, ScheduleCertificate certificate, HwSequentialClockIntent clock, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked, Instances.Count: 0 } module])
+        if (design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.FixedPipeline ||
+            design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked, Instances.Count: 0 } module])
             throw new InvalidDataException("Fixed bindings require one standalone clocked module.");
-        if (module.Id != design.TopModule || module.Contract.Timing.LatencyCycles != report.LatencyEnabledEdges ||
-            module.Contract.Timing.InitiationInterval != report.InitiationIntervalEnabledEdges)
+        if (module.Id != design.TopModule || module.Id != clock.ModuleId || module.Name != clock.ModuleId ||
+            module.Contract.Timing.LatencyCycles != report.LatencyEnabledEdges ||
+            report.InitiationIntervalEnabledEdges != 1 || module.Contract.Timing.InitiationInterval != 1)
             throw new InvalidDataException("Materialized fixed-pipeline identity or timing differs from the binding report.");
         Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         Dictionary<string, HwPortContract> ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
-        if (module.Contract.Reset?.Signal != report.Reset || module.Contract.Timing.ClockDomain != report.Clock ||
-            !ports.TryGetValue(report.Enable, out HwPortContract? enable) || enable.Direction != HwPortDirection.Input ||
-            enable.Type.Width != 1)
+        HwModule source = prepared.Design.Modules.Single();
+        var expectedPorts = WithValidPorts(BoundaryPorts(source, clock));
+        if (ports.Count != expectedPorts.Length ||
+            expectedPorts.Any(port => !ports.TryGetValue(port.Name, out var actual) || actual != port) ||
+            report.Clock != clock.ClockPort || report.Reset != clock.Reset!.Signal || report.Enable != clock.EnablePort ||
+            module.Contract.Reset != (clock.Reset with { Value = "" }) ||
+            module.Contract.Timing.ClockDomain != clock.ClockPort ||
+            module.ClockDomains is not [var domain] ||
+            domain != new HwClockDomain(clock.ClockPort, clock.Edge, report.Reset))
             throw new InvalidDataException("Materialized fixed-pipeline controls differ from the binding report.");
         // Compare against the exact rewritten nodes installed by Emit. Source operations
         // may alias a representative, and lowering may also introduce auxiliary nodes.
@@ -134,8 +142,18 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 throw new InvalidDataException("Materialized operation or FU binding differs from the admitted schedule: " +
                     operation.OperationId);
         }
-        if (report.Forwarding.Length != Registers.Length)
-            throw new InvalidDataException("Materialized forwarding inventory differs from the binding report.");
+        if (report.Forwarding.Length != Registers.Length ||
+            module.Nodes.OfType<HwRegisterNode>().Count() != Registers.Length + LatencyCycles)
+            throw new InvalidDataException("Materialized register inventory differs from the fixed binding plan.");
+        HashSet<string> reserved = expectedPorts.Select(port => port.Name).Concat(expectedLogic.Keys)
+            .Concat(Registers.Select(register => register.Register.Id)).Concat(Outputs.Select(output => output.Id))
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (HwNode expected in ValidChain(LatencyCycles, clock, source.Origin, reserved))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!nodes.TryGetValue(expected.Id, out HwNode? actual) || actual != expected)
+                throw new InvalidDataException("Materialized valid chain differs from the fixed plan: " + expected.Id);
+        }
         for (int i = 0; i < Registers.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -154,8 +172,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         if (report.OutputValues.Length != Outputs.Length || report.Roots.Length != Outputs.Length)
             throw new InvalidDataException("Materialized output inventory differs from the admitted roots.");
         HashSet<string> expectedOutputs = Outputs.Select(o => o.OutputPort).ToHashSet(StringComparer.Ordinal);
-        if (design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.FixedPipeline)
-            expectedOutputs.Add(HwClockedProfiles.ValidOutput);
+        expectedOutputs.Add(HwClockedProfiles.ValidOutput);
         if (!expectedOutputs.SetEquals(module.Ports.Where(p => p.Direction == HwPortDirection.Output).Select(p => p.Name)) ||
             !expectedOutputs.SetEquals(module.Nodes.OfType<HwOutputDriveNode>().Select(d => d.OutputPort)))
             throw new InvalidDataException("Materialized output ports or drivers differ from the fixed-pipeline interface.");
@@ -590,6 +607,36 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     private static HwValidationResult Refuse(string reason) =>
         new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
 
+    private static HwPortContract[] BoundaryPorts(HwModule module, HwSequentialClockIntent clock) =>
+        [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
+         new(clock.Reset!.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
+         new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
+
+    private static HwPortContract[] WithValidPorts(HwPortContract[] ports) =>
+        [.. ports, new(HwClockedProfiles.ValidInput, HwPortDirection.Input, new(1)),
+         new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, new(1))];
+
+    private static IEnumerable<HwNode> ValidChain(int latency, HwSequentialClockIntent clock,
+        HwSourceOrigin? origin, HashSet<string> reserved)
+    {
+        string Fresh(string id)
+        {
+            while (!reserved.Add(id)) id += "_";
+            return id;
+        }
+
+        string signal = HwClockedProfiles.ValidInput;
+        for (int i = 0; i < latency; i++)
+        {
+            string next = Fresh(FormattableString.Invariant($"stage{i}_valid"));
+            yield return new HwRegisterNode(next, new(1), clock.ClockPort, signal, clock.EnablePort,
+                clock.Reset! with { Value = "0" }, origin, HwRegisterEnablePolicy.ResetDominatesHold);
+            signal = next;
+        }
+        yield return new HwOutputDriveNode(Fresh("pipeline_valid_drive"), HwClockedProfiles.ValidOutput,
+            signal, origin);
+    }
+
     public static HwValidationResult Emit(FixedPipelinePlan plan, HwDesign design,
         HwSequentialClockIntent clock, string semanticId, bool singleStage, CancellationToken cancellationToken)
     {
@@ -597,9 +644,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             return Refuse("The current clocked HWIR profile admits one registered stage only.");
         HwModule module = design.Modules.Single();
         HwResetContract reset = clock.Reset!;
-        HwPortContract[] ports = [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
-            new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
-            new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
+        HwPortContract[] ports = BoundaryPorts(module, clock);
         HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.RomReads, .. plan.Multiplexers,
             .. plan.Registers.Select(r => r.Register), .. plan.Outputs];
         if (!singleStage)
@@ -607,25 +652,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             HashSet<string> names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
             if (!names.Add(HwClockedProfiles.ValidInput) || !names.Add(HwClockedProfiles.ValidOutput))
                 return Refuse("The schedule collides with reserved pipeline valid ports.");
-            ports = [.. ports, new(HwClockedProfiles.ValidInput, HwPortDirection.Input, new(1)),
-                new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, new(1))];
-            List<HwNode> validNodes = new List<HwNode>();
-            string signal = HwClockedProfiles.ValidInput;
-            string Fresh(string id)
-            {
-                while (!names.Add(id)) id += "_";
-                return id;
-            }
-            for (int i = 0; i < plan.LatencyCycles; i++)
-            {
-                string next = Fresh(FormattableString.Invariant($"stage{i}_valid"));
-                validNodes.Add(new HwRegisterNode(next, new(1), clock.ClockPort, signal, clock.EnablePort,
-                    reset with { Value = "0" }, module.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
-                signal = next;
-            }
-            validNodes.Add(new HwOutputDriveNode(Fresh("pipeline_valid_drive"), HwClockedProfiles.ValidOutput,
-                signal, module.Origin));
-            nodes = [.. nodes, .. validNodes];
+            ports = WithValidPorts(ports);
+            nodes = [.. nodes, .. ValidChain(plan.LatencyCycles, clock, module.Origin, names)];
         }
         HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
             new(plan.LatencyCycles, 1, clock.ClockPort), singleStage ? reset : reset with { Value = "" });

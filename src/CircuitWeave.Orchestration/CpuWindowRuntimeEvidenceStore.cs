@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using CircuitWeave.Verification.IndependentLadder;
 
 namespace CircuitWeave.Orchestration;
 
@@ -20,6 +21,7 @@ public static class CpuWindowRuntimeEvidenceStore
     /// <summary>
     /// Binds a caller-checked receipt to the exact retained CPU pair. This stores diagnostic
     /// evidence only; it does not replay the runtime or grant publication authority.
+    /// Use the overload with a checked UTC deadline to retain or reopen evidence.
     /// </summary>
     public static (CompilerStageKey Key, string? ManifestSha256) Bind(CompilerStageStore store,
         CpuWindowCheckpointHandle checkpoint, CompilerStageGraph parent, byte[] receiptBytes,
@@ -38,11 +40,14 @@ public static class CpuWindowRuntimeEvidenceStore
         ArgumentNullException.ThrowIfNull(parent);
         ArgumentNullException.ThrowIfNull(receiptBytes);
         token.ThrowIfCancellationRequested();
+        if ((retain || openEvidenceManifest is not null) && checkedDeadlineUtc is null)
+            throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RECEIPT-CONTEXT",
+                "Retaining or reopening local runtime evidence requires a checked UTC deadline.");
         void CheckDeadline()
         {
             token.ThrowIfCancellationRequested();
             if (checkedDeadlineUtc is { } deadline && (deadline.Offset != TimeSpan.Zero || deadline <= DateTimeOffset.UtcNow))
-                throw new CircuitWeave.Verification.IndependentLadder.VerificationRefusal(
+                throw new VerificationRefusal(
                     "FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED", "The receipt context expired before local evidence commit.");
         }
         CheckDeadline();
@@ -77,8 +82,7 @@ public static class CpuWindowRuntimeEvidenceStore
         }, CompilerStep.Rtl);
         CompilerStageKey key = evidence.Keys[^1];
         CheckDeadline();
-        string? address = retain ? store.Retain(evidence, receipt, token,
-            checkedDeadlineUtc is null ? null : CheckDeadline) : openEvidenceManifest;
+        string? address = retain ? store.Retain(evidence, receipt, token, CheckDeadline) : openEvidenceManifest;
         if (address is not null)
         {
             var reopened = store.Open(address, token);

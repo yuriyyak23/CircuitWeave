@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
@@ -86,8 +87,44 @@ public sealed partial class CSharpHlsCompileService
         if (CpuWindowPlan.ExpectationDigest(expected.AttemptId, trace) !=
             CpuWindowPlan.ExpectationDigest(expected.AttemptId, snapshot.Observations))
             throw new VerificationRefusal("FG-CPU-WINDOW-CHECKPOINT", "Retained typed BIR differs from the reopened HWIR observations.");
+        RequireCpuWindowNativeRtl(snapshot.Dedicated, "dedicated", token);
+        RequireCpuWindowNativeRtl(snapshot.Shared, "shared", token);
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         return snapshot;
+    }
+
+    private static void RequireCpuWindowNativeRtl(CpuWindowVariantSnapshot side, string role, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var design = new CanonicalHwirSerializer().Deserialize(side.Hwir.ToArray());
+        var validation = new FailClosedHardwareIrValidator().Validate(design, token);
+        if (!validation.Accepted || validation.Validated is not { } validated ||
+            design.Modules is not [var module] || module.Contract is null || module.Name != "cw_cpu_window")
+            throw Refuse();
+
+        // Canonical HWIR sorts ports. Restore the native CPU window ABI used
+        // by the Step materializer before comparing its emitted bytes.
+        string[] names = ["clk", "reset", "enable", "start", "response_valid", "read_data",
+            "opcode", "ordinal", "gap", "phase", "fault", "low", "high", "request", "write",
+            "write_data", "address", "pc", "next_pc", "cycles", "retired"];
+        if (side.Plan.CmaComplement is not null)
+            names = [.. names, "next_accumulator", "accumulator"];
+        var byName = module.Ports.ToDictionary(port => port.Name, StringComparer.Ordinal);
+        if (byName.Count != names.Length || names.Any(name => !byName.ContainsKey(name)))
+            throw Refuse();
+        var ordered = names.Select(name => byName[name]).ToArray();
+        var restored = module with { Ports = ordered, Contract = module.Contract with { Ports = ordered } };
+        string rtl = new ClockedRegisterSystemVerilogEmitter().Emit(validated with { Design = design with { Modules = [restored] } });
+        token.ThrowIfCancellationRequested();
+        // The producer uses AppendLine. A checkpoint may have been issued on
+        // Windows or Linux, and its original byte digest stays pinned.
+        var retained = side.Rtl.AsSpan();
+        if (!retained.SequenceEqual(Encoding.UTF8.GetBytes(rtl)) &&
+            !retained.SequenceEqual(Encoding.UTF8.GetBytes(rtl.ReplaceLineEndings(OperatingSystem.IsWindows() ? "\n" : "\r\n"))))
+            throw Refuse();
+
+        VerificationRefusal Refuse() =>
+            new("FG-CPU-WINDOW-CHECKPOINT", $"Retained {role} native RTL differs from the reopened HWIR and CPU window ABI.");
     }
 
     /// <summary>Compare two issued scheduled controllers lowered from one admitted CPU window.</summary>

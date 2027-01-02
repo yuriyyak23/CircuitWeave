@@ -90,9 +90,24 @@ internal static partial class CpuWindowInspectCommand
         {
             var token = cancellation.Token;
             var pins = ReadPins(options["--pins"], options["--pins-sha256"], token);
+            string address = options["--manifest-sha256"];
+            var expectedCheckpoint = new CpuWindowCheckpointHandle(address, pins);
+            string? retentionReportSha = options.GetValueOrDefault("--retention-report-sha256");
+            (byte[] Bytes, string ReceiptSha, string ContextSha, DateTimeOffset Deadline)? verifiedReceipt = null;
+            if (requireReceipt)
+            {
+                string receiptSha = options["--runtime-receipt-sha256"];
+                string contextSha = options["--runtime-context-sha256"];
+                var receipt = ReadPinnedJson(options["--runtime-receipt"], receiptSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
+                var context = ReadPinnedJson(options["--runtime-context"], contextSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
+                var deadline = CpuWindowRuntimeReceipt.Verify(receipt, receiptSha, context, contextSha, expectedCheckpoint,
+                    options["--runtime-state-sha256"], options["--step-trace-sha256"], options["--rtl-capture-sha256"],
+                    retentionReportSha, DateTimeOffset.UtcNow);
+                verifiedReceipt = (receipt, receiptSha, contextSha, deadline);
+            }
+
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
-            string address = options["--manifest-sha256"];
             var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, pins, out var graph, token);
             var (initial, trace) = ReadRuntimeFiles(options, token);
             token.ThrowIfCancellationRequested();
@@ -136,19 +151,13 @@ internal static partial class CpuWindowInspectCommand
                 sourceTraceMatch = true, liveCapture = "NotRun", qualification = "NotRun"
             };
             string json;
-            DateTimeOffset? checkedDeadline = null;
-            if (requireReceipt)
+            if (verifiedReceipt is { } checkedReceipt)
             {
-                string receiptSha = options["--runtime-receipt-sha256"];
-                string contextSha = options["--runtime-context-sha256"];
-                var receipt = ReadPinnedJson(options["--runtime-receipt"], receiptSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
-                var context = ReadPinnedJson(options["--runtime-context"], contextSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
-                string? retentionReportSha = options.GetValueOrDefault("--retention-report-sha256");
-                checkedDeadline = CpuWindowRuntimeReceipt.Verify(receipt, receiptSha, context, contextSha, snapshot.Handle,
-                    options["--runtime-state-sha256"], options["--step-trace-sha256"], options["--rtl-capture-sha256"],
-                    retentionReportSha, DateTimeOffset.UtcNow);
-                var dependency = CpuWindowRuntimeEvidenceStore.Bind(store, snapshot.Handle, graph, receipt, receiptSha,
-                    contextSha, retainEvidence, evidenceManifest, checkedDeadline, token);
+                if (snapshot.Handle != expectedCheckpoint)
+                    throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RECEIPT-ARTIFACT",
+                        "The reopened checkpoint differs from the verified receipt context.");
+                var dependency = CpuWindowRuntimeEvidenceStore.Bind(store, snapshot.Handle, graph, checkedReceipt.Bytes,
+                    checkedReceipt.ReceiptSha, checkedReceipt.ContextSha, retainEvidence, evidenceManifest, checkedReceipt.Deadline, token);
                 json = JsonSerializer.Serialize(new
                 {
                     schemaVersion = "cw.cpu-window-runtime-inspection/v4",
@@ -156,8 +165,9 @@ internal static partial class CpuWindowInspectCommand
                     retentionReportSha256 = retentionReportSha,
                     runtimeEvidence = new
                     {
-                        evidenceScope = "whole-cpu-window-runtime", receiptSha256 = receiptSha, contextSha256 = contextSha,
-                        deadlineUtc = checkedDeadline, manifestSha256 = dependency.ManifestSha256,
+                        evidenceScope = "whole-cpu-window-runtime", receiptSha256 = checkedReceipt.ReceiptSha,
+                        contextSha256 = checkedReceipt.ContextSha, deadlineUtc = checkedReceipt.Deadline,
+                        manifestSha256 = dependency.ManifestSha256,
                         stage = dependency.Key.Step.ToString(), keySha256 = dependency.Key.Digest,
                         dependencies = dependency.Key.Dependencies
                     },
@@ -182,7 +192,7 @@ internal static partial class CpuWindowInspectCommand
             else
                 json = JsonSerializer.Serialize(report);
             CpuWindowCheckpointStore.Recheck(store, address, token);
-            if (checkedDeadline is { } deadline && deadline <= DateTimeOffset.UtcNow)
+            if (verifiedReceipt is { Deadline: var deadlineUtc } && deadlineUtc <= DateTimeOffset.UtcNow)
                 throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED", "The receipt context expired during verification.");
             token.ThrowIfCancellationRequested();
             Console.WriteLine(json);

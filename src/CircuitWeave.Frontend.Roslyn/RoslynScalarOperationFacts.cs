@@ -1938,9 +1938,9 @@ internal static class RoslynScalarOperationFacts
 
         (BigInteger Min, BigInteger Max)? HelperRange(IInvocationOperation call, int depth)
         {
-            var method = call.TargetMethod;
-            if (depth > 8 || --remaining < 0 || !IsRangeHelperCall(call))
+            if (depth > 8 || --remaining < 0 || !TryResolveRangeHelper(call, out var method))
                 return null;
+            var signature = call.TargetMethod;
             if (activeHelpers.Contains(method))
             {
                 helperCycle = true;
@@ -1972,10 +1972,10 @@ internal static class RoslynScalarOperationFacts
             {
                 if (argument.Parameter is not { RefKind: RefKind.None } parameter ||
                     (argument.ArgumentKind != ArgumentKind.Explicit &&
-                     (method.MethodKind != MethodKind.LocalFunction ||
+                     (method.MethodKind != MethodKind.LocalFunction && signature.MethodKind != MethodKind.DelegateInvoke ||
                       !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
-                    (uint)parameter.Ordinal >= (uint)method.Parameters.Length ||
-                    !SymbolEqualityComparer.Default.Equals(parameter, method.Parameters[parameter.Ordinal]) ||
+                    (uint)parameter.Ordinal >= (uint)signature.Parameters.Length ||
+                    !SymbolEqualityComparer.Default.Equals(parameter, signature.Parameters[parameter.Ordinal]) ||
                     !SymbolEqualityComparer.Default.Equals(argument.Value.Type, parameter.Type) ||
                     RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } type)
                     return null;
@@ -1983,7 +1983,7 @@ internal static class RoslynScalarOperationFacts
                 // so no integral interval is needed for the boolean argument.
                 (BigInteger Min, BigInteger Max)? range = type.IsBoolean
                     ? null : Operand(argument.Value, depth + 1) ?? IntegralDomain(type);
-                if (!bindings.TryAdd(parameter, range)) return null;
+                if (!bindings.TryAdd(method.Parameters[parameter.Ordinal], range)) return null;
             }
             var callerFormals = formals;
             var callerLocals = locals;
@@ -2007,7 +2007,7 @@ internal static class RoslynScalarOperationFacts
         // Some parts of an expression (such as a condition) need no interval,
         // but their reads must still be valid in the current helper frame.
         bool CanReadHelperValue(IOperation value) =>
-            OwnedScalarExpressions.Total(value, IsRangeHelperCall) &&
+            OwnedScalarExpressions.Total(value, call => TryResolveRangeHelper(call, out _)) &&
             !value.DescendantsAndSelf().Any(op => op is IInvalidOperation ||
                 op is ILocalReferenceOperation reference && locals is not null &&
                 !locals.GetValueOrDefault(reference.Local).HasValue);
@@ -2556,10 +2556,11 @@ internal static class RoslynScalarOperationFacts
             }
         }
 
-        static bool IsRangeHelperCall(IInvocationOperation call)
+        static bool TryResolveRangeHelper(IInvocationOperation call, out IMethodSymbol method)
         {
-            var method = call.TargetMethod;
-            return call.Instance is null && method.IsStatic && !method.IsGenericMethod &&
+            bool immediate = ImmediateStaticDelegate.TryResolve(call, out var target);
+            method = immediate ? target : call.TargetMethod;
+            return (immediate || call.Instance is null) && method.IsStatic && !method.IsGenericMethod &&
                 !method.IsVirtual && !method.IsAbstract && !method.IsExtern && !method.IsAsync &&
                 !method.ReturnsByRef && !method.ReturnsByRefReadonly &&
                 method.DeclaringSyntaxReferences.Length == 1 &&

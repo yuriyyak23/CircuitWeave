@@ -211,7 +211,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         HwRam1R1WNode[] executableRams = m.Nodes.OfType<HwRam1R1WNode>().ToArray();
         if (ramProfile)
         {
-            if (executableRams.Length != 1 || m.Nodes.Count < 2 || m.Nodes.Count > 10 ||
+            if (executableRams.Length != 1 || m.Nodes.Count is < 2 or > HwBoundedRamAddress.MaximumModuleNodes ||
                 m.Nodes.OfType<HwOutputDriveNode>().Count() != 1 || m.Instances.Count != 0 ||
                 registers.Length != 0 || m.Nodes.Any(node => node is HwMemoryNode or
                     HwMuxNode or HwRomReadNode or HwWireNode or HwChannelNode or HwAssertionNode))

@@ -22,7 +22,7 @@ Core Roslyn связывает методы, receiver, storage и memory backing
 
 ## FG-02 · GAP-02 — instance calls, межпроцедурный BIR и порядок эффектов
 
-Закрытые source-owned scalar helpers раскрываются в отдельные кадры. Аргументы вычисляются в исходном порядке, затем связываются по точным ordinal. Поддержанные value copies не разделяют SSA storage. Рекурсия, dynamic dispatch, capture, escape и неразрешённые alias требуют отказа. Checked arithmetic допускается только при доказанном диапазоне каждого промежуточного значения. Ограничения вызовов и статических локальных helpers описаны в [фазе 09](09-bounded-runtime.md).
+Закрытые source-owned scalar helpers раскрываются в отдельные кадры. Аргументы вычисляются в исходном порядке, затем связываются по точным ordinal. Поддержанные value copies не разделяют SSA storage. Рекурсия, dynamic dispatch, захват storage, escape и неразрешённые alias требуют отказа. Checked arithmetic требует доказанного диапазона каждого промежуточного значения. Прямые static local calls, immediate delegates и CFG binding описаны в [FG-15/02](09-bounded-runtime.md#fg-15-02--exact-static-helpers-and-immediate-delegates).
 
 Whole CPU Step и ProcessOp сверяются в одной Compilation. Для NOP ReadNopStepV1 привязывает Cpu, Registers и копию PC к точным символам, а запись PC сохраняет UInt16 modulo semantics.
 

@@ -1,3 +1,4 @@
+using System.Numerics;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Orchestration.External;
 using CircuitWeave.Verification.IndependentLadder;
@@ -112,10 +113,33 @@ public sealed partial class CSharpHlsCompileService
         }
         CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
         Sky130HdPhysicalMetrics? delta = first.Metrics is { } x && second.Metrics is { } y
-            ? new(y.AreaUm2 - x.AreaUm2, y.PowerMw - x.PowerMw,
-                y.SetupWnsNs - x.SetupWnsNs, y.HoldWnsNs - x.HoldWnsNs)
+            ? new(ExactPhysicalDelta(y.AreaUm2, x.AreaUm2, "area"),
+                ExactPhysicalDelta(y.PowerMw, x.PowerMw, "power"),
+                ExactPhysicalDelta(y.SetupWnsNs, x.SetupWnsNs, "setup slack"),
+                ExactPhysicalDelta(y.HoldWnsNs, x.HoldWnsNs, "hold slack"))
             : null;
         return new(checkpoint.Handle, first, second, delta);
+    }
+
+    private static decimal ExactPhysicalDelta(decimal shared, decimal dedicated, string metric)
+    {
+        decimal delta = shared - dedicated;
+        byte scale = Math.Max(Math.Max(shared.Scale, dedicated.Scale), delta.Scale);
+        if (AtScale(shared, scale) - AtScale(dedicated, scale) != AtScale(delta, scale))
+            throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-PAIR",
+                $"The shared-minus-dedicated {metric} delta is not exactly representable.");
+
+        return delta;
+
+        static BigInteger AtScale(decimal value, byte scale)
+        {
+            Span<int> bits = stackalloc int[4];
+            decimal.GetBits(value, bits);
+            BigInteger magnitude = (uint)bits[0] | ((BigInteger)(uint)bits[1] << 32) |
+                ((BigInteger)(uint)bits[2] << 64);
+            BigInteger coefficient = bits[3] < 0 ? -magnitude : magnitude;
+            return coefficient * BigInteger.Pow(10, scale - value.Scale);
+        }
     }
 }
 

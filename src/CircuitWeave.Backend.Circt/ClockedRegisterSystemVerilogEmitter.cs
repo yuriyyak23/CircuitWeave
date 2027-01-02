@@ -142,9 +142,9 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         static string AddressExpression(HwBoundedRamAddress address)
         {
             if (address.MaskBits is null) return address.Port;
-            string input = address.OffsetBits is { } offset
-                ? $"({address.Port} + 32'b{offset})"
-                : address.Port;
+            string input = address.Port;
+            if (address.InnerMaskBits is { } inner) input = $"({input} & 32'b{inner})";
+            if (address.OffsetBits is { } offset) input = $"({input} + 32'b{offset})";
             return $"({input} & 32'b{address.MaskBits})";
         }
     }

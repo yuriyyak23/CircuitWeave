@@ -8,15 +8,15 @@ STA-first probe принимает fetch и low-byte read, но пропуска
 
 <a id="fg-0506c553--fixed-binding-certificate-join"></a>
 
-### FG-05/06 · C553 fixed binding certificate join
+### FG-05/06 · C553 fixed binding and materialization
 
-До RTL и при cold-open fixed binding сверяется с порядком и сигнатурами BIR operations, certificate Issue, фактической FU reservation CSE representative, ready cycle, dependencies и materialized node. Несовпадение отклоняется. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Владелец цели предоставляет pinned schedule, verification owner — независимые calendar и mutation cases. [План](../../../src/CircuitWeave.Orchestration/FixedPipelinePlan.cs) · [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-binding-certificate-join).
+`ValidateMaterialization` сверяет typed BIR и certificate Issue с FU reservation, ready cycle, dependencies и materialized logic. Полный typed port inventory, включая data, clock/reset/enable/valid, сравнивается с `BoundaryPorts` и `WithValidPorts`; проверяются clock/reset domain, forwarding и valid register count. При CSE physical binding указывает на representative operation. Producer и checkpoint/cache используют одну генерацию valid-цепочки: сверяются точные registers, `NextValue`, enable, reset/policy и driver, включая детерминированные имена при коллизиях, а также module ID/name и II=1. Несовпадение даёт `InvalidDataException` до RTL. Та же проверка действует при cache/cold-open. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun; сохранение штатных HWIR bytes следует из конструкции, replay NotRun. Target owner предоставляет pinned schedule/FU profile; kernel и verification owners — независимые ожидания и mutation cases. [План](../../../src/CircuitWeave.Orchestration/FixedPipelinePlan.cs) · [Очередь привязки](../../TEST_TODO.md#fg-0506c553--fixed-binding-certificate-join) · [Очередь valid-цепочки](../../TEST_TODO.md#fg-0506c553--fixed-valid-chain).
 
-<a id="fg-0506c553--fixed-binding-certificate-join"></a>
+<a id="fg-0506c553--fixed-boundary-inventory"></a>
 
-### FG-05/06 · C553 — Проверка привязки FU
+### FG-05/06 · C553 · Boundary inventory
 
-Перед RTL компилятор сверяет отчёт с порядком и сигнатурами BIR, назначениями сертификата, зависимостями и физическими резервированиями. При CSE физическая запись указывает на экземпляр операции-представителя. Та же проверка действует для HWIR из кеша и checkpoint. Приёмка ждёт профили FU от владельца цели и независимые CLR-векторы от владельца kernel. [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-binding-certificate-join)
+Cold-path boundary inventory входит в [общий C553 контракт](#fg-0506c553--fixed-binding-certificate-join); несовпадение даёт `InvalidDataException` до RTL. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-boundary-inventory).
 
 <a id="fg-0506c552--narrow-comparator-routes"></a>
 
@@ -32,9 +32,9 @@ Core Scheduling и HWIR отвечают за привязку операций 
 
 <a id="fg-0506a06--net-fu-route-capacity"></a>
 
-### FG-05/06 · A06/C552 — Net capacity for FU operand routes
+### FG-05/06 · A06/C552 · Чистая ёмкость FU для маршрутов операндов
 
-Capacity is checked after accounting for the complete rewrite in each declared pool. The rewrite releases one mutually exclusive arm and the result Select, then charges each inserted operand route against its typed Select pool. For example, two signed Int32 comparisons share a comparator pool of capacity two while their Boolean result Select uses a separate pool of capacity one. If one Int32 operand mux is routed through that comparator pool, the rewrite releases one comparison reservation and adds one typed Select reservation there. The Boolean Select reservation is released. The transformation is admitted only when it reduces demand in an already overloaded pool and no pool that was within capacity becomes overloaded. If any pool fails the net check, the original placement is retained. The source schema and pins are unchanged. SourceReviewed, Release CLI BuildConfirmed,  The next independent result is the C552 branch-value and RTL replay with one-pool pressure, the shared comparator pool and a typed refusal when net capacity fails. [Queue](../../TEST_TODO.md#fg-0506a06--net-fu-route-capacity)
+Проверка учитывает полное изменение спроса в каждом pool после rewrite. Удалённая mutually exclusive arm и result Select освобождают reservations, добавленные operand routes расходуют typed Select pool. Например, две signed Int32 comparisons занимают comparator pool ёмкостью 2, а Boolean Select — отдельный pool ёмкостью 1. Перенос одного operand mux в comparator pool освобождает reservation comparison, но добавляет typed Select reservation; Boolean Select освобождается. Rewrite допускается, если снижает перегрузку и не перегружает pool, ранее бывший в capacity. Иначе сохраняется исходное размещение. Схема и pins прежние. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Следующий результат — независимые branch values и RTL replay при давлении в одном pool и общей comparator pool. Kernel owner предоставляет ожидания; target owner — FU profile; Host/Linux — captures. [Очередь](../../TEST_TODO.md#fg-0506a06--net-fu-route-capacity).
 
 <a id="fg-0506t12--unsigned-logical-shift-bir"></a>
 
@@ -120,7 +120,7 @@ C593 сверяет владельца Step и исходники привязо
 
 C622 добавляет `pipeline preview-cpu-mixed` для семантической сверки STA/NOP/CMA с покадровыми ожиданиями; аппаратное планирование и replay смешанного профиля не заявлены. Подробности — [фаза 02](02-control-memory.md) и [очередь C622](../../TEST_TODO.md#c622--cpu--mixed-window-preview).
 
-**C593 · Isolated FU capacity and II.** `pipeline compare-cpu-window --change target-fu-capacity|target-fu-ii` допускает изменение одного поля занятого non-memory FU. Несвязанный ресурс или изменение остальных фактов отклоняется с `FG-CPU-WINDOW-TARGET`. Владелец цели предоставляет pinned пару. [Реализация](../../../src/CircuitWeave.Cli/CpuWindowPhysicalAxes.cs) · [Очередь C593](../../TEST_TODO.md#c593--isolated-fu-capacity-and-ii)
+**C593 · Isolated FU capacity and II.** См. [изолированные оси](#c593--isolated-fu-capacity-and-ii) для `target-fu-capacity` и `target-fu-ii`. Изменение несвязанного ресурса даёт `FG-CPU-WINDOW-TARGET`. [Реализация](../../../src/CircuitWeave.Cli/CpuWindowPhysicalAxes.cs) · [Очередь C593](../../TEST_TODO.md#c593--isolated-fu-capacity-and-ii)
 
 [SEM1/SEM2](SEM1-SEM2-independent-vectors.md) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance) · [Core/HB](../RepairPlan/handoff-core-hb.md)
 
@@ -128,7 +128,7 @@ C622 добавляет `pipeline preview-cpu-mixed` для семантичес
 
 ## C624 · Смешанный checkpoint и RTL
 
-Границы проверяются отдельно. Mixed preview и пара HWIR предшествуют retain/cold-open и EXT03. Checkpoint v1 поддерживает STA/NOP, v2 добавляет CMA. Store reader сверяет PC/A, версии образа, pins схем и границы CMA; CLI отдельно проверяет typed BIR и STA effect maps. Физические отчёты и Studio требуют собственных свидетельств.
+`pipeline preview-cpu-mixed` требует pinned request и CPU input с SEM-допуском. Независимые SEM1/SEM2 должны закреплять исходник, compiler inputs, полный образ и кадры. Предложенные mixed vectors сами по себе не подтверждают admission. Пара dedicated/shared HWIR, retain/cold-open и EXT03 имеют отдельные границы. Checkpoint v1 поддерживает STA/NOP, v2 добавляет CMA. Store reader сверяет PC/A, версии образа, pins схем и границы CMA. CLI проверяет typed BIR и STA effect maps. Физические отчёты и Studio требуют собственных свидетельств. [Capture и Studio](00-capture-studio.md) · [PPA](08-ppa-backends.md).
 
 SourceReviewed; acceptance и внешний обмен NotRun. CPU/sample owner утверждает независимые SEM1/SEM2, владелец компиляции предоставляет конфигурацию и pins, Host/HB — same-attempt pins, Host/Linux — RTL captures. [SEM1/SEM2](SEM1-SEM2-independent-vectors.md) · [Очередь C624](../../TEST_TODO.md#c624--whole-cpu--mixed-checkpoint-and-ext03)
 
@@ -140,11 +140,15 @@ SourceReviewed; acceptance и внешний обмен NotRun. CPU/sample owner
 
 <a id="c624--retirement-state-inspection-v1"></a>
 
-`--include-retirement-state true` в `pipeline inspect-cpu-window` и `inspect-cpu-rtl` выдаёт проверенные списки dedicated/shared: opcode, PC/A до и после, reads/write, cycles, SHA образов, BIR и effect map. Cold schema `cw.cpu-window-inspection/v3`, RTL и fault — `cw.cpu-window-rtl-inspection/v2` и `cw.cpu-window-rtl-fault-inspection/v2`. RTL pins включают capture и native RTL обеих схем. Fault не даёт retirement на fault edge; `memoryScope` — `replayed-memory-model`. Без флага схемы прежние. SourceReviewed, BuildConfirmed, acceptance NotRun. [CLI](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь](../../TEST_TODO.md#c624--retirement-state-inspection-v1)
+`--include-retirement-state true` в `pipeline inspect-cpu-window` и `inspect-cpu-rtl` выдаёт списки dedicated/shared: opcode, PC/A до и после, reads/write, cycles, SHA образов, BIR и effect map. Cold schema `cw.cpu-window-inspection/v3`, RTL и fault — `cw.cpu-window-rtl-inspection/v2` и `cw.cpu-window-rtl-fault-inspection/v2`. RTL pins включают capture и native RTL обеих схем. Fault не даёт retirement на fault edge. `memoryScope` — `replayed-memory-model`. Для физического состояния нужен независимый RAM/Host artifact. Без флага схемы прежние. SourceReviewed, BuildConfirmed, acceptance NotRun. [CLI](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь](../../TEST_TODO.md#c624--retirement-state-inspection-v1)
 
 <a id="c624--distinct-ext03-tool-invocations"></a>
 
 ### C624 · EXT03 tool invocation separation
+
+<a id="c624--paired-ext03-preflight"></a>
+
+Linux `CaptureRetainedCpuWindowRtlAsync` preflights both staged requests before either invocation. It checks paths, pins, Icarus plan/harness budgets and readback. A failure identifies the side with `FG-CPU-WINDOW-RTL-PREPARE`. Import retains the existing schema. External execution remains NotRun. [Queue](../../TEST_TODO.md#c624--paired-ext03-preflight).
 
 Reader требует уникальные invocation SHA внутри стороны (`HWV1044`). Общий Capture/Inspect путь для matched dedicated/shared требует разных run directories, transcript SHA и непересекающихся invocation SHA, включая missing-high fault pair. Повтор SHA вызова между сторонами отклоняется с `FG-CPU-WINDOW-RTL-PAIR`. Новый запуск с новыми pins допустим. Это CandidateOnly, acceptance NotRun. Host/Linux предоставляет независимые захваты и custody; следующий результат — cold-open двух закреплённых runs и отказ при повторе invocation. [Очередь](../../TEST_TODO.md#c624--distinct-ext03-tool-invocations).
 
@@ -204,6 +208,14 @@ SourceReviewed, внешний экспорт и проверка parity NotRun.
 
 SourceReviewed, Release CLI BuildConfirmed; repeat retain, cold-open и адресное сравнение — NotRun. CPU/Host предоставляет requests, companion, внешние pins и независимый oracle одной нагрузки. Владелец цели предоставляет период и FU profiles.
 
+<a id="c593--cold-native-rtl-lineage"></a>
+
+### C593/C624 · Cold native RTL lineage
+
+`OpenScheduledCpuWindowCheckpoint` после HWIR/BIR replay восстанавливает ABI и повторно выдаёт native RTL для dedicated и shared. Сверка допускает LF/CRLF, сохраняя исходный raw digest pin. Несовпадение даёт `FG-CPU-WINDOW-CHECKPOINT`. SourceReviewed, исполнение NotRun. CPU/Host предоставляет pinned checkpoint. [Reader](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindow.cs) · [Очередь](../../TEST_TODO.md#c593--cold-native-rtl-lineage).
+
+Compiler axes фиксируют `ProjectSha256` и project bytes для всех осей. Сравнение выделяет изменения snapshot inputs. `CaptureSha256` остаётся отдельной границей provenance без проверки независимо закреплённых bytes. [Классификация](../../../src/CircuitWeave.Cli/CpuWindowCompilationAxes.cs).
+
 <a id="c593--paired-retirement-comparison"></a>
 
 ### C593 · Paired retirement comparison
@@ -212,7 +224,7 @@ SourceReviewed, Release CLI BuildConfirmed; repeat retain, cold-open и адре
 
 <a id="c593--isolated-fu-capacity-and-ii"></a>
 
-`target-fu-capacity` и `target-fu-ii` сверяют выбранное поле во всех retained кадрах. Остальные schedule facts и ранние pins сохраняются; физические ключи сверяются отдельно. Владелец цели предоставляет pinned пару для проверки отказа при изменении соседнего поля. [Очередь](../../TEST_TODO.md#c593--isolated-fu-capacity-and-ii).
+`target-fu-capacity` и `target-fu-ii` допускают изменение одного поля занятого non-memory FU во всех retained кадрах. Остальные schedule facts и ранние pins сохраняются. Физические ключи сверяются отдельно. Владелец цели предоставляет pinned пару для проверки отказа при изменении соседнего поля. [Очередь](../../TEST_TODO.md#c593--isolated-fu-capacity-and-ii).
 
 <a id="c593--target-ram-read-latency"></a>
 

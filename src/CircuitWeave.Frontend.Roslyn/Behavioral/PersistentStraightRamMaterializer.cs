@@ -49,6 +49,45 @@ internal static class PersistentStraightRamMaterializer
 
         Dictionary<string, BehavioralInstruction> definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions)
             .ToDictionary(item => item.Result, StringComparer.Ordinal);
+        // The physical read enable holds the output register. Its prior value is
+        // the one omitted BIR argument, and the sole result must come from this read.
+        if (!definitions.TryGetValue(read.HoldValueId, out var hold) ||
+            hold is not { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int holdOrdinal } ||
+            (uint)holdOrdinal >= (uint)orderedInputPorts.Count || orderedInputPorts[holdOrdinal] != "" ||
+            boundary.Results is not [{ Ordinal: 0 } result] || result.Name != readDataPort || result.Type != target.ElementType ||
+            boundary.Selectors is not [{ ResultOrdinal: 0 } selector] || selector.BlockId != read.BlockId ||
+            selector.Value != read.ResultValueId || boundary.StateCommits.Count != 0 || boundary.StateTargets.Count != 0 ||
+            boundary.Body.BlockArguments.Count != 0 || definitions.Values.Any(item => item.Opcode is not
+                (BehavioralOpcode.Argument or BehavioralOpcode.Constant or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.Add)))
+            return Refuse("RAM BIR must return the guarded read and bind its hold to the prior output.");
+
+        BehavioralFunctionBodyBlock entry = boundary.Body.Blocks.Single(block => block.Id == boundary.Body.EntryBlock);
+        BehavioralFunctionBodyBlock exit = boundary.Body.Blocks.Single(block => block.Id == read.BlockId);
+        if (exit.TerminatorKind != BehavioralTerminatorKind.Return ||
+            exit.ReturnValues is not [var returned] || returned != read.ResultValueId ||
+            write.InputVersion != 0)
+            return Refuse("RAM BIR must retire the guarded read and write from the initial memory version.");
+
+        if (boundary.Body.Blocks.Count == 1)
+        {
+            int expectedReadVersion = target.ReadDuringWrite == HwReadDuringWrite.NewData ? write.OutputVersion : 0;
+            if (write.BlockId != entry.Id || boundary.MemoryPhis.Count != 0 || read.InputVersion != expectedReadVersion)
+                return Refuse("Straight RAM BIR does not preserve the read/write memory version.");
+        }
+        else
+        {
+            BehavioralFunctionBodyBlock store = boundary.Body.Blocks.Single(block => block.Id == write.BlockId);
+            if (boundary.Body.Blocks.Count != 3 || target.ReadDuringWrite != HwReadDuringWrite.NewData ||
+                entry.TerminatorKind != BehavioralTerminatorKind.ConditionalBranch || entry.Condition != write.GuardValueId ||
+                entry.TrueTarget != store.Id || entry.FalseTarget != exit.Id ||
+                store.TerminatorKind != BehavioralTerminatorKind.Branch || store.TrueTarget != exit.Id ||
+                boundary.MemoryPhis is not [var phi] || phi.BlockId != exit.Id || phi.TargetId != target.Id ||
+                phi.OutputVersion != read.InputVersion || phi.IncomingByPredecessor.Count != 2 ||
+                !phi.IncomingByPredecessor.TryGetValue(entry.Id, out int bypass) || bypass != write.InputVersion ||
+                !phi.IncomingByPredecessor.TryGetValue(store.Id, out int updated) || updated != write.OutputVersion)
+                return Refuse("RAM BIR store branch and bypass must match the physical write enable and memory versions.");
+        }
+
         string Port(string valueId)
         {
             if (!definitions.TryGetValue(valueId, out BehavioralInstruction? instruction) ||

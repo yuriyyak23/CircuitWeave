@@ -4,9 +4,13 @@ using CircuitWeave.Contracts;
 
 namespace CircuitWeave.HWIR;
 
-/// <summary>Decoded source and optional wrapping offset and depth mask for a bounded RAM address.</summary>
+/// <summary>Decoded source, offset and masks for a bounded RAM address.</summary>
 public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string? MaskBits)
 {
+    // One RAM and one drive, plus up to three operations and three constants per address.
+    internal const int MaximumModuleNodes = 14;
+    public string? InnerMaskBits { get; init; }
+
     private static readonly HwBitVectorType S32 = new(32, HwSignedness.Signed);
 
     /// <summary>
@@ -19,7 +23,7 @@ public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string
         write = null!;
         if (module?.Ports is null || module.Nodes is null || ram?.Contract is not { Depth: >= 2 and <= 4096 } memory ||
             (memory.Depth & (memory.Depth - 1)) != 0 ||
-            module.Nodes.Count is < 2 or > 10 || module.Nodes.Count(n => n is HwRam1R1WNode) != 1 ||
+            module.Nodes.Count is < 2 or > MaximumModuleNodes || module.Nodes.Count(n => n is HwRam1R1WNode) != 1 ||
             !module.Nodes.Contains(ram) || module.Nodes.Any(n => n is null || string.IsNullOrEmpty(n.Id)) ||
             module.Ports.Any(p => p is null || string.IsNullOrEmpty(p.Name)) ||
             module.Ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != module.Ports.Count ||
@@ -44,40 +48,49 @@ public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string
                 return true;
             }
 
-            if (!operations.TryGetValue(signal, out HwOperationNode? root) ||
-                root.Opcode != "and" || root.ResultType != S32 || root.Overflow != HwOverflowMode.Wrap ||
-                root.Faults != HwFaultSemantics.None || root.Operands is not { Count: 2 } ||
-                root.Operands.Any(string.IsNullOrEmpty) ||
-                !usedOperations.Add(root.Id)) return false;
-            string[] maskIds = root.Operands.Where(constants.ContainsKey).ToArray();
-            string[] valueIds = root.Operands.Where(id => !constants.ContainsKey(id)).ToArray();
-            if (maskIds.Length != 1 || valueIds.Length != 1 ||
-                !TryConstant(maskIds[0], out BigInteger mask) ||
-                mask < 0 || mask >= memory.Depth) return false;
+            if (!ReadAddressOperation(signal, "and", out string source, out string maskBits, out var mask) ||
+                mask >= memory.Depth) return false;
 
-            string source = valueIds[0];
             string? offsetBits = null;
-            string? offsetConstantId = null;
-            if (operations.TryGetValue(source, out HwOperationNode? add))
+            string? innerMaskBits = null;
+            if (operations.ContainsKey(source))
             {
-                if (add.Opcode != "add" || add.ResultType != S32 || add.Overflow != HwOverflowMode.Wrap ||
-                    add.Faults != HwFaultSemantics.None || add.Operands is not { Count: 2 } ||
-                    add.Operands.Any(string.IsNullOrEmpty) ||
-                    !usedOperations.Add(add.Id)) return false;
-                string[] addConstants = add.Operands.Where(constants.ContainsKey).ToArray();
-                string[] addInputs = add.Operands.Where(id => !constants.ContainsKey(id)).ToArray();
-                if (addConstants.Length != 1 || addInputs.Length != 1 ||
-                    !TryConstant(addConstants[0], out _) ||
-                    !IsSignedInt32Port(addInputs[0])) return false;
-                source = addInputs[0];
-                offsetBits = constants[addConstants[0]].BitPattern;
-                offsetConstantId = addConstants[0];
-            }
-            else if (!IsSignedInt32Port(source)) return false;
+                if (!ReadAddressOperation(source, "add", out source, out offsetBits, out var offset))
+                    return false;
+                if (operations.ContainsKey(source))
+                {
+                    if (!ReadAddressOperation(source, "and", out source, out innerMaskBits, out var innerMask) ||
+                        innerMask >= memory.Depth) return false;
 
-            address = new HwBoundedRamAddress(source, offsetBits, constants[maskIds[0]].BitPattern);
-            usedConstants.Add(maskIds[0]);
-            if (offsetConstantId is not null) usedConstants.Add(offsetConstantId);
+                    // BIR stores the offset as raw Int32 bits. The inner mask
+                    // bounds the input to [0, innerMask] before the addition.
+                    int delta = unchecked((int)(uint)offset);
+                    if (delta == 0 || (long)delta + (int)innerMask > int.MaxValue) return false;
+                }
+            }
+            if (!IsSignedInt32Port(source)) return false;
+
+            address = new HwBoundedRamAddress(source, offsetBits, maskBits) { InnerMaskBits = innerMaskBits };
+            return true;
+        }
+
+        bool ReadAddressOperation(string signal, string opcode, out string input,
+            out string bits, out BigInteger constantValue)
+        {
+            input = bits = "";
+            constantValue = default;
+            if (!operations.TryGetValue(signal, out var operation) || operation.Opcode != opcode ||
+                operation.ResultType != S32 || operation.Overflow != HwOverflowMode.Wrap ||
+                operation.Faults != HwFaultSemantics.None ||
+                operation.Operands is not [var first, var second] ||
+                string.IsNullOrEmpty(first) || string.IsNullOrEmpty(second) || !usedOperations.Add(signal))
+                return false;
+
+            if (constants.ContainsKey(first)) (first, second) = (second, first);
+            if (constants.ContainsKey(first) || !TryConstant(second, out constantValue)) return false;
+            input = first;
+            bits = constants[second].BitPattern;
+            usedConstants.Add(second);
             return true;
         }
 
