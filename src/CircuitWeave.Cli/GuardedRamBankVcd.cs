@@ -167,6 +167,7 @@ internal static class GuardedRamBankVcd
         var snapshots = new byte[(scenario.Vectors.Count + 1) / 2][];
         var values = new ulong?[widths.Length];
         var cellChanged = new bool[cells];
+        var initialSymbols = new HashSet<string>(StringComparer.Ordinal);
         var outputBits = new Dictionary<string, string>(outputs.Length, StringComparer.Ordinal);
         int index = -1;
         bool dump = false, inDump = false;
@@ -225,7 +226,11 @@ internal static class GuardedRamBankVcd
                     if (row.SequenceEqual("$dumpvars") && index == 0 && !dump)
                         dump = inDump = true;
                     else if (row.SequenceEqual("$end") && inDump)
+                    {
+                        if (initialSymbols.Count != symbols.Count)
+                            throw Refuse($"Initial dump lacks a selected signal for {side}.");
                         inDump = false;
+                    }
                     else
                         throw Refuse($"Unsupported VCD body directive for {side}.");
                     break;
@@ -254,7 +259,10 @@ internal static class GuardedRamBankVcd
 
         void Update(ReadOnlySpan<char> symbol, ReadOnlySpan<char> bits, bool scalar)
         {
-            if (!symbols.TryGetValue(symbol.ToString(), out var slots)) return;
+            string id = symbol.ToString();
+            if (!symbols.TryGetValue(id, out var slots)) return;
+            if (!dump || inDump && !initialSymbols.Add(id))
+                throw Refuse($"Unexpected initial update for {side}, symbol {id}.");
             // A shortened binary vector (b1) is legal. A scalar change (1)
             // cannot be used to overwrite a multi-bit observation.
             if (index < 0 || index >= scenario.Vectors.Count || bits.IsEmpty || bits.Length > widths[slots[0]] ||
@@ -271,7 +279,7 @@ internal static class GuardedRamBankVcd
             ulong? next = unknown ? null : value;
             foreach (int slot in slots)
             {
-                if (slot < cells && index > 0 && values[slot] != next)
+                if (slot < cells && !inDump && values[slot] != next)
                 {
                     if (index % 2 != 0)
                         throw Refuse($"Q changed on a falling edge for {side} at stimulus {index}, cell {slot}.");
@@ -281,6 +289,12 @@ internal static class GuardedRamBankVcd
                         throw Refuse($"Unexpected Q transition for {side} at stimulus {index}, cell {slot}.");
                     cellChanged[slot] = true;
                 }
+
+                // The public outputs observe registered state and must hold
+                // throughout the falling slot, even if a glitch would settle
+                // before the harness prints the next sample.
+                if (slot > cells && slot <= cells + outputs.Length && index % 2 != 0 && values[slot] != next)
+                    throw Refuse($"Output {outputs[slot - cells - 1].Name} changed on a falling edge for {side} at stimulus {index}.");
 
                 // The harness drives each input once at the start of the slot.
                 // A later restore must not hide an extra clock or input change.

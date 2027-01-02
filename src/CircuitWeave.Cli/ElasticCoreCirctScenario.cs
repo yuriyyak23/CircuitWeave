@@ -14,7 +14,7 @@ internal static class ElasticCoreCirctScenario
     internal sealed record Prepared(ExternalSimulationScenario Scenario, string PlanSha256, string ClockSha256,
         string HarnessSha256, string DriverSha256, ElasticTransferReplayResult Transfers);
 
-    private sealed record Expectations(string Schema, string ReportSha256, string SvReceiptSha256,
+    internal sealed record Expectations(string Schema, string ReportSha256, string SvReceiptSha256,
         ElasticTransferInputs TransferInputs, ImmutableArray<ExternalSimulationVector> Vectors);
 
     private static readonly JsonSerializerOptions Strict = new(JsonSerializerOptions.Web)
@@ -26,18 +26,11 @@ internal static class ElasticCoreCirctScenario
         MaxDepth = 32
     };
 
-    internal static Prepared Prepare(ElasticHandshakePlan plan, Guid originalInvocation, string reportSha256,
-        string svReceiptSha256, string expectationPath, string expectationSha256, CancellationToken token)
-    {
-        static void Require(bool condition, string reason)
-        {
-            if (!condition) throw new InvalidDataException("FG09-ELASTIC-CORE-PAIR: " + reason);
-        }
+    internal const int MaximumExpectationBytes = 8 * 1024 * 1024;
 
-        ArgumentNullException.ThrowIfNull(plan);
-        Require(originalInvocation != Guid.Empty && ExternalSimulationDigests.IsSha256(reportSha256) &&
-            ExternalSimulationDigests.IsSha256(svReceiptSha256), "Invalid export identity.");
-        byte[] bytes = CpuWindowInspectCommand.ReadPinnedJson(expectationPath, expectationSha256, 8 * 1024 * 1024, token);
+    internal static Expectations DecodeExpectations(byte[] bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = Strict.MaxDepth });
         int tokens = 0;
         while (reader.Read())
@@ -45,8 +38,20 @@ internal static class ElasticCoreCirctScenario
             if (++tokens > 2_000_000) throw new InvalidDataException("Elastic expectations exceed the token budget.");
             if ((tokens & 4095) == 0) token.ThrowIfCancellationRequested();
         }
-        var expected = JsonSerializer.Deserialize<Expectations>(bytes, Strict) ??
+        var result = JsonSerializer.Deserialize<Expectations>(bytes, Strict) ??
             throw new InvalidDataException("Missing elastic expectations.");
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    internal static Prepared Prepare(ElasticHandshakePlan plan, Guid originalInvocation, string reportSha256,
+        string svReceiptSha256, string expectationPath, string expectationSha256, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        Require(originalInvocation != Guid.Empty && ExternalSimulationDigests.IsSha256(reportSha256) &&
+            ExternalSimulationDigests.IsSha256(svReceiptSha256), "Invalid export identity.");
+        byte[] bytes = CpuWindowInspectCommand.ReadPinnedJson(expectationPath, expectationSha256, MaximumExpectationBytes, token);
+        var expected = DecodeExpectations(bytes, token);
         Require(expected.Schema == "circuitweave.elastic-core-pair-expectations/v1" &&
             expected.ReportSha256 == reportSha256 && expected.SvReceiptSha256 == svReceiptSha256 &&
             expected.TransferInputs is { } && expected.TransferInputs.Invocation == originalInvocation &&
@@ -59,10 +64,30 @@ internal static class ElasticCoreCirctScenario
         Require(replay.Transfers.Retired > 0, "At least one transaction must retire.");
         var clock = plan.Ports.Single(p => p.Kind == HwSignalKind.Clock).Name;
         var reset = plan.Ports.Single(p => p.Kind == HwSignalKind.Reset).Name;
-        var inputPorts = plan.Ports.Where(p => p.Direction == HwPortDirection.Input &&
+        var contract = new ExternalClockedPairContract(clock, reset) { PreEdgeHandshake = true };
+        CheckTransferVectors(expected, plan.Ports, contract, token, replay);
+
+        // Validate port coverage, value widths and stable setup for the generated harness.
+        var scenario = new ExternalSimulationScenario(plan.Ports.Select(p => new ExternalSimulationPort(p.Name, p.Type.Width,
+            p.Direction == HwPortDirection.Input ? ExternalSimulationDirection.Input : ExternalSimulationDirection.Output)).ToArray(),
+            expected.Vectors, true, ExternalSimulationDigests.ClockedPairContractText(contract)) { ClockedPair = contract };
+        var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(plan.WrapperModule, scenario);
+        return new(scenario, ExternalSimulationDigests.PlanSha256(scenario), ExternalSimulationDigests.ClockSha256(scenario),
+            artifacts.HarnessSha256, artifacts.DriverSha256, replay.Transfers);
+    }
+
+    private static void Require(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidDataException("FG09-ELASTIC-CORE-PAIR: " + reason);
+    }
+
+    internal static void CheckTransferVectors(Expectations expected, IReadOnlyList<HwPortContract> ports,
+        ExternalClockedPairContract contract, CancellationToken token, ElasticTransferReplayWithPostEdges? replay = null)
+    {
+        var inputPorts = ports.Where(p => p.Direction == HwPortDirection.Input &&
             p.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) &&
             p.Name is not (HwClockedProfiles.ValidInput or "out_ready")).ToArray();
-        var outputPorts = plan.Ports.Where(p => p.Direction == HwPortDirection.Output &&
+        var outputPorts = ports.Where(p => p.Direction == HwPortDirection.Output &&
             p.Name is not (HwClockedProfiles.ValidOutput or "in_ready")).ToArray();
         static string Bit(bool value) => value ? "1" : "0";
         static string Hex(string bits, int width)
@@ -75,7 +100,7 @@ internal static class ElasticCoreCirctScenario
         static void Equal(IReadOnlyDictionary<string, string> map, string port, string value)
         {
             if (map is null || !map.TryGetValue(port, out string? actual) || actual != value)
-                throw new InvalidDataException("Elastic vector differs at port " + port + ".");
+                throw new InvalidDataException($"FG09-ELASTIC-CORE-PAIR: Elastic vector differs at port {port}.");
         }
         void CheckOutput(ExternalSimulationVector vector, bool ready, bool valid, ElasticTransferTuple? payload)
         {
@@ -95,9 +120,9 @@ internal static class ElasticCoreCirctScenario
             var pre = expected.Vectors[i == 0 ? 0 : 2 * i - 1];
             var post = expected.Vectors[2 * i];
             Require(row is not null && pre is not null && post is not null, "Missing edge or vector.");
-            Equal(pre!.Inputs, clock, i == 0 ? "1" : "0");
-            Equal(post!.Inputs, clock, "1");
-            Equal(pre.Inputs, reset, Bit(row!.Reset));
+            Equal(pre!.Inputs, contract.ClockPort, i == 0 ? "1" : "0");
+            Equal(post!.Inputs, contract.ClockPort, "1");
+            Equal(pre.Inputs, contract.ResetPort, Bit(row!.Reset));
             Equal(pre.Inputs, "out_ready", Bit(row.OutReady));
             Equal(pre.Inputs, HwClockedProfiles.ValidInput, Bit(row.InValid));
             if (row.InValid && (!row.Reset || row.Input is not null))
@@ -108,17 +133,11 @@ internal static class ElasticCoreCirctScenario
                     Equal(pre.Inputs, inputPorts[p].Name, Hex(row.Input!.Fields[p], inputPorts[p].Type.Width));
             }
             CheckOutput(pre, row.InReady, row.OutValid, row.Output);
-            var postEdge = replay.PostEdges[i];
-            CheckOutput(post, postEdge.InReady, postEdge.OutValid, postEdge.Output);
+            if (replay is not null)
+            {
+                var postEdge = replay.PostEdges[i];
+                CheckOutput(post, postEdge.InReady, postEdge.OutValid, postEdge.Output);
+            }
         }
-
-        // The provider validates complete port coverage, hex widths, and stable low/high inputs.
-        var contract = new ExternalClockedPairContract(clock, reset) { PreEdgeHandshake = true };
-        var scenario = new ExternalSimulationScenario(plan.Ports.Select(p => new ExternalSimulationPort(p.Name, p.Type.Width,
-            p.Direction == HwPortDirection.Input ? ExternalSimulationDirection.Input : ExternalSimulationDirection.Output)).ToArray(),
-            expected.Vectors, true, ExternalSimulationDigests.ClockedPairContractText(contract)) { ClockedPair = contract };
-        var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(plan.WrapperModule, scenario);
-        return new(scenario, ExternalSimulationDigests.PlanSha256(scenario), ExternalSimulationDigests.ClockSha256(scenario),
-            artifacts.HarnessSha256, artifacts.DriverSha256, replay.Transfers);
     }
 }

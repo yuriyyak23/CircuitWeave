@@ -6,20 +6,16 @@ namespace CircuitWeave.Cli;
 internal sealed class GuardedRamProbeCoverage
 {
     internal readonly record struct Commit(int Phase, int? WriteStep);
-    private sealed record Lane(int Phase, int Bank, int FirstOrder, int SecondOrder,
-        bool Neither, bool FirstWriter, bool SecondWriter);
-    private sealed record Evidence(int Transactions, int Commits, int Writes,
-        int SharedEdges, int SeparateEdges, Lane[] Lanes);
-
-    private readonly Evidence evidence;
+    private readonly GuardedRamTrace.Evidence evidence;
     private readonly GuardedRamTrace.Transaction[] transactions;
+    private readonly Dictionary<string, int[]>? namedReset;
     private Commit[]? sharedPath;
     private IReadOnlyList<int[][]>? sharedImages;
     private int[][]? sharedResetImage;
 
     internal GuardedRamProbeCoverage(JsonElement element, GuardedRamTrace.Vectors vectors, int bank)
     {
-        evidence = element.Deserialize<Evidence>(ClockedParityCommand.Strict)
+        evidence = element.Deserialize<GuardedRamTrace.Evidence>(ClockedParityCommand.Strict)
             ?? throw new InvalidDataException("Missing guarded lane evidence.");
         transactions = vectors.Transactions;
         Require(evidence.Transactions == transactions.Length && evidence.Commits >= transactions.Length &&
@@ -29,7 +25,11 @@ internal sealed class GuardedRamProbeCoverage
             evidence.Lanes.SequenceEqual(evidence.Lanes.OrderBy(l => l.Phase).ThenBy(l => l.Bank)) &&
             evidence.Lanes.Any(l => l.Bank == bank && l.Neither && l.FirstWriter && l.SecondWriter),
             "Missing selected-lane coverage or inconsistent guarded transaction counts.");
-        bool sourceOrder = vectors.Schema == "circuitweave.ram-guarded-vectors/v2";
+        Require(vectors.UsesNamedBanks
+            ? evidence.BankTargets is { } names && names.SequenceEqual(vectors.BankTargets!, StringComparer.Ordinal)
+            : evidence.BankTargets is null, "Allocation bank identities differ from the independently pinned order.");
+        namedReset = vectors.ResetBanks;
+        bool sourceOrder = vectors.UsesSourceOrder;
         foreach (var transaction in transactions)
         {
             var writes = transaction.Writes;
@@ -44,6 +44,7 @@ internal sealed class GuardedRamProbeCoverage
     internal void CheckSide(string side, IReadOnlyList<Commit> logical, int[][] resetImage,
         IReadOnlyList<int[][]> images, int edges)
     {
+        if (namedReset is not null) CheckNamedImage(resetImage, namedReset, "reset");
         if (sharedResetImage is null) sharedResetImage = resetImage;
         else
             Require(SameBankImage(sharedResetImage, resetImage),
@@ -102,6 +103,33 @@ internal sealed class GuardedRamProbeCoverage
     {
         Require(images.Count == transactions.Length && images.All(banks => banks.Length == images[0].Length),
             "Missing physical bank image at retirement.");
+        if (evidence.BankTargets is not null)
+        {
+            for (int i = 0; i < images.Count; i++)
+                CheckNamedImage(images[i], transactions[i].Banks, $"retirement {i}");
+        }
+        else CheckUnnamedImages(images);
+
+        if (sharedImages is not null)
+            for (int i = 0; i < images.Count; i++)
+                Require(SameBankImage(sharedImages[i], images[i]),
+                    "Shared and separate RAM images differ at retirement.");
+        sharedImages ??= images;
+    }
+
+    private void CheckNamedImage(int[][] image, Dictionary<string, int[]> expected, string stage)
+    {
+        var names = evidence.BankTargets!;
+        Require(image.Length == names.Length && expected.Count == names.Length,
+            $"Bank count differs at {stage}.");
+        for (int bank = 0; bank < names.Length; bank++)
+            Require(expected.TryGetValue(names[bank], out var cells) && cells is not null &&
+                image[bank].AsSpan().SequenceEqual(cells),
+                $"Image of bank {bank} ({names[bank]}) differs at {stage}.");
+    }
+
+    private void CheckUnnamedImages(IReadOnlyList<int[][]> images)
+    {
         // Vectors identify targets by name, HWIR by ordinal. Match entire
         // histories so the correspondence cannot change between retirements.
         // Exact symbol identity remains part of the allocation/BIR replay.
@@ -120,11 +148,6 @@ internal sealed class GuardedRamProbeCoverage
             string? match = targets.FirstOrDefault(Matches);
             Require(match is not null && targets.Remove(match), "Committed RAM image differs from the independent history.");
         }
-        if (sharedImages is not null)
-            for (int i = 0; i < images.Count; i++)
-                Require(SameBankImage(sharedImages[i], images[i]),
-                    "Shared and separate RAM images differ at retirement.");
-        sharedImages ??= images;
     }
 
     private static bool SameBankImage(int[][] first, int[][] second)

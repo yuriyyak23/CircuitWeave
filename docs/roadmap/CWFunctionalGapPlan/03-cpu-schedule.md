@@ -192,7 +192,7 @@ SourceReviewed, внешний экспорт и проверка parity NotRun.
 
 ## C593 · RW-47/T28 · оси сравнения v3
 
-`pipeline compare-cpu-window --change source|reference|options` принимает `--baseline-request` и `--request` с SHA из двух внешних наборов pins. После cold-open сравниваются неизменные входы, target и эффекты; выбранная ось должна менять Semantic/BIR keys. Профиль исключает generator и framework authority.
+`pipeline compare-cpu-window` принимает два pinned checkpoint с `--stage-root`, `--manifest-sha256`, `--pins`, `--pins-sha256` и соответствующими `--baseline-manifest-sha256`, `--baseline-pins`, `--baseline-pins-sha256`. Для `--change source|reference|options` нужны `--baseline-request` и `--request`, чьи байты сверяются с pins. Выбранная ось меняет Semantic/BIR keys при сохранении остальных входов, target и эффектов. Generator и framework authority исключены из профиля.
 
 <a id="c593--compiler-axis-step-binding"></a>
 
@@ -230,6 +230,10 @@ SourceReviewed, Release CLI BuildConfirmed; repeat retain, cold-open и адре
 
 `early-high-response` использует первый фактический STA и слот перед ответом старшего байта при положительной latency. Старший байт берётся из текущего образа, отказ проверяется на копии состояния, затем проверяются повторный start, штатный слот ответа и reset. SourceReviewed, приёмка NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели — серийный календарь с положительной latency. [Очередь](../../TEST_TODO.md#fg-12t29--early-high-byte-response).
 
+<a id="t29rw48--early-low-byte-response"></a>
+
+CLI profile `early-low-response` uses the first STA with positive latency and presents the correct low byte in slot `lowSlot + latency − 1`. For L=1, injection coincides with low-read acceptance, while the response is due in the next enabled slot. Fetch and low read are accepted once; the early response latches sticky fault without high read, store or retirement. A retry in the on-time low-byte slot does not clear the fault; disabled reset clears it and a fresh fetch starts normally. SourceReviewed, acceptance NotRun. CPU/Host supplies pinned SEM, image and independent expected pins; target owner supplies the serial calendar; Host/Linux supplies captures. [Очередь](../../TEST_TODO.md#t29rw48--early-low-byte-response).
+
 В текущем live профиле первый кадр остаётся STA. CLI связывает исходные pins с первым STA, derivation и replay требуют начальный STA, а проверка SEM закрепляет исходный PC, полный образ и результат. Для NOP-first нужны отдельные независимые SEM pins и образ с ожиданиями от CPU/Host, серийная цель от владельца и согласованное расширение reader и календаря. SourceReviewed, приёмка NotRun. [Очередь](../../TEST_TODO.md#t29rw48--nop-first-admission).
 
 
@@ -258,7 +262,7 @@ RAM observation сверяет каждое принятое чтение/зап
 
 ### T29/RW48 · RAM reader response fault state
 
-Shared CLI RAM reader checks response-fault profiles against pinned CPU frames. At the fault edge it checks idle phase and that A matches the frame, preserves cycles/opcode/low/high from pre-edge Q, then checks sticky fault on retry. After disabled reset it verifies PC/A at the first fetch. Mismatches return `T29-LIVE-STEP-MEMORY`.  [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Queue](../../TEST_TODO.md#t29rw48--ram-reader-response-fault-state)
+Общий RAM reader сверяет одинаковые start, response_valid и read_data на отключённом фронте и следующем fault-фронте. Он проверяет удержание Q, состояние по независимому кадру CPU и sticky fault на retry. На disabled reset остаётся активным start, а response_valid и read_data обнулены. Следующий разрешённый фронт выставляет первый fetch из reset PC/A. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Состояние при fault](../../TEST_TODO.md#t29rw48--ram-reader-response-fault-state) · [Стимул и reset](../../TEST_TODO.md#t29rw48--disabled-fault-offer)
 
 <a id="t29rw48--response-latch-destination"></a>
 
@@ -266,7 +270,7 @@ Shared CLI RAM reader checks response-fault profiles against pinned CPU frames. 
 
 ## T29/RW48 · RAM response probes v1
 
-Все 13 текущих профилей `pipeline preview-cpu-step` доступны читателям RAM в `inspect-cpu-step-rtl` и `reopen-cpu-step-parity`. Неизменны STA-first, независимые pins, ограничение 4096 фронтов и 1 MiB на observation. При ошибке ответа сверяется только записанная часть трассы. Последний fetch после reset остаётся запросом на выходе контроллера до следующего разрешённого фронта. В `reset-stale-fetch` запись продолжается через штатные кадры. [Фаза 07](07-interfaces.md#t29rw48--ram-response-probes-v1) · [Очередь](../../TEST_TODO.md#t29rw48--ram-response-probes-v1)
+Поддержанные профили `pipeline preview-cpu-step` доступны читателям RAM в `inspect-cpu-step-rtl` и `reopen-cpu-step-parity`. Неизменны STA-first, независимые pins, ограничение 4096 фронтов и 1 MiB на observation. При ошибке ответа сверяется только записанная часть трассы. Последний fetch после reset остаётся запросом на выходе контроллера до следующего разрешённого фронта. В `reset-stale-fetch` запись продолжается через штатные кадры. [Фаза 07](07-interfaces.md#t29rw48--ram-response-probes-v1) · [Очередь](../../TEST_TODO.md#t29rw48--ram-response-probes-v1)
 
 <a id="t29rw48--stale-fetch-restart-calendar"></a>
 

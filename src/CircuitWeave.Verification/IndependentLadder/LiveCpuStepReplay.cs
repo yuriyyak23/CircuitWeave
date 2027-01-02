@@ -29,7 +29,7 @@ public static class LiveCpuStepReplay
     public static bool SupportsBusProfile(string? profile) => profile is
         "sta-nop" or "missing-fetch-response" or "unsupported-opcode" or "unsolicited-response" or "late-low-response"
         or "late-high-response" or "post-store-response" or "busy-start" or "parity-reset"
-        or "reset-stale-fetch" or "store-stall" or "early-high-response" or "reset-before-store" or "reset-after-store";
+        or "reset-stale-fetch" or "store-stall" or "early-low-response" or "early-high-response" or "reset-before-store" or "reset-after-store";
 
     private static (ImmutableArray<CpuWindowFrame> Frames, ImmutableArray<LiveCpuStepBusEdge> Edges)
         ObserveCore(ClockedStateEvaluator graph, CpuWindowPlan witness, ReadOnlyMemory<byte> initialImage,
@@ -70,8 +70,14 @@ public static class LiveCpuStepReplay
             throw new VerificationRefusal("FG03-LIVE-STEP", "Missing memory port profile.");
         int latency = memoryPort.ReadLatencyCycles;
         Require(latency is >= 0 and <= 30, "Unsupported read latency.");
-        if (profile == "early-high-response")
-            Require(latency > 0, "An early high-byte response requires positive memory latency.");
+        int earlyOperand = profile switch
+        {
+            "early-low-response" => 1,
+            "early-high-response" => 2,
+            _ => 0
+        };
+        if (earlyOperand != 0)
+            Require(latency > 0, "An early operand response requires positive memory latency.");
         byte[] image = initialImage.ToArray();
         static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         var state = requiredOutputs.Keys.ToImmutableDictionary(name => name, _ => 0UL, StringComparer.Ordinal);
@@ -372,15 +378,15 @@ public static class LiveCpuStepReplay
                 bool valid = responses.Remove(cycle, out byte data);
                 // Probe from the same pre-edge state. Only the normal edge below
                 // advances the trace or commits a store to the image.
-                if (profile == "early-high-response" && !capturedProbe && staBranch &&
-                    cycle == highSlot + latency - 1)
+                if (earlyOperand != 0 && !capturedProbe && staBranch &&
+                    cycle == (earlyOperand == 1 ? lowSlot : highSlot) + latency - 1)
                 {
-                    Require(!valid && state["write"] == 0 && write is null && reads.Count == 3 &&
-                        reads[2].Address == unchecked((ushort)(pc + 2)) &&
+                    Require(!valid && state["write"] == 0 && write is null && reads.Count == earlyOperand + 1 &&
+                        reads[earlyOperand].Address == unchecked((ushort)(pc + earlyOperand)) &&
                         responses.TryGetValue(cycle + 1, out byte earlyData) &&
-                        earlyData == reads[2].Value && earlyData == image[reads[2].Address],
-                        "An early response requires the outstanding high byte and no due response or store.");
-                    RequireResponseFault(1, reads[2].Value, i, cycle, "early-high-response", late: reads[2].Value);
+                        earlyData == reads[earlyOperand].Value && earlyData == image[reads[earlyOperand].Address],
+                        "An early response requires the outstanding operand byte and no due response or store.");
+                    RequireResponseFault(1, reads[earlyOperand].Value, i, cycle, profile!, late: reads[earlyOperand].Value);
                 }
                 if (valid)
                 {

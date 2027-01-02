@@ -46,7 +46,7 @@ internal static class ElasticCoreCirctCapture
         string planPin = options["--elastic-core-pair-plan-sha256"];
         string expectationPin = options["--elastic-core-pair-expectations-sha256"];
         byte[] planBytes = Read("--elastic-core-pair-plan", PlanLimit);
-        byte[] expectations = Read("--elastic-core-pair-expectations", 8 * 1024 * 1024);
+        byte[] expectations = Read("--elastic-core-pair-expectations", ElasticCoreCirctScenario.MaximumExpectationBytes);
         using var document = JsonDocument.Parse(planBytes, new JsonDocumentOptions { MaxDepth = 32, AllowDuplicateProperties = false });
         var plan = document.RootElement;
         var host = JsonSerializer.Deserialize<Host>(Read("--elastic-core-pair-host", 16 * 1024), Strict)
@@ -70,9 +70,19 @@ internal static class ElasticCoreCirctCapture
             host.IverilogPath != host.VvpPath && ToolOk(host.Iverilog, "iverilog") && ToolOk(host.Vvp, "vvp"),
             "Invalid Host paths or tools.");
 
-        using var expected = JsonDocument.Parse(expectations, new JsonDocumentOptions { MaxDepth = 32, AllowDuplicateProperties = false });
-        var vectors = expected.RootElement.GetProperty("vectors").Deserialize<ExternalSimulationVector[]>(Strict)
-            ?? throw new InvalidDataException("Missing independent elastic vectors.");
+        var expected = ElasticCoreCirctScenario.DecodeExpectations(expectations, token);
+        var vectors = expected.Vectors;
+        var transferInputs = expected.TransferInputs;
+        Guid invocation = plan.GetProperty("originalInvocation").GetGuid();
+        Require(invocation != Guid.Empty && plan.GetProperty("currentInvocation").GetGuid() != Guid.Empty &&
+            expected.Schema == "circuitweave.elastic-core-pair-expectations/v1" &&
+            expected.ReportSha256 == plan.GetProperty("reportSha256").GetString() &&
+            expected.SvReceiptSha256 == plan.GetProperty("svReceiptSha256").GetString() &&
+            transferInputs is not null && transferInputs.Invocation == invocation &&
+            transferInputs.WrapperSha256 == plan.GetProperty("native").GetProperty("wrapperSha256").GetString() &&
+            !transferInputs.Trace.IsDefault && transferInputs.Trace.Length is >= 5 and <= 4096 &&
+            !vectors.IsDefault && vectors.Length == 2 * transferInputs.Trace.Length - 1,
+            "Independent expectations differ.");
         ExternalSimulationScenario scenario;
         if (compact)
         {
@@ -104,6 +114,8 @@ internal static class ElasticCoreCirctCapture
             reset.Name == pair.ResetPort &&
             scenario.Vectors.Count is >= 9 and <= 8191 && scenario.Vectors.Count % 2 == 1,
             "Scenario differs from the issued wrapper ports, clock, reset or 5–4096 rising edges.");
+        ElasticCoreCirctScenario.CheckTransferVectors(expected, wrapperPorts, scenario.ClockedPair!, token);
+
         string top = plan.GetProperty("top").GetString()!;
         string planSha = ExternalSimulationDigests.PlanSha256(scenario);
         string clockSha = ExternalSimulationDigests.ClockSha256(scenario);
@@ -112,17 +124,15 @@ internal static class ElasticCoreCirctCapture
             plan.GetProperty("clockSha256").GetString() == clockSha &&
             plan.GetProperty("harnessSha256").GetString() == artifacts.HarnessSha256 &&
             plan.GetProperty("driverSha256").GetString() == artifacts.DriverSha256, "Scenario pins differ.");
-        var transferInputs = expected.RootElement.GetProperty("transferInputs");
-        Guid invocation = plan.GetProperty("originalInvocation").GetGuid();
-        Require(invocation != Guid.Empty && plan.GetProperty("currentInvocation").GetGuid() != Guid.Empty &&
-            expected.RootElement.GetProperty("schema").GetString() == "circuitweave.elastic-core-pair-expectations/v1" &&
-            transferInputs.GetProperty("invocation").GetGuid() == invocation &&
-            transferInputs.GetProperty("wrapperSha256").GetString() == plan.GetProperty("native").GetProperty("wrapperSha256").GetString() &&
-            transferInputs.GetProperty("trace").GetArrayLength() == (scenario.Vectors.Count + 1) / 2 &&
-            (compact || JsonElement.DeepEquals(expected.RootElement.GetProperty("vectors"), plan.GetProperty("scenario").GetProperty("vectors"))) &&
-            expected.RootElement.GetProperty("reportSha256").GetString() == plan.GetProperty("reportSha256").GetString() &&
-            expected.RootElement.GetProperty("svReceiptSha256").GetString() == plan.GetProperty("svReceiptSha256").GetString(),
-            "Independent expectations differ.");
+        if (!compact)
+        {
+            Require(scenario.Vectors.Count == vectors.Length, "Inline and independent vector counts differ.");
+            using var rawExpectations = JsonDocument.Parse(expectations,
+                new JsonDocumentOptions { MaxDepth = Strict.MaxDepth, AllowDuplicateProperties = false });
+            Require(rawExpectations.RootElement.TryGetProperty("vectors", out var rawVectors) &&
+                JsonElement.DeepEquals(rawVectors, plan.GetProperty("scenario").GetProperty("vectors")),
+                "Inline and independent vectors differ.");
+        }
 
         (ExternalSimulationRequest Request, byte[] Rtl, string CorePin, string WrapperPin) Bind(string name, string pin)
         {
@@ -203,7 +213,7 @@ internal static class ElasticCoreCirctCapture
         foreach (var (request, rtl) in new[] { (prepared.Native, prepared.NativeRtl), (prepared.Circt, prepared.CirctRtl) })
         {
             Require(CpuWindowInspectCommand.ReadPinnedJson(request.SourcePath, request.SourceSha256,
-                8 * 1024 * 1024, token).AsSpan().SequenceEqual(prepared.Expectations) &&
+                ElasticCoreCirctScenario.MaximumExpectationBytes, token).AsSpan().SequenceEqual(prepared.Expectations) &&
                 CpuWindowInspectCommand.ReadPinnedJson(request.RtlPath, request.RtlSetDigest,
                     8 * 1024 * 1024, token).AsSpan().SequenceEqual(rtl), "Staged Host bytes differ.");
         }

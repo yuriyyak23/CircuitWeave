@@ -38,7 +38,7 @@ public static class FixedPointPipelineReplay
             profile is FixedPointMultiplyProfiles.SignedFloorWrap or
             FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
             FixedPointMultiplyProfiles.SignedCeilingWrap ||
-            profile is FixedPointMultiplyProfiles.SignedQ15FloorSaturate or FixedPointMultiplyProfiles.SignedFloorSaturate;
+            profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate || FixedPointMultiplyProfiles.IsSignedClamping(profile);
         bool unsignedSaturate = FixedPointMultiplyProfiles.IsUnsignedSaturating(profile);
         bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);
         bool ceiling = FixedPointMultiplyProfiles.IsCeiling(profile);
@@ -99,7 +99,7 @@ public static class FixedPointPipelineReplay
                     !((towardZero || nearestEven) && (op.Opcode is "add" or "and")) &&
                     !((nearest || ceiling) && op.Opcode == "add") &&
                     !(saturate && (op.Opcode is "eq" or "mux" ||
-                        profile == FixedPointMultiplyProfiles.SignedFloorSaturate && op.Opcode == "lt_signed" ||
+                        FixedPointMultiplyProfiles.IsSignedClamping(profile) && op.Opcode == "lt_signed" ||
                         unsignedSaturate && op.Opcode == "lt_unsigned"))) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
                 op.ResultType.Width is < 1 or > 64))

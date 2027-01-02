@@ -11,11 +11,23 @@ internal static class GuardedRamTrace
     internal const int MaximumBytes = 256 * 1024;
     private const int MaximumEdges = 4096;
 
-    internal sealed record Vectors(string Schema, string PinsSha256, Transaction[] Transactions);
+    private const string NamedBanksSchema = "circuitweave.ram-guarded-vectors/v3";
+
+    internal sealed record Vectors(string Schema, string PinsSha256, Transaction[] Transactions,
+        string[]? BankTargets = null, Dictionary<string, int[]>? ResetBanks = null)
+    {
+        internal bool UsesNamedBanks => Schema == NamedBanksSchema;
+        internal bool UsesSourceOrder => Schema != "circuitweave.ram-guarded-vectors/v1";
+    }
     internal sealed record Transaction(ulong[] Inputs, ulong ResultBits, Dictionary<string, int[]> Banks,
         Dictionary<string, ulong> Fields, Store[] Writes);
     internal sealed record Store(int Step, int Phase, int Bank, int Order, int Address, int Data);
     private sealed record Lane(int Phase, int Bank, RamScheduledMemoryAccess First, RamScheduledMemoryAccess Second);
+    internal sealed record LaneEvidence(int Phase, int Bank, int FirstOrder, int SecondOrder,
+        bool Neither, bool FirstWriter, bool SecondWriter);
+    internal sealed record Evidence(int Transactions, int Commits, int Writes,
+        int SharedEdges, int SeparateEdges, LaneEvidence[] Lanes,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? BankTargets = null);
     private sealed record Observation(int Edges, int Commits, int Writes, int[] Coverage, int[] Path);
 
     private static void Require(bool accepted, string reason)
@@ -34,11 +46,24 @@ internal static class GuardedRamTrace
             RespectNullableAnnotations = true,
             MaxDepth = 8
         }) ?? throw new InvalidDataException("FG11-GUARDED-TRACE: Missing expectations.");
-        Require((input.Schema is "circuitweave.ram-guarded-vectors/v1" or "circuitweave.ram-guarded-vectors/v2") && input.PinsSha256 == pin &&
+        Require((input.Schema is "circuitweave.ram-guarded-vectors/v1" or "circuitweave.ram-guarded-vectors/v2" or NamedBanksSchema) &&
+            input.PinsSha256 == pin &&
             input.Transactions is { Length: >= 1 and <= 64 } &&
             input.Transactions.All(t => t is { Inputs.Length: <= 64, Writes.Length: <= MaximumEdges } &&
                 t.Banks is not null && t.Fields is not null && t.Writes.All(w => w is not null)),
             "Expected 1..64 bounded transactions for this pinned pair.");
+        if (input.UsesNamedBanks)
+        {
+            Require(input.BankTargets is { Length: >= 1 and <= 4 } &&
+                input.BankTargets.All(name => !string.IsNullOrWhiteSpace(name)) &&
+                input.BankTargets.Distinct(StringComparer.Ordinal).Count() == input.BankTargets.Length &&
+                input.ResetBanks is { } reset && reset.Count == input.BankTargets.Length &&
+                input.BankTargets.All(name => reset.TryGetValue(name, out var cells) &&
+                    cells is { Length: > 0 } && cells.All(cell => cell is >= 0 and <= 255)),
+                "Expected unique ordered bank targets and an exact named reset image.");
+        }
+        else
+            Require(input.BankTargets is null && input.ResetBanks is null, "Named bank images require vectors/v3.");
         return input;
     }
 
@@ -46,36 +71,34 @@ internal static class GuardedRamTrace
         RamHwirTrace shared, RamHwirTrace separate, GuardedRamRtlPlan? sharedRtl, GuardedRamRtlPlan? separateRtl, CancellationToken token)
     {
         var input = Decode(bytes, pin);
-        bool sourceOrder = input.Schema == "circuitweave.ram-guarded-vectors/v2";
+        string[]? bankTargets = input.UsesNamedBanks ? sharedPlan.Banks.Select(bank => bank.Target).ToArray() : null;
+        if (bankTargets is not null)
+            Require(bankTargets.SequenceEqual(input.BankTargets!, StringComparer.Ordinal) &&
+                separatePlan.Banks.Select(bank => bank.Target).SequenceEqual(bankTargets, StringComparer.Ordinal),
+                "Allocation bank identities differ from the independently pinned order.");
 
         var lanes = sharedPlan.MemorySchedule!.Accesses.Where(a => a.OutputVersion.HasValue)
             .GroupBy(a => (a.Phase, a.Bank)).Where(g => g.Count() == 2)
             .OrderBy(g => g.Key.Phase).ThenBy(g => g.Key.Bank)
             .Select(g => new Lane(g.Key.Phase, g.Key.Bank, g.First(), g.Last())).ToArray();
         Require(lanes.Length > 0, "Missing shared lane.");
-        var first = Observe(shared, sharedPlan, lanes, input.Transactions, sharedRtl, sourceOrder, token);
-        var second = Observe(separate, separatePlan, lanes, input.Transactions, separateRtl, sourceOrder, token);
+        var first = Observe(shared, sharedPlan, lanes, input, sharedRtl, token);
+        var second = Observe(separate, separatePlan, lanes, input, separateRtl, token);
         Require(first.Commits == second.Commits && first.Writes == second.Writes &&
             first.Path.SequenceEqual(second.Path) &&
             first.Coverage.SequenceEqual(second.Coverage), "Logical progress or lane coverage differs.");
         int? probeBank = sharedRtl?.ProbeBank;
         Require(lanes.Where((lane, i) => first.Coverage[i] == 7 && (probeBank is null || lane.Bank == probeBank)).Any(),
             "One shared lane in the selected bank must exercise each writer and both guards false.");
-        return new
-        {
-            transactions = input.Transactions.Length, first.Commits, first.Writes,
-            sharedEdges = first.Edges, separateEdges = second.Edges,
-            lanes = lanes.Select((lane, i) => new
-            {
-                lane.Phase, lane.Bank, firstOrder = lane.First.Order, secondOrder = lane.Second.Order,
-                neither = (first.Coverage[i] & 1) != 0, firstWriter = (first.Coverage[i] & 2) != 0,
-                secondWriter = (first.Coverage[i] & 4) != 0
-            })
-        };
+        var laneEvidence = lanes.Select((lane, i) => new LaneEvidence(lane.Phase, lane.Bank,
+            lane.First.Order, lane.Second.Order, (first.Coverage[i] & 1) != 0,
+            (first.Coverage[i] & 2) != 0, (first.Coverage[i] & 4) != 0)).ToArray();
+        return new Evidence(input.Transactions.Length, first.Commits, first.Writes, first.Edges, second.Edges,
+            laneEvidence, bankTargets);
     }
 
     private static Observation Observe(RamHwirTrace trace, RamAllocationPlan allocation, Lane[] lanes,
-        Transaction[] transactions, GuardedRamRtlPlan? rtl, bool sourceOrder, CancellationToken token)
+        Vectors input, GuardedRamRtlPlan? rtl, CancellationToken token)
     {
         int edges = 0, commits = 0, writes = 0;
         var coverage = new int[lanes.Length];
@@ -84,7 +107,7 @@ internal static class GuardedRamTrace
             .OrderBy(a => a.Order);
         // v1 serialized independent banks in ordinal order within one commit.
         // v2 preserves source order for interleaved writes across banks.
-        var stores = (sourceOrder ? writesInPlan : writesInPlan.OrderBy(a => a.Bank).ThenBy(a => a.Order))
+        var stores = (input.UsesSourceOrder ? writesInPlan : writesInPlan.OrderBy(a => a.Bank).ThenBy(a => a.Order))
             .ToLookup(a => a.Phase);
         ulong expectedResult = 0;
         void Edge(bool reset, bool enable, ulong[] inputs, ulong? completion = null,
@@ -99,12 +122,24 @@ internal static class GuardedRamTrace
             rtl?.Add(reset, enable, inputs, trace.Reference.Logical.OutValid, expectedResult, writesAtCommit);
         }
 
+        void CheckResetImage()
+        {
+            if (input.ResetBanks is not { } expected) return;
+            var actual = trace.Reference.Logical.Banks;
+            Require(actual.Count == expected.Count && actual.All(pair =>
+                expected.TryGetValue(pair.Key, out var cells) &&
+                pair.Value.Elements.Select(value => (int)value).SequenceEqual(cells)),
+                "Reset bank differs from the independently pinned image.");
+        }
+
         // Check reset dominance on a launched, unfinished transaction. The first
         // real launch below must see the reset image, not the aborted operation.
         Edge(true, false, []);
-        Edge(false, true, transactions[0].Inputs);
+        CheckResetImage();
+        Edge(false, true, input.Transactions[0].Inputs);
         Edge(true, false, []);
-        foreach (var transaction in transactions)
+        CheckResetImage();
+        foreach (var transaction in input.Transactions)
         {
             var idleInputs = new ulong[transaction.Inputs.Length];
             var writesByStep = rtl?.ProbeBank is not null ? transaction.Writes.ToLookup(w => w.Step) : null;

@@ -139,8 +139,14 @@ internal static class LiveCpuStepMemoryObservation
         bool staleFetch = host.Profile == "reset-stale-fetch";
         bool storeStall = host.Profile == "store-stall";
         bool busyStart = host.Profile == "busy-start";
-        bool faultProbe = host.Profile is "missing-fetch-response" or "unsupported-opcode" or
-            "unsolicited-response" or "early-high-response" or "late-low-response" or "late-high-response";
+        int earlyOperand = host.Profile switch
+        {
+            "early-low-response" => 1,
+            "early-high-response" => 2,
+            _ => 0
+        };
+        bool faultProbe = earlyOperand != 0 || host.Profile is "missing-fetch-response" or "unsupported-opcode" or
+            "unsolicited-response" or "late-low-response" or "late-high-response";
         Require(storeReset || fetchReset || staleFetch || faultProbe ||
             host.Profile is "sta-nop" or "busy-start" or "post-store-response",
             "Unsupported memory observation profile.");
@@ -338,7 +344,8 @@ internal static class LiveCpuStepMemoryObservation
                         value == p.Value), "Controller did not return to its reset state.");
                 if (faultProbe)
                 {
-                    Require(edge == plan.EdgeCount - 2 && retried && !enable && !request &&
+                    Require(edge == plan.EdgeCount - 2 && retried && !enable && !request && start &&
+                        Bit(high.Inputs, "response_valid") == "0" && Number(high.Inputs, "read_data") == 0 &&
                         Bit(prior, "fault") == "1" && Bit(high.ExpectedOutputs, "fault") == "0",
                         "Expected disabled reset after the fault retry.");
                     // Pending responses belong to the cancelled instruction, never to its restart.
@@ -510,15 +517,22 @@ internal static class LiveCpuStepMemoryObservation
                     $"Response fault or retry changed architectural state at edge {edge}.");
                 if (!faultSeen)
                 {
+                    var heldOffer = plan.Scenario.Vectors[2 * edge - 2].Inputs;
+                    Require(Bit(heldOffer, contract.ResetPort) == "0" &&
+                        Bit(heldOffer, "enable") == "0" && Bit(heldOffer, "start") == "0" &&
+                        Bit(heldOffer, "response_valid") == (valid ? "1" : "0") &&
+                        Number(heldOffer, "read_data") == busData,
+                        $"Expected the same response offer on the disabled edge before fault at edge {edge}.");
                     Require(edge == plan.EdgeCount - 4 && !start && frameReads > 0 && (host.Profile switch
                     {
                         "missing-fetch-response" => frameReads == 1 && due && !valid && busData == response,
                         "unsupported-opcode" => frameReads == 1 && due && valid && busData == 0xff &&
                             response == frame.Reads[0].Value,
                         "unsolicited-response" => !due && valid && busData == 0,
-                        "early-high-response" => frameReads == 3 && !due && valid && latency > 0 &&
-                            pending.TryGetValue(slot, out var next) && next.Ordinal == 2 &&
-                            busData == next.Data && next.Data == frame.Reads[2].Value,
+                        "early-low-response" or "early-high-response" =>
+                            frameReads == earlyOperand + 1 && !due && valid && latency > 0 &&
+                            pending.TryGetValue(slot, out var next) && next.Ordinal == earlyOperand &&
+                            busData == next.Data && next.Data == frame.Reads[earlyOperand].Value,
                         "late-low-response" => frameReads == 2 && due && scheduledRead.Ordinal == 1 && !valid && busData == response,
                         "late-high-response" => frameReads == 3 && due && scheduledRead.Ordinal == 2 && !valid && busData == response,
                         _ => false
@@ -530,12 +544,12 @@ internal static class LiveCpuStepMemoryObservation
                     int retryOperand = host.Profile switch
                     {
                         "late-low-response" => 1,
-                        "early-high-response" or "late-high-response" => 2,
-                        _ => 0
+                        "late-high-response" => 2,
+                        _ => earlyOperand
                     };
                     Require(edge == plan.EdgeCount - 3 && !request && start && valid == (retryOperand != 0) &&
                         (retryOperand != 0 ? busData == frame.Reads[retryOperand].Value : busData == 0) &&
-                        (host.Profile != "early-high-response" || due && response == busData),
+                        (earlyOperand == 0 || due && scheduledRead.Ordinal == earlyOperand && response == busData),
                         "Expected a sticky fault on the immediate retry.");
                     retried = true;
                 }

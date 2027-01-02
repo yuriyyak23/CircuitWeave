@@ -49,7 +49,7 @@ public static class FixedPointMultiplyProfile
         bool signed = IsSigned(profile);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool saturate = profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
-        bool clamp = profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
+        bool clamp = FixedPointMultiplyProfiles.IsSignedClamping(profile);
         bool unsignedClamp = FixedPointMultiplyProfiles.IsUnsignedSaturating(profile);
         if (!FixedPointMultiplyProfiles.IsSupported(profile, fraction) ||
             graph.Roots.Length != 1 || graph.Sources.Length != 1 || graph.Sources[0] is not { Projection: { } p, Candidate: { } design } ||
@@ -60,8 +60,7 @@ public static class FixedPointMultiplyProfile
         string multiply = $"Multiply:{wide}({wide},{wide})";
         string shift = $"ShiftRight:{wide}({wide},int)";
         string truncate = $"Convert.Truncate:{narrow}({wide})";
-        if (p.Operations.Count != (tiesEven || clamp ? 9 : unsignedClamp ? (biasedRounding ? 8 : 7) :
-            saturate ? 7 : towardZero ? 8 : biasedRounding ? 6 : 5))
+        if (p.Operations.Count != FixedPointMultiplyProfiles.TypedOperationCount(profile))
             throw Refuse("Unexpected fixed-point operation count.");
         int shiftIndex = saturate || clamp || unsignedClamp ? (biasedRounding ? 4 : 3) : p.Operations.Count - 2;
         var shr = p.Operations[shiftIndex];
@@ -122,11 +121,11 @@ public static class FixedPointMultiplyProfile
         if (clamp)
         {
             string value = shr.ResultValueId;
-            foreach (int i in new[] { 4, 6 })
+            foreach (int i in new[] { shiftIndex + 1, shiftIndex + 3 })
             {
                 var compare = p.Operations[i];
                 var select = p.Operations[i + 1];
-                if (compare.Signature != (i == 4 ? "LessThan:bool(int,int)" : "GreaterThan:bool(int,int)") ||
+                if (compare.Signature != (i == shiftIndex + 1 ? "LessThan:bool(int,int)" : "GreaterThan:bool(int,int)") ||
                     compare.OperandValueIds is not [var subject, var bound] || subject != value ||
                     select.Signature != "Select:int(bool,int,int)" ||
                     select.OperandValueIds is not [var condition, var selectedBound, var unchanged] ||
@@ -298,7 +297,7 @@ public static class FixedPointMultiplyProfile
             dividend = ids[3];
         }
         bool saturate = admission.Profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate;
-        bool clamp = admission.Profile == FixedPointMultiplyProfiles.SignedFloorSaturate;
+        bool clamp = FixedPointMultiplyProfiles.IsSignedClamping(admission.Profile);
         bool unsignedClamp = FixedPointMultiplyProfiles.IsUnsignedSaturating(admission.Profile);
         int shiftIndex = saturate || clamp || unsignedClamp ? (admission.RoundingBias is null ? 3 : 4) : ids.Length - 2;
         CheckShift(ids[shiftIndex], dividend, admission.ShiftCount, admission.Fraction);
@@ -313,17 +312,19 @@ public static class FixedPointMultiplyProfile
         }
         if (clamp)
         {
-            string value = ids[3];
-            foreach (int i in new[] { 4, 6 })
+            string value = ids[shiftIndex];
+            foreach (int i in new[] { shiftIndex + 1, shiftIndex + 3 })
             {
                 var compare = Op(ids[i], "lt_signed", new HwBitVectorType(1), 2);
                 var select = Op(ids[i + 1], "mux", wide, 3);
-                string bound = Arg(compare, i == 4 ? 1 : 0);
-                if (Arg(compare, i == 4 ? 0 : 1) != value ||
+                bool lower = i == shiftIndex + 1;
+                string bound = Arg(compare, lower ? 1 : 0);
+                if (Arg(compare, lower ? 0 : 1) != value ||
                     Arg(select, 0) != ids[i] || Arg(select, 2) != value)
                     throw Refuse("Signed saturation comparison or select wiring differs.");
-                CheckConstant(bound, i == 4 ? short.MinValue : short.MaxValue);
-                CheckConstant(Arg(select, 1), i == 4 ? short.MinValue : short.MaxValue);
+                int limit = lower ? short.MinValue : short.MaxValue;
+                CheckConstant(bound, limit);
+                CheckConstant(Arg(select, 1), limit);
                 value = ids[i + 1];
             }
         }

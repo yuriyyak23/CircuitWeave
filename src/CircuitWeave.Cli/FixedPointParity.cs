@@ -46,14 +46,15 @@ internal static class FixedPointParity
             string.IsNullOrWhiteSpace(profile.ExactSymbol) ||
             !ExternalSimulationDigests.IsSha256(profile.TypedBodyDigest) ||
             !ExternalSimulationDigests.IsSha256(profile.BehavioralDigest) ||
-            profile.OperationIds is not { Length: >= 5 and <= 9 } ||
-            profile.OperationIds[0] is not { Length: 72 } first ||
+            profile.OperationIds is not { } operationIds ||
+            operationIds.Length != FixedPointMultiplyProfiles.TypedOperationCount(profile.Profile) ||
+            operationIds[0] is not { Length: 72 } first ||
             !first.StartsWith("op_", StringComparison.Ordinal) || first[67] != '_' ||
             !ExternalSimulationDigests.IsSha256(first[3..67]))
             throw Refuse("Unsupported fixed-point profile or operation identities.");
         string prefix = first[..68];
-        for (int i = 0; i < profile.OperationIds.Length; i++)
-            if (profile.OperationIds[i] != prefix + i.ToString("D4", CultureInfo.InvariantCulture))
+        for (int i = 0; i < operationIds.Length; i++)
+            if (operationIds[i] != prefix + i.ToString("D4", CultureInfo.InvariantCulture))
                 throw Refuse("Fixed-point operation identities are not in issued order.");
         if (!raw.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(profile, JsonSerializerOptions.Web)))
             throw Refuse("Fixed-point profile is not canonical.");

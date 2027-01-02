@@ -29,8 +29,7 @@
 
 | Пакет | Ближайший проверяемый результат |
 |---|---|
-| T29/RW48 и C624 | Независимые входы и проверка соответствующей стадии Whole CPU из таблицы выше. |
-| T36/RW54 · FG-04/07/11/14 | Guarded RAM уже имеет парное чтение стадий, наблюдение записей и native/CIRCT EXT03. Владелец kernel передаёт независимые векторы, Core RAM — обе сохранённые аллокации и BIR, Host/Linux — утверждённые инструменты и четыре захвата. [Очередь](../../TEST_TODO.md#t36rw54--guarded-ram-circt-write-probe-parity-v1) |
+| T36/RW54 · FG-04/07/11/14 | Сверить именованные reset и retirement images двух аллокаций одного BIR, затем pre-edge intent, событие записи и Q выбранного банка на четырёх native/CIRCT захватах. Kernel owner передаёт независимые векторы, Core RAM — закреплённые BIR и аллокации, Host/Linux — захваты, VCD map и tool pins. [HWIR](../../TEST_TODO.md#t36rw54--named-bank-history-v3) · [RTL](../../TEST_TODO.md#t36rw54--guarded-ram-circt-write-probe-parity-v1) |
 | FG-06/08/09/14 | Elastic FixedPipeline имеет native/CIRCT wrapper pair и компактный план EXT03 v2. Dual elastic закрепляет пути двух экземпляров и теги арбитража. Для приёмки нужны независимые ready/valid сценарии и Host captures. [Фаза 05](05-hierarchy-channels.md) · [Архитектура CIRCT](architecture-4-circt.md) |
 | F00 · FG-HB/S01…08 | Core выдаёт `cw.nop-reader-ready/v1`, HB и Studio Contracts имеют читатели. Сквозной обмен требует Host custody и независимого контекста одной попытки. Потребление и отображение в Studio Integration/UIv2 проверяются отдельно. [Фаза 00](00-capture-studio.md) |
 | T34/RW52 · FG-00/S07 | Runtime reader проверяет закреплённые state/trace и receipt. Для публикации нужны same-attempt custody и authority от HB/Host и согласованный consumer Studio. [Очередь](../../TEST_TODO.md#t34rw52--cpu-runtime-receipt-v1) |
