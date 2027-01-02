@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CircuitWeave.Contracts;
+using CircuitWeave.Orchestration;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification.External;
 using CircuitWeave.Verification.External.Simulation;
@@ -114,7 +115,25 @@ internal static class ElasticCoreCirctCapture
             reset.Name == pair.ResetPort &&
             scenario.Vectors.Count is >= 9 and <= 8191 && scenario.Vectors.Count % 2 == 1,
             "Scenario differs from the issued wrapper ports, clock, reset or 5–4096 rising edges.");
-        ElasticCoreCirctScenario.CheckTransferVectors(expected, wrapperPorts, scenario.ClockedPair!, token);
+        int outputStages = plan.GetProperty("outputStages").GetInt32();
+        int latency = plan.GetProperty("unstalledEdges").GetInt32();
+        Require(outputStages is >= 0 and <= 16 && latency > outputStages && latency <= outputStages + 64 &&
+            plan.GetProperty("maximumInflight").GetInt32() == latency, "Invalid elastic core or output depth.");
+        ElasticTransferReplayWithPostEdges replay;
+        try
+        {
+            replay = ElasticTransferReplay.ReplayDeclaredOccupancy(wrapperPorts, latency - outputStages,
+                outputStages, transferInputs!, invocation,
+                plan.GetProperty("native").GetProperty("wrapperSha256").GetString()!, token);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException("FG14-ELASTIC-CIRCT-CAPTURE: " + ex.Message, ex);
+        }
+        Require(replay.Transfers.Retired > 0 && plan.GetProperty("transfers")
+            .Deserialize<ElasticTransferReplayResult>(Strict) == replay.Transfers,
+            "Declared transfer totals differ from the independent replay.");
+        ElasticCoreCirctScenario.CheckTransferVectors(expected, wrapperPorts, scenario.ClockedPair!, token, replay);
 
         string top = plan.GetProperty("top").GetString()!;
         string planSha = ExternalSimulationDigests.PlanSha256(scenario);

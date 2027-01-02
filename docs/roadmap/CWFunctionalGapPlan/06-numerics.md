@@ -171,6 +171,12 @@ Int64 oracle проверяет floor через DivRem и clamp до Int16. Г�
 
 Штатные produce и cold clocked-parity требуют один 32-bit mul с двумя точными 16→32 widening в порядке интерфейса. Проверка прослеживает forwarding registers до входных портов и trunc результата. Control inputs не допускаются как numeric data. Несовпадение даёт `FG10-FIXED-REPLAY`. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel и verification owners предоставляют независимые vectors, Host — закреплённые captures. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-replay-operand-lineage)
 
+<a id="fg-10t06--fixed-replay-shift-scale"></a>
+
+### FG-10/T06 · Fixed replay shift scale
+
+Общий replay сверяет точные signed/unsigned hardware shift kinds и 32-bit shift constant до аппаратной маски: обычный профиль — `F`, ties-even — `F/F`, signed toward-zero — `F/31`. Финальный сдвиг на 31 должен брать widened product непосредственно через signedness adapter. Константа допускается как raw `UInt32` либо typed bitcast из `Int32`; forwarding проверяется по существующим правилам. Несовпадение даёт `FG10-FIXED-REPLAY`. SourceReviewed, Release CLI BuildConfirmed (3950 warnings, 0 errors), runtime/paired exchange NotRun. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-replay-shift-scale)
+
 <a id="fg-10t06--fixed-pair-canonical-profile"></a>
 
 ### FG-10/T06 · Canonical fixed-point pair profile

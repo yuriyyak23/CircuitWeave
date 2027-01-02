@@ -27,29 +27,42 @@ public sealed record ElasticTransferPostEdge(bool InReady, bool OutValid, Elasti
 public sealed record ElasticTransferReplayWithPostEdges(ElasticTransferReplayResult Transfers,
     ImmutableArray<ElasticTransferPostEdge> PostEdges);
 
-internal static class ElasticTransferReplay
+/// <summary>Checks an elastic trace against declared pipeline occupancy.</summary>
+public static class ElasticTransferReplay
 {
     internal static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
         CancellationToken token) => Replay(plan, input, plan.Invocation, token);
 
     internal static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
-        Guid expectedInvocation, CancellationToken token) => Replay(plan, input, expectedInvocation, null, token);
+        Guid expectedInvocation, CancellationToken token) => Replay(plan.Ports, plan.ValidStages.Length, plan.OutputStages,
+            input, expectedInvocation, plan.WrapperSha256, null, token);
 
     internal static ElasticTransferReplayWithPostEdges ReplayWithPostEdges(ElasticHandshakePlan plan,
-        ElasticTransferInputs input, CancellationToken token)
+        ElasticTransferInputs input, CancellationToken token) => ReplayDeclaredOccupancy(plan.Ports,
+            plan.ValidStages.Length, plan.OutputStages, input, plan.Invocation, plan.WrapperSha256, token);
+
+    /// <summary>Derives post-edge observations from a pinned trace and the declared core and output depths.</summary>
+    public static ElasticTransferReplayWithPostEdges ReplayDeclaredOccupancy(IReadOnlyList<HwPortContract> ports,
+        int coreStages, int outputStages, ElasticTransferInputs input, Guid expectedInvocation,
+        string expectedWrapperSha256, CancellationToken token = default)
     {
         var postEdges = ImmutableArray.CreateBuilder<ElasticTransferPostEdge>();
-        var result = Replay(plan, input, plan.Invocation, postEdges, token);
+        var result = Replay(ports, coreStages, outputStages, input, expectedInvocation, expectedWrapperSha256,
+            postEdges, token);
         return new(result, postEdges.ToImmutable());
     }
 
-    private static ElasticTransferReplayResult Replay(ElasticHandshakePlan plan, ElasticTransferInputs input,
-        Guid expectedInvocation, ImmutableArray<ElasticTransferPostEdge>.Builder? postEdges, CancellationToken token)
+    private static ElasticTransferReplayResult Replay(IReadOnlyList<HwPortContract> ports, int coreStages,
+        int outputStages, ElasticTransferInputs input, Guid expectedInvocation, string expectedWrapperSha256,
+        ImmutableArray<ElasticTransferPostEdge>.Builder? postEdges, CancellationToken token)
     {
+        ArgumentNullException.ThrowIfNull(ports);
         ArgumentNullException.ThrowIfNull(input);
         token.ThrowIfCancellationRequested();
+        if (coreStages is < 1 or > 64 || outputStages is < 0 or > 16)
+            throw new InvalidDataException("Invalid elastic core or output depth.");
         if (expectedInvocation == Guid.Empty || input.Invocation != expectedInvocation ||
-            !HardwareBuildSession.IsSha256(input.WrapperSha256) || input.WrapperSha256 != plan.WrapperSha256)
+            !HardwareBuildSession.IsSha256(input.WrapperSha256) || input.WrapperSha256 != expectedWrapperSha256)
             throw new InvalidDataException("Elastic trace has a different invocation or wrapper pin.");
         if (input.Trace.IsDefaultOrEmpty || input.Trace.Length > 65_536 ||
             input.Trace[0] is not { Reset: true } || input.AcceptedInputs.IsDefault ||
@@ -57,17 +70,17 @@ internal static class ElasticTransferReplay
             input.AcceptedInputs.Length != input.ExpectedOutputs.Length)
             throw new InvalidDataException("Expected a bounded elastic trace beginning with reset and paired expectations.");
 
-        int[] inputWidths = plan.Ports.Where(p => p.Direction == HwPortDirection.Input &&
+        int[] inputWidths = ports.Where(p => p.Direction == HwPortDirection.Input &&
                 p.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) &&
                 p.Name is not (HwClockedProfiles.ValidInput or "out_ready"))
             .Select(p => p.Type.Width).ToArray();
-        int[] outputWidths = plan.Ports.Where(p => p.Direction == HwPortDirection.Output &&
+        int[] outputWidths = ports.Where(p => p.Direction == HwPortDirection.Output &&
                 p.Name is not (HwClockedProfiles.ValidOutput or "in_ready"))
             .Select(p => p.Type.Width).ToArray();
 
         int accepted = 0, retired = 0, dropped = 0;
-        var core = new int?[plan.ValidStages.Length];
-        var slots = new int?[plan.OutputStages];
+        var core = new int?[coreStages];
+        var slots = new int?[outputStages];
         var ready = new bool[slots.Length];
         ElasticTransferTuple? stalledInput = null;
         static bool Matches(ElasticTransferTuple actual, ElasticTransferTuple expected) =>

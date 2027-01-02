@@ -110,4 +110,4 @@ RamAllocationPlanner.Prepare проверяет ацикличность гра�
 
 ## Architecture 4.0 · Поиск и повторное использование
 
-Актуальное дополнение к историческим записям о revisions и вариантам — [контракты выбора и возобновления](CORE_ARCHITECTURE_SEARCH_HANDOFF.md). Текущий ключ RAM содержит SemanticRevision 5, скалярный ключ — 1. Preview требует явной проверки `csharp-hls architecture-capabilities`. Для ranked publication и scalar resume действуют отдельные opt-in capabilities. Preview и scalar stage resume возвращают результат без публикации.
+Текущие статусы передачи перечислены в [RepairPlan](../roadmap/RepairPlan/CURRENT.md). Текущий ключ RAM содержит SemanticRevision 5, скалярный ключ — 1. Preview требует явной проверки `csharp-hls architecture-capabilities`. Для ranked publication и scalar resume действуют отдельные opt-in capabilities. Preview и scalar stage resume возвращают результат без публикации.

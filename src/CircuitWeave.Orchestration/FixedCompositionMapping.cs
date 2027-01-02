@@ -80,6 +80,7 @@ internal static class FixedCompositionMapping
                     path, op.PhysicalNode, op.Issue.ResourceId!, op.Issue.ResourceInstance!.Value));
             }
         }
+        CoverConditionalOperandRoutes(report, logical, mappedOperations);
         if (!mappedOperations.SetEquals(operations.Keys))
             throw new InvalidDataException("The root mappings do not cover the certified operations.");
         string certificateSha256 = Convert.ToHexStringLower(SHA256.HashData(
@@ -94,6 +95,43 @@ internal static class FixedCompositionMapping
         }, JsonSerializerOptions.Web);
         if (bytes.Length > 96 * 1024) throw new InvalidDataException("Scalar composition exceeds the inline budget.");
         return bytes;
+    }
+
+    private static void CoverConditionalOperandRoutes(FixedBindingReport report,
+        Dictionary<string, FixedOperationBinding> logical, HashSet<string> mappedOperations)
+    {
+        if (report.ConditionalUnits.IsDefaultOrEmpty) return;
+        // A Select introduced by allocation has a physical reservation but
+        // no source operation. Its existing conditional-unit row owns it.
+        var dependences = report.Dependencies.ToLookup(edge => (edge.ProducerId, edge.ConsumerId));
+        foreach (ConditionalUnitBinding unit in report.ConditionalUnits)
+        {
+            if (unit.Operands.IsEmpty) continue;
+            if (!logical.TryGetValue(unit.ResultValue, out var combined) ||
+                !mappedOperations.Contains(combined.OperationId) || combined.Unit.ResourceId != unit.ResourceId ||
+                combined.Unit.ResultLatency != unit.ResultLatencyCycles)
+                throw new InvalidDataException("Missing certified conditional result for operand routes.");
+            HashSet<int> slots = [];
+            foreach (ConditionalOperandBinding operand in unit.Operands)
+            {
+                if (operand.Slot is < 0 or > 1 || !slots.Add(operand.Slot) ||
+                    !logical.TryGetValue(operand.InputMux, out var route) || !IsOperandSelect(route.Signature) ||
+                    dependences[(route.OperationId, combined.OperationId)].Count(edge =>
+                        edge.Kind == ScheduleDependenceKind.Value && edge.IterationDistance == 0 &&
+                        edge.MinimumSeparationCycles == route.Unit.ResultLatency) != 1 ||
+                    route.ReadyCycle > combined.Issue.StartCycle || !mappedOperations.Add(route.OperationId))
+                    throw new InvalidDataException("Conditional operand route differs from the certified Select and value dependence.");
+            }
+        }
+
+        static bool IsOperandSelect(string signature)
+        {
+            const string prefix = "Select:";
+            int open = signature.IndexOf('(');
+            if (open <= prefix.Length || !signature.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            string type = signature[prefix.Length..open];
+            return signature == $"Select:{type}(bool,{type},{type})";
+        }
     }
 
     internal static byte[] Encode(FixedBindingReport report, string request, string snapshot, string bir)

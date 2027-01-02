@@ -50,6 +50,7 @@ public sealed partial class CSharpHlsCompileService
         var scenario = new ExternalSimulationScenario(plan.Ports, vectors.Vectors, true, plan.ClockContractText)
         { ClockedPair = plan.ClockedPair };
         var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(plan.TopModule, scenario);
+        RequireDualExt03Boundary(scenario, token);
         Require(plan.ClockContractText == ExternalSimulationDigests.ClockedPairContractText(plan.ClockedPair) &&
             ExternalSimulationDigests.PlanSha256(scenario) == plan.PlanSha256 &&
             ExternalSimulationDigests.ClockSha256(scenario) == plan.ClockSha256 &&
@@ -80,5 +81,94 @@ public sealed partial class CSharpHlsCompileService
         Require(result.Length <= 32 * 1024 * 1024, "Capture exceeds its byte budget.");
         token.ThrowIfCancellationRequested();
         return result;
+    }
+
+    private static void RequireDualExt03Boundary(ExternalSimulationScenario scenario, CancellationToken token)
+    {
+        static void Require(bool ok, int edge, string reason)
+        {
+            if (!ok) throw new InvalidDataException($"FG-08/09-EXT03: Host boundary at edge {edge}: {reason}");
+        }
+
+        var clockedPair = scenario.ClockedPair!;
+        string reset = clockedPair.ResetPort;
+        string[] inputValid = ["w0_in_valid", "w1_in_valid"];
+        string[] inputReady = ["w0_in_ready", "w1_in_ready"];
+        var workerInputs = Enumerable.Range(0, 2).Select(worker => scenario.Ports
+            .Where(port => port.Direction == ExternalSimulationDirection.Input &&
+                port.Name != clockedPair.ClockPort && port.Name != reset &&
+                port.Name.StartsWith($"w{worker}_", StringComparison.Ordinal))
+            .Select(port => port.Name).ToArray()).ToArray();
+        var slot = scenario.Ports.Where(port => port.Direction == ExternalSimulationDirection.Output &&
+            port.Name != "out_valid" && !inputReady.Contains(port.Name, StringComparer.Ordinal)).ToArray();
+        bool BitPort(string name, ExternalSimulationDirection direction) => scenario.Ports.Any(port =>
+            port.Name == name && port.Width == 1 && port.Direction == direction);
+        Require(inputValid.All(name => BitPort(name, ExternalSimulationDirection.Input)) &&
+            inputReady.All(name => BitPort(name, ExternalSimulationDirection.Output)) &&
+            BitPort("out_ready", ExternalSimulationDirection.Input) &&
+            BitPort("out_valid", ExternalSimulationDirection.Output) &&
+            BitPort("out_worker", ExternalSimulationDirection.Output), 0, "Missing dual ready/valid or tag ports.");
+
+        int[] outstanding = new int[2];
+        bool[] stalled = new bool[2];
+        ExternalSimulationVector previousPre = scenario.Vectors[0];
+        ExternalSimulationVector previousPost = previousPre;
+        for (int edge = 0; edge <= scenario.Vectors.Count / 2; edge++)
+        {
+            token.ThrowIfCancellationRequested();
+            var pre = scenario.Vectors[edge == 0 ? 0 : 2 * edge - 1];
+            var post = scenario.Vectors[2 * edge];
+            bool resetting = pre.Inputs[reset] == "1";
+            Require(edge != 0 || resetting, edge, "Expected reset on the warmup edge.");
+            Require(slot.All(port => pre.ExpectedOutputs[port.Name] == previousPost.ExpectedOutputs[port.Name]),
+                edge, "Shared tag or data changed before the rising edge.");
+            if (resetting)
+            {
+                Require(inputReady.All(name => pre.ExpectedOutputs[name] == "0" && post.ExpectedOutputs[name] == "0") &&
+                    pre.ExpectedOutputs["out_valid"] == "0" && post.ExpectedOutputs["out_valid"] == "0" &&
+                    slot.All(port => post.ExpectedOutputs[port.Name].All(bit => bit == '0')),
+                    edge, "Reset must mask ready/valid and clear the shared slot after the edge.");
+                Array.Clear(outstanding);
+                Array.Clear(stalled);
+            }
+            else
+            {
+                bool valid = pre.ExpectedOutputs["out_valid"] == "1";
+                bool ready = pre.Inputs["out_ready"] == "1";
+                bool postValid = post.ExpectedOutputs["out_valid"] == "1";
+                Require(pre.ExpectedOutputs["out_valid"] == previousPost.ExpectedOutputs["out_valid"],
+                    edge, "Shared valid changed before the rising edge.");
+                if (valid && ready)
+                {
+                    int worker = pre.ExpectedOutputs["out_worker"] == "1" ? 1 : 0;
+                    Require(outstanding[worker] > 0, edge, "Worker retired without a prior accepted input.");
+                    outstanding[worker]--;
+                }
+                if (valid && !ready) Require(postValid, edge, "Shared valid was lost while stalled.");
+                if (valid && !ready || !postValid)
+                    Require(slot.All(port => post.ExpectedOutputs[port.Name] == pre.ExpectedOutputs[port.Name]),
+                        edge, "Shared slot changed without permission to replace it.");
+
+                for (int worker = 0; worker < 2; worker++)
+                {
+                    if (stalled[worker])
+                        Require(workerInputs[worker].All(name => pre.Inputs[name] == previousPre.Inputs[name]),
+                            edge, $"Worker {worker} changed a stalled input.");
+                    bool offered = pre.Inputs[inputValid[worker]] == "1";
+                    bool accepted = pre.ExpectedOutputs[inputReady[worker]] == "1";
+                    stalled[worker] = offered && !accepted;
+                    if (offered && accepted) outstanding[worker]++;
+                }
+                if (postValid)
+                {
+                    int worker = post.ExpectedOutputs["out_worker"] == "1" ? 1 : 0;
+                    Require(outstanding[worker] > 0, edge, "Shared slot names a worker without an outstanding input.");
+                }
+            }
+            previousPre = pre;
+            previousPost = post;
+        }
+        Require(outstanding.All(count => count == 0) && stalled.All(held => !held), scenario.Vectors.Count / 2,
+            "The two worker inputs and outstanding transfers must drain.");
     }
 }

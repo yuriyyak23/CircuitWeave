@@ -70,6 +70,7 @@ internal static class GuardedRamBankVcd
         var widths = Enumerable.Repeat(8, paths.Length).Append(1).Concat(ports.Select(p => p.Width)).ToArray();
         for (int i = 0; i < ports.Length; i++) wanted.Add("cw_ext03_tb/" + ports[i].Name, outputStart + i);
         var found = new HashSet<string>(StringComparer.Ordinal);
+        var declaredSymbols = new HashSet<string>(StringComparer.Ordinal);
         var symbols = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var scopes = new List<string>();
         bool hasTimescale = false;
@@ -101,6 +102,7 @@ internal static class GuardedRamBankVcd
             {
                 if (fields.Length is not (6 or 7) || fields[^1] != "$end" || fields[4].Contains('/'))
                     throw Refuse($"Invalid signal declaration for {side}.");
+                declaredSymbols.Add(fields[3]);
                 string path = string.Join('/', scopes) + "/" + fields[4];
                 if (!wanted.TryGetValue(path, out int index)) continue;
                 // Both the bank map and the generated harness address whole
@@ -127,7 +129,7 @@ internal static class GuardedRamBankVcd
         if (!hasTimescale) throw Refuse($"Missing 1 ps timescale for {side}.");
         if (scopes.Count != 0 || found.Count != wanted.Count)
             throw Refuse($"Missing top-level port or selected Q declaration for {side}.");
-        return ReadValues(lines, scenario, captured,
+        return ReadValues(lines, scenario, captured, declaredSymbols,
             symbols, widths, outputs, inputs, paths.Length, side, token);
     }
 
@@ -160,7 +162,8 @@ internal static class GuardedRamBankVcd
     }
 
     private static byte[][] ReadValues(StringReader lines, ExternalSimulationScenario scenario,
-        IReadOnlyList<ExternalSimulationSample> captured, Dictionary<string, List<int>> symbols,
+        IReadOnlyList<ExternalSimulationSample> captured, HashSet<string> declaredSymbols,
+        Dictionary<string, List<int>> symbols,
         int[] widths, ExternalSimulationPort[] outputs, ExternalSimulationPort[] inputs,
         int cells, string side, CancellationToken token)
     {
@@ -260,7 +263,12 @@ internal static class GuardedRamBankVcd
         void Update(ReadOnlySpan<char> symbol, ReadOnlySpan<char> bits, bool scalar)
         {
             string id = symbol.ToString();
-            if (!symbols.TryGetValue(id, out var slots)) return;
+            if (!symbols.TryGetValue(id, out var slots))
+            {
+                if (!declaredSymbols.Contains(id))
+                    throw Refuse($"Undeclared VCD identifier for {side} at stimulus {index}.");
+                return;
+            }
             if (!dump || inDump && !initialSymbols.Add(id))
                 throw Refuse($"Unexpected initial update for {side}, symbol {id}.");
             // A shortened binary vector (b1) is legal. A scalar change (1)

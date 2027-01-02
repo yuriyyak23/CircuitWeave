@@ -1,7 +1,7 @@
 # Документация CircuitWeave
 
 - [Текущее состояние](current/STATUS.md)
-- [Выбор архитектуры, публикация и resume](current/CORE_ARCHITECTURE_SEARCH_HANDOFF.md)
+- [Выбор архитектуры, публикация и resume](current/COMPILER_DOMAIN.md#architecture-40--поиск-и-повторное-использование)
 - [Задачи Core, HardwareBridge и Studio](TODO.md)
 - [Очередь проверок](TEST_TODO.md)
 - [Стратегия 4.0](roadmap/unified-refactoring/STRATEGY_V4.md)

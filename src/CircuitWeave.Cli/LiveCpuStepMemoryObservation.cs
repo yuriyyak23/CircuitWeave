@@ -240,11 +240,15 @@ internal static class LiveCpuStepMemoryObservation
             if (edge == 0)
             {
                 var q = high.ExpectedOutputs;
-                Require(reset && Number(q, "pc") == initialFrame.ProgramCounter &&
+                Require(reset && !enable && !start && Bit(high.Inputs, "response_valid") == "0" &&
+                    Number(high.Inputs, "read_data") == 0 && Number(q, "pc") == initialFrame.ProgramCounter &&
                     Number(q, "accumulator") == initialFrame.Accumulator &&
+                    Number(q, "write_data") == initialFrame.Accumulator &&
                     Number(q, "ordinal") == 0 && Bit(q, "retired") == "0" &&
                     Bit(q, "request") == "0" && Bit(q, "write") == "0" && Bit(q, "fault") == "0" &&
-                    Number(q, "phase") == 0 && Number(q, "gap") == 0,
+                    Number(q, "phase") == 0 && Number(q, "gap") == 0 && Number(q, "address") == 0 &&
+                    Number(q, "opcode") == 0 && Number(q, "low") == 0 && Number(q, "high") == 0 &&
+                    Number(q, "next_pc") == 0 && Number(q, "cycles") == 0,
                     "Initial reset differs from the independent CPU frame.");
                 continue;
             }
@@ -266,6 +270,9 @@ internal static class LiveCpuStepMemoryObservation
                 Require(Number(prior, "address") == input.Frames[retired].Reads[scheduled].Address,
                     $"Visible read address differs from the independent frame at edge {edge}.");
 
+            // HWIR captures the completed PC on phase Retire, one enabled
+            // edge before publishing the architectural state at Retire + 1.
+            bool captureNextPc = enable && !reset && !halted && phase > 0 && phase == calendar.Retire;
             bool retirement = false;
             if (reset)
             {
@@ -293,6 +300,14 @@ internal static class LiveCpuStepMemoryObservation
                 Bit(nextState, "retired") == (retirement ? "1" : "0") &&
                 Bit(nextState, "fault") == (halted ? "1" : "0"),
                 $"Enabled advance, reset, or retirement differs from the certified calendar at edge {edge}.");
+            if (!reset)
+            {
+                ulong expectedNextPc = captureNextPc && !halted
+                    ? input.Frames[retired].NextPc : Number(prior, "next_pc");
+                Require(Number(nextState, "next_pc") == expectedNextPc &&
+                    Number(nextState, "write_data") == Number(prior, "accumulator"),
+                    $"Next-PC latch or write-data output differs from the certified frame at edge {edge}.");
+            }
             // A disabled edge can hold a previous retired pulse. It cannot
             // publish a second update to the architectural state.
             if (!reset && !(enable && retirement))

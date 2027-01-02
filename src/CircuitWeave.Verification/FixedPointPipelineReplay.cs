@@ -153,6 +153,43 @@ public static class FixedPointPipelineReplay
             truncate.ResultType != narrow)
             throw Refuse("Expected one exact widened multiply in operand order and a truncated result.");
 
+        // Check the raw count before the hardware mask. Sparse vectors can
+        // otherwise match a different scale or a count with the same residue.
+        var word = new HwBitVectorType(32);
+        var signedWord = new HwBitVectorType(32, HwSignedness.Signed);
+        int ShiftCount(HwOperationNode shift)
+        {
+            if (shift.Opcode != (signed ? "ashr32_mask5" : "lshr32_mask5") || shift.ResultType != word ||
+                shift.Operands is not [var data, var count])
+                throw Refuse("Fixed-point shift has the wrong width or signedness.");
+
+            string countSource = SourceOf(count);
+            HwBitVectorType countType = word;
+            if (ops.TryGetValue(countSource, out var cast) && cast is
+                { Opcode: "bitcast", Operands: [var operand] } && cast.ResultType == word)
+            {
+                countSource = SourceOf(operand);
+                countType = signedWord;
+            }
+            if (!constants.TryGetValue(countSource, out var literal) || literal.Type != countType || literal.Bits > 31)
+                throw Refuse("Expected an exact constant fixed-point shift count before masking.");
+            if (towardZero)
+            {
+                string dataSource = SourceOf(data);
+                if (ops.TryGetValue(dataSource, out var dataCast) && dataCast is
+                    { Opcode: "bitcast", Operands: [var signedData] } && dataCast.ResultType == word)
+                    dataSource = SourceOf(signedData);
+                if ((literal.Bits == 31) != (dataSource == productOp.Id))
+                    throw Refuse("The sign-extraction shift must consume the widened product.");
+            }
+            return (int)literal.Bits;
+        }
+
+        int[] expectedCounts = towardZero ? [fraction, 31] : nearestEven ? [fraction, fraction] : [fraction];
+        if (!ops.Values.Where(op => op.Opcode is "ashr32_mask5" or "lshr32_mask5")
+            .Select(ShiftCount).Order().SequenceEqual(expectedCounts))
+            throw Refuse("Fixed-point shift count or scale differs from the profile.");
+
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (var r in registers) types.Add(r.Id, r.Type);
         foreach (var c in constants) types.Add(c.Key, c.Value.Type);

@@ -13,4 +13,4 @@
 
 RTL-кандидаты имеют статус CandidateOnly. Эквивалентность RTL, target PPA, квалификация и сквозной запуск на указанных ревизиях имеют статус NotRun. Выборочная компиляция отдельных компонентов относится к локальным снимкам, указанным в журналах проверки.
 
-[Контракты Core, Studio и HB](CORE_ARCHITECTURE_SEARCH_HANDOFF.md) · [Compiler Domain](COMPILER_DOMAIN.md) · [Открытая работа](../TODO.md) · [Очередь проверок](../TEST_TODO.md)
+[Контракты Core, Studio и HB](../roadmap/RepairPlan/CURRENT.md) · [Compiler Domain](COMPILER_DOMAIN.md) · [Открытая работа](../TODO.md) · [Очередь проверок](../TEST_TODO.md)

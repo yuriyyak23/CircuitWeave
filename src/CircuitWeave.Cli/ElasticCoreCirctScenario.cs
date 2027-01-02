@@ -82,7 +82,7 @@ internal static class ElasticCoreCirctScenario
     }
 
     internal static void CheckTransferVectors(Expectations expected, IReadOnlyList<HwPortContract> ports,
-        ExternalClockedPairContract contract, CancellationToken token, ElasticTransferReplayWithPostEdges? replay = null)
+        ExternalClockedPairContract contract, CancellationToken token, ElasticTransferReplayWithPostEdges replay)
     {
         var inputPorts = ports.Where(p => p.Direction == HwPortDirection.Input &&
             p.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) &&
@@ -133,11 +133,8 @@ internal static class ElasticCoreCirctScenario
                     Equal(pre.Inputs, inputPorts[p].Name, Hex(row.Input!.Fields[p], inputPorts[p].Type.Width));
             }
             CheckOutput(pre, row.InReady, row.OutValid, row.Output);
-            if (replay is not null)
-            {
-                var postEdge = replay.PostEdges[i];
-                CheckOutput(post, postEdge.InReady, postEdge.OutValid, postEdge.Output);
-            }
+            var postEdge = replay.PostEdges[i];
+            CheckOutput(post, postEdge.InReady, postEdge.OutValid, postEdge.Output);
         }
     }
 }

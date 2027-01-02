@@ -201,6 +201,7 @@ public sealed partial class CSharpHlsCompileService
             vectors.Vectors, true, ExternalSimulationDigests.ClockedPairContractText(new(clock, reset) { PreEdgeHandshake = true }))
         { ClockedPair = new(clock, reset) { PreEdgeHandshake = true } };
         var artifacts = IcarusVectorSimulationProvider.ClockedPairArtifactDigests(top, scenario);
+        RequireDualExt03Boundary(scenario, token);
         string canonicalPlan = ExternalSimulationDigests.Plan(scenario);
         string planPin = ExternalSimulationDigests.Text(canonicalPlan);
         string clockPin = ExternalSimulationDigests.ClockSha256(scenario);
