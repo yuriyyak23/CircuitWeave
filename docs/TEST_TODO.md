@@ -6296,3 +6296,130 @@ Release CLI BuildConfirmed на локальном diff 207c2fa7, повторн
 ### FG-15/02 · CFG captured static delegate exact arguments
 
 - [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner supplies pinned scalar source with a capture-free static Mix and delegate D of exact scalar signature, e.g. `((D)Mix).Invoke(right:y,left:flag ? x : 0)`. Use ordinary `csharp-hls produce` semantic/BIR and schedule/RTL path. Compare independent CLR values for both branches and distinct named arguments, exact ordinal binding and source evaluation order. Include optional literal delegate defaults, and reject mismatched signatures, caller-dependent defaults, escaping/instance delegates and synthetic CFG argument ordinal/type/return substitutions before target recovery. Verify typed behavioral refusal and no body for unowned Invoke. Core HEAD 732119683cea9148eeb76f147ec76dc433c36e6e tree b35e4167d435a0080a06f6ea31e4ca9239c61ef7; ImmediateStaticDelegate.cs blob fd77cc4537502d4dcce9c7de5ffa2bb7a251a35a. Target/Host provide pinned schedule and execution observations.
+
+
+<a id="fg-04c550--same-address-mask-union"></a>
+
+### FG-04/C550 · Объединение масок одного RAM-адреса
+
+- [ ] Core Memory/Verification, SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Владелец kernel передаёт pinned 64-byte 1R/1W C# source с read `((r & 19) | (r & 44)) & 63` и write helper, который объединяет две маски `unchecked(w + 1)` через `|=` перед финальным `& 63`. Через `HardwareCompiler.Memory.ExtractBoundedRamAsync` сверить signed Int32 источник, wrap offset и итоговую маску в HWIR, включая чтение и запись одного адреса и значения int.MinValue/int.MaxValue. Сверить Native/CIRCT RTL с независимым CLR переходом, отдельными ожиданиями адреса, записанного байта и состояния после фронта. Смена формального параметра или смещения в одной ветви, либо checked overflow, требует `CW-RAM-FE-001`. Host/Linux предоставляет approved tool pins и RTL captures; acceptance NotRun.
+
+<a id="fg-15--user-conversion-arguments"></a>
+
+### FG-15/02 A05 · Пользовательское преобразование аргумента
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Через `csharp-hls produce` довести pinned immediate static method group с аргументом встроенного integral widening и условием, создающим CFG capture, до typed BIR. Сверить числовой результат, source order и ordinal по независимому CLR. Для immediate delegate и direct static local предъявить user-defined implicit operator, в том числе под встроенным преобразованием, и потребовать behavioral refusal до подстановки тела; отдельно проверить обычный widening и literal optional default. Владелец kernel предоставляет pinned source и CLR vectors, target/Host — schedule и captures.
+
+
+<a id="fg-10t06--fixed-replay-operand-lineage"></a>
+
+### FG-10/T06 · Fixed-point replay operand lineage
+
+- [ ] Core Verification, SourceReviewed, Release CLI BuildConfirmed (3949 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use pinned signed and unsigned 16-bit kernel sources, target schedule and independent quotient/remainder vectors through `csharp-hls produce --result-format fixed-point-circt-pair-v1` and `csharp-hls prepare-clocked-parity`. Confirm one promoted multiply reads two exact typed extensions in interface order after following forwarding registers, the output receives a narrow truncate, and valid/enable are not data operands. Keep both a no-forwarding and a forwarded schedule and compare outputs and retirement with the independent oracle. At the replay boundary use synthetic validated HWIR with one operand duplicated, reversed multiplier ordinals, a widened control input, or a bypassed truncate, with vectors deliberately unable to distinguish the mutation. Expect `FG10-FIXED-REPLAY` before edge execution when earlier validation succeeds. Host/Linux supplies approved firtool receipt and native/CIRCT captures for pinned `reopen-clocked-parity`. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; replay blob 2f7b971f14ec54129e9ce26df84ccd723bae6301.
+
+
+<a id="fg-04c550--same-address-mask-xor"></a>
+
+### FG-04/C550 · XOR масок одного RAM-адреса
+
+- [ ] Core Memory/Verification, SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Through `HardwareCompiler.Memory.ExtractBoundedRamAsync`, use a pinned 64-byte 1R/1W kernel with `((r & 19) ^ (r & 23)) & 63` (effective mask 4) and an exact static write helper that combines two masks of `unchecked(w + 1)` with `^=`. Compare BIR/HWIR read and write addressing, guard, resulting RAM bytes and collision policy against a separately implemented CLR transition. Include int.MinValue/int.MaxValue, fully overlapping and disjoint masks, and a final mask that discards or retains a bit with unknown carry. Require `CW-RAM-FE-001` for different source parameters, different wrapping offsets, unknown bits remaining after the final mask, and checked arithmetic with possible overflow. Kernel owner provides pinned C# and expectations; Host/Linux provides native/CIRCT RTL captures. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; frontend blob 4e9d703b715baf1c7e1babdb7be5fdcbf2849b52, including the previous mask union change.
+
+
+<a id="fg-15--typed-optional-default"></a>
+
+### FG-15/02 A05 · Exact typed optional default
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce` semantic/BIR and scheduled RTL, use an exact owned static local helper and an immediately invoked static delegate whose optional scalar declaration uses `default`. Example `delegate int D(int x, int bias = default);` and `((D)Mix).Invoke(x: flag ? a : b)` with a different default on Mix. Kernel owner records the actual Roslyn IOperation form and independent CLR results; compare source and CFG-capture forms, selected argument evaluation and the default from the invoked signature. Cover default(bool), exact signed/unsigned zeros and prior explicit-constant optional defaults. For typed default with absent or mismatched constant, changed type, attributed caller-info, or user conversion, require behavioral refusal and no helper substitution. Target/Host provide pinned schedule and execution observations. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; frontend blob 546b98d674febf19dfc7e8d32c076a7efd92b126, including previous user-conversion gate.
+
+
+<a id="t29rw48--architectural-state-outside-retirement"></a>
+
+### T29/RW48 C554 · Architectural state outside retirement
+
+- [ ] Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use pinned STA-first C# request, capture, serial C554 target, 64 KiB image and independent SEM1/SEM2 frames as in [RAM observation](#t29--independent-ram-observation). Run `pipeline inspect-cpu-step-rtl` with `--expected` and `--memory-observation` plus pins, then `pipeline reopen-cpu-step-parity` with both backend RAM observations. Compare PC, A, ordinal and cycles at every rising edge. Mutate one architectural field on a nonretiring enabled edge (fetch, high-byte response, accepted store or cooldown) and restore it before the next independently checked boundary without changing the RAM event list or final image. Require `T29-LIVE-STEP-MEMORY` when preconditions and earlier capture checks pass. Include disabled hold of a previously asserted retired pulse, reset-before-store and reset-after-store, and ordinary STA/NOP retirement. CPU/Host supplies request, capture, image and independent edge expectations; target owner supplies calendar; Host/Linux supplies exact RTL and external RAM events. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; reader blob d396c93915e17db991f09c2b7d6fdb7359d0c624.
+
+
+<a id="fg-0102--ref-storage-identity-refusal"></a>
+
+### FG-01/02 · Ref storage identity refusal
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. Through STA source binding on the pinned `pipeline preview-cpu-step` request, compare a direct by-value STA source with separate source mutations introducing a ref local to the accumulator, a ref reassignment, and a helper receiving storage by `ref`, `in` or `out`. Require CWID032 and source span from `RequireStaIdentity` when the bound identity walk is reached. Also check the normal by-value source reaches typed STA BIR with stable receiver, memory region and effect order against independent SEM1/SEM2. CPU/Host supplies pinned original C# and independent frames; retain typed refusals if a mutation fails an earlier admission boundary. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; frontend blob fcd0ca2c9570166c28d7b69cfef765b588125def.
+
+
+<a id="t36rw54--vcd-harness-port-bit-order"></a>
+
+### T36/RW54 · VCD harness port bit order
+
+- [ ] Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed (2091 warnings, 0 errors), CandidateOnly, acceptance NotRun. Use `csharp-hls inspect-guarded-ram-circt-probe-parity --probe-vcd true` with pinned plan, vectors, four independent simulator captures, four VCDs and independently approved bank map. For each native/CIRCT side, confirm top-level clock, stimulus, return/valid and packed intent/write probes reconcile with the transcript before comparing bank Q and write events. Re-pin synthetic VCDs and corresponding observation to change one declared harness range at a time to reversed or offset same-width, or change a monitored declaration to a non-logic type. Require `FG14-GUARDED-BANK-VCD` before value replay even when payload bits match. Explicit descending ranges and declarations without a range stay admitted. Kernel owner supplies pinned BIR/RAM vectors, Host/Linux supplies four captures and tool/map pins. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; reader blob c8a63deb1de4aa5cd215703c8af5f47bc13ec785.
+
+<a id="c624--cold-cma-result-selectors"></a>
+
+### C624 · Cold CMA result selectors
+
+- [ ] Core Orchestration/CLI, SourceReviewed, Release CLI BuildConfirmed (1131 warnings, 0 errors), acceptance NotRun. After independent SEM1/SEM2 admission, use the same pinned STA→CMA→STA→NOP retained checkpoint pair in the Store reader and `pipeline inspect-cpu-window`. Verify CMA selectors for cycles, PC, A and opcode use exact result ordinal, entry block, value and effect order (null on cycles and opcode), with unchanged RAM image and correct state commits. Independently re-pin synthetic checkpoints that substitute one field at a time in selectors 0 or 3, preserving both state commits and canonical JSON. Expect `CPU window checkpoint replay: CMA retained state commits or result selectors differ.` before typed replay when prior checks pass. Confirm legacy STA/NOP pair compatibility. CPU/sample owner provides independent SEM, Core target owner supplies calendar, HB/Host supplies same-attempt pins and external captures. Core HEAD and tree as above; reader blob 9fb52b50c5960efcae6953db0705f63733cf3dac.
+
+
+<a id="c593--target-ram-ii"></a>
+
+### C593/RW47/T28 · Изолированный RAM issue interval
+
+- [ ] Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed, CandidateOnly, acceptance NotRun. Use the same pinned STA-first request, SEM1/SEM2, BIR, image and source pins to retain two serial profiles with read latency 1 and RAM issue intervals 3 and 4. Run `pipeline compare-cpu-window --change target-ram-ii --include-calendar true` using independently pinned baseline and candidate manifests. For both dedicated and shared, compare exact C554 issue and retirement dates to an independent calendar, check three EffectOrder separations and unchanged read-transfer dependencies, and confirm stable Semantic/BIR keys plus changed Architecture/Schedule/HWIR/RTL keys. Mutate read latency, memory capacity, clock, FU II or one unrelated dependence while changing RAM II; expect `FG-CPU-WINDOW-TARGET` if earlier cold replay accepts. Same or out-of-range RAM II is a refusal. Target owner supplies two profiles; CPU/Host supplies request, independent expectations and checkpoints. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; blobs CpuWindowPhysicalAxes.cs c2e05100a5708b90184b7ca7102ebad24eb81356 and Program.cs 9046277e08e7e345cfd1278cdd14058f771871a7.
+
+<a id="fg-080914--distinct-worker-replay-identity"></a>
+
+### FG-08/09/14 · Distinct worker replay identity
+
+- [ ] Core Channels/Verification, SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Use two pinned compatible but distinct scalar roots through `csharp-hls dual-root-inspect` and the distinct-root EXT03 consumer. Exercise both SDK replay overloads, with and without post-edge observer. Use independent tuples with interleaved stalls, retirement and drain. Repeat invocation ID, substitute the same issued plan on both sides, or collide core/wrapper names while keeping the port contracts equal; require `FG-DUAL-ELASTIC` before edge replay. Exercise the supported single-plan dual-worker path separately. Kernel owner supplies two roots, schedule and independent vectors; Host/Linux supplies exact captures and pins. Core HEAD/tree above; DualElasticTransferReplay.cs blob f82ed87b21c7d3e96c452ac8b5f46404e0b5f8eb.
+
+
+<a id="fg-10t06--fixed-pair-canonical-profile"></a>
+
+### FG-10/T06 · Canonical fixed-point profile in paired RTL
+
+- [ ] Core CLI/Verification, SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance NotRun. Reuse the pinned `csharp-hls produce --result-format fixed-point-circt-pair-v1` path and `csharp-hls prepare-clocked-parity` / `reopen-clocked-parity`. Use exact producer profile bytes, signed and unsigned admitted profiles, independent quotient/remainder vectors, native/CIRCT RTL and checked firtool receipt. In synthetic packages re-pin each changed profile and matching references so the profile parser is reached. Require `FG10-FIXED-PAIR` for an omitted field, unknown field, reordered properties, duplicate property, unsupported profile/fraction, malformed digest or noncontiguous operation IDs. A canonical profile still requires HWIR/numeric replay and two independent captures. Kernel owner supplies pinned source and numeric vectors, target owner supplies schedule, Host/Linux supplies tool receipts and two captures. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; reader blob 7944dc0adabd54d0526545b8e0784bff80784fa0.
+
+
+<a id="fg-16m02--owned-initialized-table-shape-range"></a>
+
+### FG-16/M02 · Owned initialized table in extent proof
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after bir`, submit an owned initialized scalar table used as an extent, e.g. `int[] t = { 11, 22 }; int[] z = new int[t.Length]; return z.Length;`, and a rectangular constant table using `GetLength(1)`. Verify the Roslyn direct and CFG query binding, exact local identity and shape of the new allocation against independent CLR expectations, then use an approved schedule to reach RTL. Include shape expressions combined with bounded dynamic extents, initialized values with visible effect or potential exception, alias/escape, invalid axis and volume >256. Invalid profiles must produce the existing typed behavioral refusal without inventing a memory effect. Kernel owner supplies pinned scalar sources and CLR oracle; target/Host supply schedule and captures. Core HEAD f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; frontend blob 8d7bc41452239d517f088582075fefab885fba04.
+
+
+<a id="c624--cold-cma-backing-field"></a>
+
+### C624 · Cold CMA backing field
+
+- [ ] Core Orchestration/CLI, SourceReviewed, Release CLI BuildConfirmed (3376 warnings, 0 errors), acceptance NotRun. After independent SEM1/SEM2, retain STA→CMA→STA→NOP using the same pinned source, image, target and BIR/effect map artifacts. Reopen through Store and `pipeline inspect-cpu-window`. Check the STA effect map source-region field ID and source pin remain identical across STA frames and that the CMA memory target identifies the same field. Preserve RAM bytes and versions, PC/A transitions and accepted store count. Re-pin synthetic checkpoints mutating only the CMA backing field or the second STA source-region pin; require `CPU window checkpoint replay` refusal when previous checks pass, even with unchanged architectural values. Recheck legacy STA/NOP cold-open. CPU/sample — pinned independent vectors, target/Host — schedule and paired capture pins. Core f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; reader blob cf8e3aed7a0012f58991cff45824e79dabd3265b.
+
+<a id="fg-0703--bounded-loop-compilation-symbol"></a>
+
+### FG-07/03 · Bounded loop exact Compilation symbol
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (3376 warnings, 0 errors), acceptance NotRun. Route a bounded scalar for loop through the standard frontend and produce typed BIR, e.g. `static int F(){int a=0; for(int i=0;i<4;i++) a=a+i; return a;}`. Check value and iteration order against independent CLR. At the builder boundary call with the same-shaped method from a foreign syntax tree, then a different Compilation sharing the syntax tree. Expect `BIRLOOP0001` before body extraction. Kernel owner provides pinned C# and expectations; Core verification checks exact symbol. Core HEAD/tree above; loop builder blob 9fe0f78b73a31b44584dc290a15f436bdec4286c.
+
+
+<a id="fg-0506c552--narrow-comparator-routes"></a>
+
+### FG-05/06 C552 · Narrow comparator operand routes
+
+- [ ] Core Scheduling/Verification, SourceReviewed, Release CLI BuildConfirmed (3262 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after hwir`, use exact typed relational or constant patterns such as `pick ? a is < (short)7 : b is < (short)7` with short inputs; repeat for sbyte, byte, ushort and char. Kernel owner supplies pinned inputs and independent CLR branch results. Target owner supplies overloaded comparison or result Select pool and valid typed operand mux profiles. Compare typed BIR comparison signatures, narrow HWIR mux signedness/width, forwarding, FU assignment/latency/occupancy/II and RTL against the independent values. Recheck mixed char/ushort signatures, absent Select row and insufficient net routing capacity preserve the applicable unshared placement or refusal. Host/Linux supplies RTL captures. Core f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; allocator blob 27c030da21e0a671c1dbe74c3bb7fb76eba41e2d.
+
+<a id="fg-16--correlated-fresh-mask-read"></a>
+
+### FG-16 · Correlated index of a fresh bounded array
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed (3262 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after bir` give `(new int[(n & 3) + 1])[n & 3]`. Exercise both exact and CFG forms, operand order, a mask of 255, negative Int32 values, and compare with independent CLR. Confirm the original extent and index are lowered in order, and the typed zero comes from a fresh zero-initialized array with proven in-bounds read. Different formal, mismatched mask, mask >255, effectful expression or ref/write requires existing behavioral refusal when no other proof applies. Kernel owner supplies pinned C#/CLR vectors; target/Host supply schedule and captures. Core HEAD/tree above; mapper blob cd194de95391bf8df8f7636837cede357502d633 includes the earlier initialized-table shape change.
+
+
+<a id="fg-0506c553--fixed-binding-certificate-join"></a>
+
+### FG-05/06 C553 · Fixed binding certificate join
+
+- [ ] Core Scheduling/Verification, SourceReviewed, Release CLI BuildConfirmed (3376 warnings, 0 errors), acceptance NotRun. Through `csharp-hls produce --result-format scalar-stage-v2 --architecture fixed --stop-after hwir`, use source, schedule and toolchain pins for conditional allocation with identical arm operands and a second case exercising same-cycle CSE. Confirm source operation order/signature, certified assignment, actual FU instance, ready cycle and physical node. CSE may use the representative lane rather than the unused certified lane. Repeat on cached and checkpoint-reopened HWIR, then compare RTL values against independent CLR. At validation seam mutate one report field (assignment, reservation, ready cycle, dependency, operation ordinal or omitted operation) with unchanged valid HWIR; expect InvalidDataException before RTL. Kernel owner supplies pinned C#/CLR scenarios, target supplies FU profiles, Host/Linux supplies exact RTL captures. Core f7937ebfcd82a902fb62d0ae038886025a83a244 tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4; blobs FixedPipelinePlan.cs 91084c0b12c6969d4e58ea10ddb5a37af33520f4 and HardwareVariantCompiler.cs debf9af1dae43bf76d89c7243502ff78f3c630d7.
+
+<a id="fg-15--parenthesized-user-conversion"></a>
+
+### FG-15/02 · Parenthesized user conversion
+
+- [ ] Core Roslyn/Verification, SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Through `csharp-hls produce` semantic/BIR on an exact owned static local helper and an immediate static delegate, exercise a parenthesized explicit or implicit user-defined scalar conversion. Inspect real Roslyn argument shape (source and CFG capture), require existing behavioral refusal without helper substitution, and compare positive built-in integral conversion and named argument order against independent CLR. Kernel owner provides pinned sources and independent values. Core HEAD/tree above; mapper blob 47dd72f582775041530f98aca6e72196c05a553f also contains previous argument and optional default changes.

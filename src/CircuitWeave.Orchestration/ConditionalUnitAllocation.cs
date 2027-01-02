@@ -136,11 +136,8 @@ internal static class ConditionalUnitAllocation
                 string? type = (operand.Width, operand.Signedness) switch
                 {
                     (1, HwSignedness.Unsigned) when a.Opcode == "eq" => "bool",
-                    (32, HwSignedness.Signed) => "int",
-                    (32, HwSignedness.Unsigned) => "uint",
-                    (64, HwSignedness.Signed) => "long",
-                    (64, HwSignedness.Unsigned) => "ulong",
-                    _ => null
+                    (16, HwSignedness.Unsigned) when left.Signature.EndsWith("(char,char)", StringComparison.Ordinal) => "char",
+                    _ => IntegralType(operand)
                 };
                 // The two relational forms can use the same physical comparator
                 // when their polarity, operand types and complete FU profiles agree.

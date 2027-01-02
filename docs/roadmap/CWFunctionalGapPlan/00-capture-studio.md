@@ -4,7 +4,7 @@
 
 Core принимает закреплённый запрос и snapshot, проверяет их identity и выдаёт BIR/HWIR/RTL. HardwareBridge владеет capture исходников, ссылок, compiler options, конфигурации и TFM. Host отвечает за attempt context, ownership, lease и custody артефактов. Эти роли сохраняются раздельными до согласованного обмена.
 
-Сверка исходников выполнена для Core `600cc585c276501cf8a290956779b190df493f26`, HybridCPU Compilers `4668d3c5d703f5174e45fc088645304fa18f500d`, Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`.
+Ревизии и локальные diff для каждой передачи сверяются по [Core/HB](../RepairPlan/handoff-core-hb.md) и [Studio](../RepairPlan/handoff-studio.md). Срез исходников сам по себе не подтверждает совместный обмен.
 
 Для Whole CPU штатные CLI и checkpoint reader открывают локальные артефакты и проверяют pins внутри Core. Это не подтверждает capture из HB, Host custody, повторное исполнение или внешний импорт. Для C624 независимые mixed SEM1/SEM2 входы остаются у владельца CPU; текущие STA/NOP-векторы не подтверждают CMA. [Маршрут Whole CPU](03-cpu-schedule.md) · [очередь C624](../../TEST_TODO.md#c624--whole-cpu--mixed-checkpoint-and-ext03)
 
@@ -33,7 +33,7 @@ Core содержит strict canonical producer codec с typed refusal. HB reade
 
 ### F00 · HB frozen reader input
 
-HB public reader и локальный store capture копируют исходные export bytes один раз до проверки envelope и canonical bytes. `HostAuthorityTransportV1` передаёт собственную копию в тот же reader. Ожидаемые наборы путей и digests фиксируются с ordinal comparison до сверки. Wire и pins сохранены. SourceReviewed, CSharpCapture Release BuildConfirmed (6 warnings, 0 errors), runtime NotRun. Для обмена требуется внешний Host context с owner/custody и pins одной попытки. [Очередь](../../TEST_TODO.md#f00--hb-frozen-reader-input).
+HB public reader и локальный store capture копируют исходные export bytes один раз до проверки envelope и canonical bytes. `HostAuthorityTransportV1` передаёт собственную копию в тот же reader. Ожидаемые наборы путей и digests фиксируются с ordinal comparison до сверки. Wire и pins сохранены. SourceReviewed, CSharpCapture Release BuildConfirmed, runtime NotRun. Для обмена требуется внешний Host context с owner/custody и pins одной попытки. [Очередь](../../TEST_TODO.md#f00--hb-frozen-reader-input).
 
 ## Чтение наблюдений CPU
 
@@ -49,10 +49,10 @@ HB public reader и локальный store capture копируют исход
 
 `pipeline inspect-cpu-runtime` принимает separately pinned runtime state, Step trace, RTL captures, receipt и Host context. Опциональные `--cpu-input` / `--cpu-input-sha256` допустимы только вместе с pinned retention report: reader сверяет SHA исходных bytes с `cpuInputSha256` отчёта, затем проверяет decoded attempt, snapshot, expectation, 64-КиБ image и пару HWIR с reopened checkpoint. Несовпадение возвращает `FG-CPU-WINDOW-RETENTION-REPORT`. Wire schemas и существующие pins не меняются. Receipt `cw.cpu-window-runtime-receipt/v1` связывает owner, custody, lease и deadline с request/snapshot/manifest и raw artifact pins. Context `cw.cpu-window-runtime-context/v1` independently binds receipt and matching attempt identity. Reader сохраняет `CandidateOnly`; local retain/reopen не заменяет Host custody.
 
-SourceReviewed; CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Same-attempt Host bundle, внешний обмен, publication и cold-open по фактическим независимым байтам остаются `NotRun`. Нужны Host-owned receipt/context и точные state/trace/RTL inputs одной попытки; для расширенного retention check также нужны исходные CPU input bytes вместе с pinned report. Затем требуется согласованный Studio reader. [Reader](../../../src/CircuitWeave.Cli/CpuWindowRuntimeInspect.cs) · [Receipt](../../../src/CircuitWeave.Cli/CpuWindowRuntimeReceipt.cs) · [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--cpu-runtime-receipt-v1)
+ Same-attempt Host bundle, внешний обмен, publication и cold-open по фактическим независимым байтам остаются `NotRun`. Нужны Host-owned receipt/context и точные state/trace/RTL inputs одной попытки; для расширенного retention check также нужны исходные CPU input bytes вместе с pinned report. Затем требуется согласованный Studio reader. [Reader](../../../src/CircuitWeave.Cli/CpuWindowRuntimeInspect.cs) · [Receipt](../../../src/CircuitWeave.Cli/CpuWindowRuntimeReceipt.cs) · [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--cpu-runtime-receipt-v1)
 
 <a id="t34rw52--runtime-deadline-local-commit"></a>
 
 ### T34/RW52 · Runtime deadline at local commit
 
-Deadline из проверенного Host context сверяется до и после reopen и непосредственно перед локальным atomic rename под lock. При истечении до commit reader отказывает с `FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED`. Опциональная защита относится только к local store и не выдаёт Host authority. Прежний диагностический API остаётся совместимым. SourceReviewed, CLI Release BuildConfirmed (2205 warnings, 0 errors), acceptance NotRun. [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--runtime-deadline-local-commit).
+Deadline из проверенного Host context сверяется до и после reopen и непосредственно перед локальным atomic rename под lock. При истечении до commit reader отказывает с `FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED`. Опциональная защита относится только к local store и не выдаёт Host authority. Прежний диагностический API остаётся совместимым.  [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--runtime-deadline-local-commit).

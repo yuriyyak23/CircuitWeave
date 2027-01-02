@@ -42,7 +42,11 @@ public static class DualElasticTransferReplay
     /// <summary>Replay workers with independent stage counts, using first-worker port order for both tuples.</summary>
     public static DualElasticReplayResult Replay(ElasticHandshakePlan first, ElasticHandshakePlan second,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
-        CancellationToken token = default) => ReplayCore(first, second, workers, edges, null, token);
+        CancellationToken token = default)
+    {
+        RequireDistinctWorkers(first, second);
+        return ReplayCore(first, second, workers, edges, null, token);
+    }
 
     public static DualElasticReplayResult Replay(ElasticHandshakePlan plan,
         ImmutableArray<DualElasticWorkerExpectations> workers, ImmutableArray<DualElasticEdge> edges,
@@ -57,7 +61,21 @@ public static class DualElasticTransferReplay
         Action<int, DualElasticPostEdge> observePostEdge, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(observePostEdge);
+        RequireDistinctWorkers(first, second);
         return ReplayCore(first, second, workers, edges, observePostEdge, token);
+    }
+
+    private static void RequireDistinctWorkers(ElasticHandshakePlan first, ElasticHandshakePlan second)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+        // The two-plan path represents the distinct-root profile. Its issued
+        // top requires separate module definitions, even when payload contracts match.
+        string[] modules = [first.CoreModule, first.WrapperModule, second.CoreModule, second.WrapperModule];
+        if (first.Invocation == Guid.Empty || second.Invocation == Guid.Empty ||
+            first.Invocation == second.Invocation || modules.Any(string.IsNullOrEmpty) ||
+            modules.Distinct(StringComparer.Ordinal).Count() != modules.Length)
+            throw new InvalidDataException("FG-DUAL-ELASTIC: Distinct worker invocations and modules are required.");
     }
 
     private static DualElasticReplayResult ReplayCore(ElasticHandshakePlan first, ElasticHandshakePlan second,

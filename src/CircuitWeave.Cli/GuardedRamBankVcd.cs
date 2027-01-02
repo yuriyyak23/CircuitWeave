@@ -103,12 +103,13 @@ internal static class GuardedRamBankVcd
                     throw Refuse($"Invalid signal declaration for {side}.");
                 string path = string.Join('/', scopes) + "/" + fields[4];
                 if (!wanted.TryGetValue(path, out int index)) continue;
-                // The map identifies a whole cell, with data bit zero at the
-                // least significant position. Width alone cannot prove this.
-                if (index < paths.Length &&
-                    (fields[1] is not ("reg" or "wire" or "logic") ||
-                     fields.Length == 7 && fields[5] != "[7:0]"))
-                    throw Refuse($"Expected an eight-bit bank vector in descending bit order for {side}, {path}.");
+                // Both the bank map and the generated harness address whole
+                // signals. A declared range must agree with the bit order used
+                // to decode packed probe events, addresses and data.
+                string range = FormattableString.Invariant($"[{widths[index] - 1}:0]");
+                if (fields[1] is not ("reg" or "wire" or "logic") ||
+                    fields.Length == 7 && fields[5] != range)
+                    throw Refuse($"Expected a whole signal in descending bit order for {side}, {path}.");
                 if (fields[2] != widths[index].ToString(CultureInfo.InvariantCulture) || !found.Add(path))
                     throw Refuse($"Signal width or alias differs for {side}, {path}.");
                 if (!symbols.TryGetValue(fields[3], out var aliases))

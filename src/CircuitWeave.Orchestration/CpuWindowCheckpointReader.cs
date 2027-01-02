@@ -94,7 +94,9 @@ internal static class CpuWindowCheckpointReader
             byte[] memory = image.ToArray();
             string? stepSymbol = entry.Problem.BirIntent?.ExactSymbol;
             bool hasFetchOnlyFrame = dedicated.Plan.Frames.Any(frame => frame.Write is null && !frame.IsCma());
+            bool hasCmaFrame = dedicated.Plan.Frames.Any(frame => frame.IsCma());
             string? processSymbol = null;
+            string? sourceRegion = null;
             byte[]? firstFetchBir = null;
             var oracle = ImmutableArray.CreateBuilder<CpuWindowFrame>(frames.Length);
             for (int i = 0; i < frames.Length; i++)
@@ -125,6 +127,12 @@ internal static class CpuWindowCheckpointReader
                     }
                     Require(retained.EffectMap is { Length: > 0 } && frame.EffectMapSha256 == Sha(retained.EffectMap),
                         $"Effect map pin differs at {i}.");
+                    if (hasCmaFrame)
+                    {
+                        string region = ReadStaSourceRegion(retained.EffectMap!);
+                        sourceRegion ??= region;
+                        Require(sourceRegion == region, $"STA source memory region differs at {i}.");
+                    }
                     var result = PinnedStaOracle.Evaluate(expected.AttemptId, retained.CanonicalBir, birSha,
                         memory, initialSha, frame.ProgramCounter, frame.Accumulator,
                         source, sourceSha, retained.EffectMap!, frame.EffectMapSha256!, token);
@@ -138,7 +146,8 @@ internal static class CpuWindowCheckpointReader
                 {
                     Require(i > 0 && dedicated.Plan.CmaComplement is not null && frame.IsCma() &&
                         retained.EffectMap is null && frame.EffectMapSha256 is null, $"Invalid CMA at {i}.");
-                    RequireCmaMemoryBir(retained.CanonicalBir, stepSymbol!, memory, token);
+                    Require(sourceRegion is not null, "Missing STA source memory region for CMA.");
+                    RequireCmaMemoryBir(retained.CanonicalBir, stepSymbol!, sourceRegion!, memory, token);
                     // Architectural replay is independent of the typed BIR replay at the CLI boundary.
                     oracle.Add(new CpuWindowFrame(expected.AttemptId, i, frame.ProgramCounter, frame.Accumulator,
                         initialSha, initialSha, unchecked((ushort)(frame.ProgramCounter + 1)), 4,
@@ -230,9 +239,21 @@ internal static class CpuWindowCheckpointReader
         symbol is { Length: > 2 } && symbol.StartsWith("M:", StringComparison.Ordinal) &&
         !symbol.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
 
+    private static string ReadStaSourceRegion(byte[] effectMap)
+    {
+        using var document = JsonDocument.Parse(effectMap,
+            new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
+        string? region = document.RootElement.GetProperty("sourceRegionId").GetString();
+        int separator = region?.LastIndexOf('@') ?? -1;
+        Require(separator > 2 && region!.StartsWith("F:", StringComparison.Ordinal) &&
+            Digest(region[(separator + 1)..]), "Invalid STA source memory region.");
+        return region!;
+    }
+
     // Store can independently check the source-bound header and unchanged
     // memory version without depending on the Roslyn typed BIR decoder.
-    private static void RequireCmaMemoryBir(byte[] bytes, string stepSymbol, byte[] image, CancellationToken token)
+    private static void RequireCmaMemoryBir(byte[] bytes, string stepSymbol, string sourceRegion,
+        byte[] image, CancellationToken token)
     {
         using var document = JsonDocument.Parse(bytes.AsMemory(),
             new JsonDocumentOptions { MaxDepth = 48, AllowDuplicateProperties = false });
@@ -244,6 +265,12 @@ internal static class CpuWindowCheckpointReader
         var targets = root.GetProperty("memoryTargets");
         Require(targets.GetArrayLength() == 1, "CMA requires one memory target.");
         var memory = targets[0];
+        string? backing = memory.GetProperty("backingRegionId").GetString();
+        int fieldSeparator = backing?.IndexOf('/') ?? -1;
+        const string parameterPrefix = "parameter:0:";
+        Require(fieldSeparator > parameterPrefix.Length && backing!.StartsWith(parameterPrefix, StringComparison.Ordinal) &&
+            backing.AsSpan(fieldSeparator + 1).SequenceEqual(sourceRegion.AsSpan(0, sourceRegion.LastIndexOf('@'))),
+            "CMA backing field differs from the STA source memory region.");
         Require(memory.GetProperty("id").GetString() == "memory" &&
             memory.GetProperty("elementCount").GetInt32() == image.Length &&
             memory.GetProperty("elementOffset").GetInt32() == 0 &&
@@ -301,11 +328,12 @@ internal static class CpuWindowCheckpointReader
         static bool Target(JsonElement target, string id, string clrType, int width) =>
             target.GetProperty("id").GetString() == id && target.GetProperty("currentVersion").GetInt32() == 0 &&
             !target.TryGetProperty("initialBits", out _) && Scalar(target.GetProperty("type"), clrType, width);
-        static bool Selector(JsonElement selector, int ordinal, string value, int order) =>
+        static bool Selector(JsonElement selector, int ordinal, string value, int? order) =>
             selector.GetProperty("resultOrdinal").GetInt32() == ordinal &&
             selector.GetProperty("blockId").GetString() == "entry" &&
             selector.GetProperty("value").GetString() == value &&
-            selector.GetProperty("effectOrder").GetInt32() == order;
+            (order is null ? selector.GetProperty("effectOrder").ValueKind == JsonValueKind.Null :
+                selector.GetProperty("effectOrder").GetInt32() == order.Value);
 
         static bool Commit(JsonElement commit, string id, string clrType, int width,
             string input, int readOrder, int ordinal, string output, int writeOrder)
@@ -333,8 +361,9 @@ internal static class CpuWindowCheckpointReader
             Commit(commits[0], accumulator, "byte", 8, "a", 2, 2, "a.next", 7) &&
             Commit(commits[1], pc, "ushort", 16, "pc", 0, 1, "pc.next", 8) &&
             selectors.GetArrayLength() == 4 &&
-            Selector(selectors[1], 1, "pc.next", 8) && Selector(selectors[2], 2, "a.next", 7),
-            "CMA retained PC/A commits differ.");
+            Selector(selectors[0], 0, "cycles", null) && Selector(selectors[1], 1, "pc.next", 8) &&
+            Selector(selectors[2], 2, "a.next", 7) && Selector(selectors[3], 3, "opcode", null),
+            "CMA retained state commits or result selectors differ.");
     }
 
     private static void RequireFetchBir(byte[] bytes, string sourceSha, string stepSymbol, string processSymbol)

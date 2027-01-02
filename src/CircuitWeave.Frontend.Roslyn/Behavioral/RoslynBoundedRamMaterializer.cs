@@ -46,8 +46,29 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     left.Formal is not null ? left.Offset : right.Offset,
                     bits & (left.UnknownBits | right.UnknownBits));
             }
+            if (kind == BinaryOperatorKind.Or)
+            {
+                if (left.Formal is null && left.Bits == 0) return right;
+                if (right.Formal is null && right.Bits == 0) return left;
+                if (!SymbolEqualityComparer.Default.Equals(left.Formal, right.Formal) ||
+                    left.Offset != right.Offset) return null;
+
+                // Two masks of the same shifted word merge without changing its offset.
+                return new(left.Formal, left.Bits | right.Bits, left.Offset,
+                    left.UnknownBits | right.UnknownBits);
+            }
             if (kind == BinaryOperatorKind.ExclusiveOr)
             {
+                if (left.Formal is not null && right.Formal is not null)
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(left.Formal, right.Formal) ||
+                        left.Offset != right.Offset) return null;
+
+                    // The common source cancels on bits selected by both masks.
+                    // A previously unknown bit cannot be assumed to cancel.
+                    int unknown = left.UnknownBits | right.UnknownBits;
+                    return new(left.Formal, (left.Bits ^ right.Bits) | unknown, left.Offset, unknown);
+                }
                 if (left.Formal is null) (left, right) = (right, left);
                 if (right.Formal is not null) return null;
                 if (left.Formal is null) return new(null, left.Bits ^ right.Bits, 0);
@@ -867,7 +888,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         frame.TryGetValue(local.Local, out var stored))
                         return stored;
                     if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false,
-                            OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.ExclusiveOr or
+                            OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or
                                 BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary)
                     {
                         if (Summarize(binary.LeftOperand, nesting, frame) is not { } left ||

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CircuitWeave.Backend;
@@ -21,11 +22,43 @@ internal static class FixedPointParity
         string RtlSha256, string SystemVerilogSha256, byte[] SvReceiptBase64, string SvReceiptSha256,
         string Publication, string Qualification);
 
+    private sealed record ProfileWire(string Profile, int Fraction, string ExactSymbol,
+        string TypedBodyDigest, string BehavioralDigest, string[] OperationIds);
+
     private static InvalidDataException Refuse(string reason) => new("FG10-FIXED-PAIR: " + reason);
 
     internal static bool IsExport(JsonElement export) =>
         export.ValueKind == JsonValueKind.Object && export.TryGetProperty("schema", out var schema) &&
         schema.ValueKind == JsonValueKind.String && schema.GetString() == Schema;
+
+    private static ProfileWire ReadProfile(byte[] raw)
+    {
+        ProfileWire profile;
+        try
+        {
+            profile = JsonSerializer.Deserialize<ProfileWire>(raw, Wire) ?? throw Refuse("Missing fixed-point profile.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("FG10-FIXED-PAIR: Invalid fixed-point profile shape.", ex);
+        }
+        if (!FixedPointMultiplyProfiles.IsSupported(profile.Profile, profile.Fraction) ||
+            string.IsNullOrWhiteSpace(profile.ExactSymbol) ||
+            !ExternalSimulationDigests.IsSha256(profile.TypedBodyDigest) ||
+            !ExternalSimulationDigests.IsSha256(profile.BehavioralDigest) ||
+            profile.OperationIds is not { Length: >= 5 and <= 9 } ||
+            profile.OperationIds[0] is not { Length: 72 } first ||
+            !first.StartsWith("op_", StringComparison.Ordinal) || first[67] != '_' ||
+            !ExternalSimulationDigests.IsSha256(first[3..67]))
+            throw Refuse("Unsupported fixed-point profile or operation identities.");
+        string prefix = first[..68];
+        for (int i = 0; i < profile.OperationIds.Length; i++)
+            if (profile.OperationIds[i] != prefix + i.ToString("D4", CultureInfo.InvariantCulture))
+                throw Refuse("Fixed-point operation identities are not in issued order.");
+        if (!raw.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(profile, JsonSerializerOptions.Web)))
+            throw Refuse("Fixed-point profile is not canonical.");
+        return profile;
+    }
 
     internal static string Prepare(HwValidatedDesign design, FixedPointCirctSv.Context context, string executable,
         byte[] retained, byte[] profile, byte[] hwir, byte[] native, byte[] expectations,
@@ -70,6 +103,7 @@ internal static class FixedPointParity
             ExternalSimulationDigests.Sha256(export.SvReceiptBase64) != export.SvReceiptSha256)
             throw Refuse("Paired RTL, receipt, vectors or numeric identity differs.");
 
+        var profile = ReadProfile(export.ProfileBase64);
         var serializer = new CanonicalHwirSerializer();
         var check = new FailClosedHardwareIrValidator().Validate(serializer.Deserialize(export.HwirBytes), token);
         if (!check.Accepted || check.Validated is not { FixedPipeline: { } pipeline } validated ||
@@ -102,8 +136,6 @@ internal static class FixedPointParity
             !Encoding.UTF8.GetBytes(receipt.SystemVerilogText).AsSpan().SequenceEqual(export.CirctRtlBytes))
             throw Refuse("Recomputed native RTL, MLIR or CIRCT receipt differs.");
 
-        using var profile = JsonDocument.Parse(export.ProfileBase64,
-            new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
         var vectors = CSharpHlsCompileService.DecodeFixedPointVectors(expectations, token);
         if (vectors.Schema != "cw.fixed-point-vectors/v1" || vectors.RequestSha256 != context.RequestSha256 ||
             vectors.SnapshotSha256 != context.SnapshotSha256 || vectors.ScheduleInputSha256 != context.ScheduleInputSha256 ||
@@ -112,7 +144,7 @@ internal static class FixedPointParity
             vectors.Rows.Length is < 5 or > 4096)
             throw Refuse("Expected 5–4096 independent rows pinned to the same fixed-point result.");
         var replay = FixedPointPipelineReplay.Replay(export.HwirBytes, context.HwirSha256,
-            profile.RootElement.GetProperty("profile").GetString() ?? "", profile.RootElement.GetProperty("fraction").GetInt32(),
+            profile.Profile, profile.Fraction,
             export.LeftPort, export.RightPort, export.ResultPort, vectors.Rows, token);
         if (replay.Retired == 0 || replay != context.Replay)
             throw Refuse("Independent retirement replay differs from the issued SV context.");

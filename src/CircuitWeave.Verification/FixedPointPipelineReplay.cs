@@ -130,6 +130,29 @@ public static class FixedPointPipelineReplay
         }
         if (ops.Keys.Any(id => !resultCone.Contains(id)))
             throw Refuse("Scalar operation is disconnected from the fixed-point result.");
+        if (!resultCone.Contains(leftPort) || !resultCone.Contains(rightPort) ||
+            module.Ports.Any(p => p.Direction == HwPortDirection.Input &&
+                p.Name != leftPort && p.Name != rightPort && resultCone.Contains(p.Name)))
+            throw Refuse("The numeric result must depend on both operands and have no control signal as data.");
+
+        // The fixed-pipeline validator has already ruled out feedback. Trace
+        // through forwarding registers to check the arithmetic boundary.
+        string SourceOf(string signal)
+        {
+            while (registerInputs.TryGetValue(signal, out var next)) signal = next;
+            return signal;
+        }
+        var productType = new HwBitVectorType(32, narrow.Signedness);
+        bool IsWidening(string signal, string port) =>
+            ops.TryGetValue(SourceOf(signal), out var widening) && widening.Opcode == (signed ? "sext" : "zext") &&
+            widening.ResultType == productType && widening.Operands is [var operand] && SourceOf(operand) == port;
+        if (ops.Values.Where(op => op.Opcode == "mul").ToArray() is not [var productOp] ||
+            productOp.ResultType != productType || productOp.Operands is not [var left, var right] ||
+            !IsWidening(left, leftPort) || !IsWidening(right, rightPort) ||
+            !ops.TryGetValue(SourceOf(resultReg), out var truncate) || truncate.Opcode != "trunc" ||
+            truncate.ResultType != narrow)
+            throw Refuse("Expected one exact widened multiply in operand order and a truncated result.");
+
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (var r in registers) types.Add(r.Id, r.Type);
         foreach (var c in constants) types.Add(c.Key, c.Value.Type);

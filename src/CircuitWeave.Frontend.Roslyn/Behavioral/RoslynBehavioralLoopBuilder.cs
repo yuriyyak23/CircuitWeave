@@ -29,11 +29,13 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
             return Refuse("Loop method signature is outside the bounded scalar profile.");
 
         SyntaxNode candidateSyntax = method.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken);
-        IOperation? candidateBody = candidateSyntax is MethodDeclarationSyntax candidateDeclaration &&
-            candidateDeclaration.Body is not null
-                ? compilation.GetSemanticModel(candidateSyntax.SyntaxTree).GetOperation(candidateDeclaration.Body,
-                    cancellationToken)
-                : null;
+        if (candidateSyntax is not MethodDeclarationSyntax { Body: { } candidateBlock } candidateDeclaration ||
+            !compilation.ContainsSyntaxTree(candidateSyntax.SyntaxTree))
+            return Refuse("Loop declaration must belong to the supplied compilation.");
+        SemanticModel sourceModel = compilation.GetSemanticModel(candidateSyntax.SyntaxTree);
+        if (!SymbolEqualityComparer.Default.Equals(sourceModel.GetDeclaredSymbol(candidateDeclaration, cancellationToken), method))
+            return Refuse("Loop declaration does not resolve to the exact supplied method symbol.");
+        IOperation? candidateBody = sourceModel.GetOperation(candidateBlock, cancellationToken);
         bool single = RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(candidateBody,
             method.ReturnType, out ILocalSymbol? accumulator, out IOperation? accumulatorInitializer,
             out IForLoopOperation? loop, out ILocalSymbol? induction,
@@ -58,11 +60,7 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            SyntaxNode syntax = method.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken);
-            if (syntax is not MethodDeclarationSyntax methodSyntax ||
-                !SymbolEqualityComparer.Default.Equals(
-                    compilation.GetSemanticModel(syntax.SyntaxTree).GetDeclaredSymbol(methodSyntax, cancellationToken), method))
-                return Refuse("Loop declaration does not resolve to the exact supplied method symbol.");
+            SyntaxNode syntax = candidateSyntax;
             string source = syntax.SyntaxTree.GetText(cancellationToken).ToString();
             string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
             List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();

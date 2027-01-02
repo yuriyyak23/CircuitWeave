@@ -489,7 +489,25 @@ internal sealed class CoreIdentityWalker : OperationWalker
         if (operation.Target is ILocalReferenceOperation local &&
             kind(local.Local.Type) != CoreObjectKind.Other && local.Local.Type.IsReferenceType)
             refuse("CWID032", "Reassignment of an identity-bearing local has no proven object binding.", operation);
+        if (operation.IsRef)
+            refuse("CWID032", "A ref assignment cannot preserve a by-value storage identity.", operation);
         base.VisitSimpleAssignment(operation);
+    }
+
+    public override void VisitVariableDeclarator(IVariableDeclaratorOperation operation)
+    {
+        // A ref local can alias scalar fields as well as object references. The
+        // bounded identity graph tracks only by-value bindings for both.
+        if (operation.Symbol.RefKind != RefKind.None)
+            refuse("CWID032", "A ref local has no proven by-value storage binding.", operation);
+        base.VisitVariableDeclarator(operation);
+    }
+
+    public override void VisitArgument(IArgumentOperation operation)
+    {
+        if (operation.Parameter is { RefKind: not RefKind.None })
+            refuse("CWID032", "A by-reference argument can escape the bounded storage identity.", operation);
+        base.VisitArgument(operation);
     }
 
     public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)

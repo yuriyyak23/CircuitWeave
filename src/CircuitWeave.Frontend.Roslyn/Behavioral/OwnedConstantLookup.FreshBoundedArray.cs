@@ -135,11 +135,15 @@ internal static partial class OwnedConstantLookup
             RoslynBehavioralScalarBuilder.ScalarType(array.ElementType) is null ||
             dimensions.Length != array.Rank ||
             (creation.Initializer is not null &&
-                (!array.IsSZArray || dimensions.Length != 1 ||
-                 creation.Initializer.ElementValues.Length != 0 ||
-                 dimensions[0].ConstantValue is not { HasValue: true, Value: 0 })))
+                !(array.IsSZArray && dimensions.Length == 1 &&
+                  creation.Initializer.ElementValues.Length == 0 &&
+                  dimensions[0].ConstantValue is { HasValue: true, Value: 0 }) &&
+                !TryReadShape(creation, out _, out _, out _, out _)))
             return false;
 
+        // A nonempty initializer is accepted only through the existing constant
+        // table validator. Shape queries do not read or re-evaluate its values.
+        // For locals, TryShapeAllocation has also proved exact nonescaping identity.
         BigInteger minProduct = BigInteger.One, maxProduct = BigInteger.One;
         (BigInteger Min, BigInteger Max) selected = default;
         int axis = BoundedArrayAxis(operation);
@@ -302,10 +306,50 @@ internal static partial class OwnedConstantLookup
     {
         extent = null!;
         if (!TryFreshBoundedExtent(read.ArrayReference, token, out var candidate, out int minimumLength, sourceModel) ||
-            !TryBoundedZeroIndex(read, minimumLength, token, sourceModel))
+            !TryBoundedZeroIndex(read, minimumLength, token, sourceModel) &&
+            !TryCorrelatedFreshMaskIndex(read, candidate, sourceModel, token))
             return false;
         extent = candidate;
         return true;
+    }
+
+    private static bool TryCorrelatedFreshMaskIndex(IArrayElementReferenceOperation read, IOperation extent,
+        SemanticModel? sourceModel, CancellationToken token)
+    {
+        if (read.Indices.Length != 1 || !IsZeroArrayValueRead(read) ||
+            Unwrap(read.ArrayReference) is not IArrayCreationOperation creation) return false;
+        IOperation proofExtent = DimensionProofOperands(creation, sourceModel, token)[0];
+        if (Unwrap(proofExtent) is not IBinaryOperation
+            { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, IsLifted: false,
+              Type.SpecialType: SpecialType.System_Int32 } addition) return false;
+        IOperation left = Unwrap(addition.LeftOperand), right = Unwrap(addition.RightOperand);
+        IOperation? mask = right.ConstantValue is { HasValue: true, Value: 1 } ? left :
+            left.ConstantValue is { HasValue: true, Value: 1 } ? right : null;
+        if (mask is null || !TryParameterMask(mask, out var extentParameter, out int extentMask) ||
+            extentMask > 255 || !TryParameterMask(IndexProofOperands(read, sourceModel, token)[0],
+                out var indexParameter, out int indexMask) || extentMask != indexMask ||
+            !SymbolEqualityComparer.Default.Equals(extentParameter, indexParameter)) return false;
+        // Both expressions read the same by-value Int32 formal and use the same
+        // built-in mask. The extent is that value plus one, without overflow.
+        // Lowering still evaluates the current extent and index, in that order.
+        return true;
+
+        static bool TryParameterMask(IOperation value, out IParameterSymbol parameter, out int bits)
+        {
+            parameter = null!;
+            bits = 0;
+            if (Unwrap(value) is not IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                  Type.SpecialType: SpecialType.System_Int32 } maskOperation) return false;
+            IOperation a = Unwrap(maskOperation.LeftOperand), b = Unwrap(maskOperation.RightOperand);
+            if (a.ConstantValue is { HasValue: true, Value: int }) (a, b) = (b, a);
+            if (a is not IParameterReferenceOperation
+                { Parameter.RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } reference ||
+                b.ConstantValue is not { HasValue: true, Value: int literal } || literal < 0) return false;
+            parameter = reference.Parameter;
+            bits = literal;
+            return true;
+        }
     }
 
     internal static bool TryFreshBoundedRectangularRead(IArrayElementReferenceOperation read,

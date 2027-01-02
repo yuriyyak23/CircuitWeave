@@ -71,7 +71,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
 
     // Check the report against the frozen, admitted materialization. Canonical serialization
     // may reorder declarations, and CSE or conditional steering may share a physical node.
-    internal void ValidateMaterialization(HwDesign design, FixedBindingReport report, CancellationToken token)
+    internal void ValidateMaterialization(HwDesign design, FixedBindingReport report,
+        PreparedHardwareSchedule prepared, ScheduleCertificate certificate, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked, Instances.Count: 0 } module])
@@ -110,13 +111,28 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             if (!nodes.TryGetValue(expected.Id, out HwNode? actual) || !SameLogic(expected, actual))
                 throw new InvalidDataException("Materialized logic differs from the fixed plan: " + expected.Id);
         }
-        foreach (FixedOperationBinding binding in report.Operations)
+        var projected = prepared.Projection.Operations;
+        if (report.ProblemDigest != ProblemDigest || certificate.ProblemDigest != ProblemDigest ||
+            report.Certificate != certificate || report.LatencyEnabledEdges != LatencyCycles ||
+            !report.Dependencies.SequenceEqual(prepared.Problem.Dependences) ||
+            report.Operations.Length != projected.Count || report.Operations.Length != certificate.Assignments.Length)
+            throw new InvalidDataException("Fixed binding report differs from the admitted schedule.");
+        var assignments = certificate.Assignments.ToDictionary(issue => issue.OperationId, StringComparer.Ordinal);
+        for (int i = 0; i < projected.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (binding.PhysicalNode != PhysicalNode(binding.LogicalValue) ||
+            var operation = projected[i];
+            var binding = report.Operations[i];
+            if (binding.OperationId != operation.OperationId || binding.Signature != operation.Signature ||
+                binding.LogicalValue != operation.ResultValueId ||
+                !assignments.TryGetValue(operation.OperationId, out var issue) || binding.Issue != issue ||
+                !Reservations.TryGetValue(operation.OperationId, out var unit) || binding.Unit != unit ||
+                binding.ReadyCycle != unit.ReadyCycle(issue.StartCycle) ||
+                binding.PhysicalNode != PhysicalNode(operation.ResultValueId) ||
                 !nodes.TryGetValue(binding.PhysicalNode, out HwNode? node) ||
                 node is not (HwOperationNode or HwMuxNode or HwRomReadNode))
-                throw new InvalidDataException("A scheduled physical operation is missing from materialized HWIR.");
+                throw new InvalidDataException("Materialized operation or FU binding differs from the admitted schedule: " +
+                    operation.OperationId);
         }
         if (report.Forwarding.Length != Registers.Length)
             throw new InvalidDataException("Materialized forwarding inventory differs from the binding report.");

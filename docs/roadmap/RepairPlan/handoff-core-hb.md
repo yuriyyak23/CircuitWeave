@@ -23,6 +23,95 @@ Host поставляет независимые AttemptId, OwnerId, CustodyId, 
 
 Последние записи Core/HB относятся к Core HEAD `732119683cea9148eeb76f147ec76dc433c36e6e` с локальными изменениями; HB `4668d3c5d703f5174e45fc088645304fa18f500d`. CLI Release BuildConfirmed по `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q -clp:ErrorsOnly`; число warnings и рабочие blobs указаны в снимке по ID. HB frozen reader: та же конфигурация проекта HardwareBridge.CSharpCapture, 6 warnings и 0 errors. SourceReviewed и BuildConfirmed ограничены указанными рабочими файлами. Исполнение, обмен и cold reopen NotRun. PQ, protected и remote требуют отдельных независимых evidence. WinUI исключён.
 
+## FG-04/C550 и FG-15/02 A05 · Bounded RAM address и static helper
+
+Редактор Codex, владельцы Core Memory и Core Roslyn. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`. Рабочий diff `RoslynBoundedRamMaterializer.cs e37e0079ff1ae0201bd1335dbe37cfd0d42f093e` и `ImmediateStaticDelegate.cs 92350973fd5515777d495a86bbcfb7c393437674` (субагент delegates). Штатные пути `HardwareCompiler.Memory.ExtractBoundedRamAsync` → HWIR validation/RTL и `csharp-hls produce` → exact call binding/BIR. Схемы и внешние контракты прежние. SourceReviewed, Release CLI BuildConfirmed (`dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -v:q -clp:ErrorsOnly`, 0 ошибок). Исполнение и обмен NotRun. Владелец kernel передаёт pinned source и независимые CLR ожидания, Host/Linux — captures и pins. [C550](../../TEST_TODO.md#fg-04c550--same-address-mask-union) · [A05](../../TEST_TODO.md#fg-15--user-conversion-arguments)
+
+
+## FG-10/T06 · Fixed-point replay operand lineage
+
+Core Verification, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `FixedPointPipelineReplay.cs 2f7b971f14ec54129e9ce26df84ccd723bae6301`. При штатном produce и холодном чтении clocked parity replay сверяет точный порядок двух расширенных операндов, один promoted multiply, truncate выхода и отсутствие control inputs в графе данных. Отказ `FG10-FIXED-REPLAY`, схемы прежние. SourceReviewed, Release CLI BuildConfirmed (3949 предупреждений, 0 ошибок), acceptance NotRun. Kernel owner — pinned source и числовые векторы, target — pinned schedule, Host/Linux — firtool receipt и два RTL captures. [Очередь](../../TEST_TODO.md#fg-10t06--fixed-replay-operand-lineage).
+
+
+## FG-04/C550 · XOR масок одного RAM-адреса
+
+Core Memory, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `RoslynBoundedRamMaterializer.cs 4e9d703b715baf1c7e1babdb7be5fdcbf2849b52`. Через `HardwareCompiler.Memory.ExtractBoundedRamAsync` два маскированных значения с одним exact Int32 formal и одним wrapping offset нормализуются в BIR по XOR масок. Unknown bits сохраняются до финального доказательства диапазона. Нормализованный адрес проходит штатный HWIR validator и доступен CIRCT SV emitter. Выход за профиль даёт `CW-RAM-FE-001`. SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner — pinned C# и независимые CLR ожидания, Host/Linux — captures. [Очередь](../../TEST_TODO.md#fg-04c550--same-address-mask-xor).
+
+
+## FG-15/02 A05 · Exact typed optional default
+
+Core Roslyn, редактор Codex, исходники субагент delegates. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `ImmediateStaticDelegate.cs 546b98d674febf19dfc7e8d32c076a7efd92b126`. Через `csharp-hls produce` exact owned call принимает omitted scalar argument, представленный typed default operation с точными типом и constant value вызываемой сигнатуры. SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), фактическая Roslyn operation shape и acceptance NotRun. Kernel owner — pinned C# и CLR vectors, target/Host — schedule и captures. [Очередь](../../TEST_TODO.md#fg-15--typed-optional-default).
+
+
+## T29/RW48 C554 · Architectural state outside retirement
+
+Core CLI, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `LiveCpuStepMemoryObservation.cs d396c93915e17db991f09c2b7d6fdb7359d0c624`. Общий reader native/CIRCT сверяет, что вне reset или сертифицированного enabled retirement PC, A, ordinal и cycles остаются равны pre-edge Q. Удержание retired во время stall не даёт нового commit. Отказ `T29-LIVE-STEP-MEMORY`; схемы прежние. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. CPU/Host — запрос, capture, 64 КиБ и независимые SEM, target — календарь, Host/Linux — captures и журнал RAM. [Очередь](../../TEST_TODO.md#t29rw48--architectural-state-outside-retirement).
+
+
+## FG-01/02 · Ref storage identity refusal
+
+Core Roslyn, редактор Codex, исходники субагент delegates. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `CoreObjectIdentity.cs fcd0ca2c9570166c28d7b69cfef765b588125def`. STA source binding вызывает `RequireStaIdentity`, walker отклоняет ref local, ref reassignment и by-reference arguments как CWID032 с source span. SourceReviewed, Release CLI BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. CPU/Host — pinned STA source и независимые SEM. [Очередь](../../TEST_TODO.md#fg-0102--ref-storage-identity-refusal).
+
+
+## T36/RW54 · VCD harness port bit order
+
+Core CLI, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `GuardedRamBankVcd.cs c8a63deb1de4aa5cd215703c8af5f47bc13ec785`. Общий reader четырёх VCD проверяет целый logic/wire/reg и bit order объявленного диапазона всех наблюдаемых портов и RAM Q. Отказ `FG14-GUARDED-BANK-VCD`; схемы прежние. SourceReviewed, Release CLI BuildConfirmed (2091 warnings, 0 errors), acceptance NotRun. Kernel и Host/Linux — pinned планы, независимые векторы, captures и карта. [Очередь](../../TEST_TODO.md#t36rw54--vcd-harness-port-bit-order).
+
+## C624 · Cold CMA result selectors
+
+Core Orchestration, редактор Codex, исходники субагент delegates. HEAD и tree из предыдущей записи. `CpuWindowCheckpointReader.cs 9fb52b50c5960efcae6953db0705f63733cf3dac`. Store и `pipeline inspect-cpu-window` сверяют четыре CMA selectors по ordinal/block/value/effectOrder, включая null у cycles/opcode. SourceReviewed, Release CLI BuildConfirmed (1131 warnings, 0 errors), cold-open NotRun. CPU/sample — независимый SEM1/SEM2, target/Host — calendar и exact checkpoint/RTL pins. [Очередь](../../TEST_TODO.md#c624--cold-cma-result-selectors).
+
+
+## C593/RW47/T28 · Изолированная ось RAM issue interval · Proposed
+
+Core CLI, редактор Codex. HEAD f7937ebfcd82a902fb62d0ae038886025a83a244, tree 8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4. В работе CpuWindowPhysicalAxes.cs и CLI help в Program.cs. Предшествующий локальный diff по C624/T29/T36 и FG сохраняется. Новый opt-in `pipeline compare-cpu-window --change target-ram-ii` использует два существующих cold checkpoint с независимыми manifest/pins, сравнение CandidateOnly v3. Лимиты serial II = read latency + 2…32, один memory resource, зависимые EffectOrder edges fetch→low→high→store. BIR, RAM latency и остальные target fields закреплены. Экспорт и внешние контракты прежние. Target owner предоставляет оба профиля, CPU/Host — запрос и независимые expectations.
+
+### C593/RW47/T28 · RAM issue interval · Core CLI
+
+Редактор Codex, точная ревизия из Proposed. `CpuWindowPhysicalAxes.cs c2e05100a5708b90184b7ca7102ebad24eb81356`, `Program.cs 9046277e08e7e345cfd1278cdd14058f771871a7`. Реализованы опция, нормализация трёх EffectOrder separations и II memory resource, отчёт до/после и typed refusal `FG-CPU-WINDOW-TARGET`. CLI Release BuildConfirmed, SourceReviewed, cold acceptance NotRun. [Очередь](../../TEST_TODO.md#c593--target-ram-ii).
+
+## FG-08/09/14 · Distinct worker replay identity
+
+Core Channels, редактор Codex, код субагент delegates. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `DualElasticTransferReplay.cs f82ed87b21c7d3e96c452ac8b5f46404e0b5f8eb`. Двухплановый reader требует разные invocation и четыре уникальных core/wrapper module names до replay; отдельный одноплановый SDK путь остаётся доступен. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel и Host/Linux — независимые vectors и exact captures. [Очередь](../../TEST_TODO.md#fg-080914--distinct-worker-replay-identity).
+
+
+## FG-10/T06 · Canonical fixed-point profile in paired RTL
+
+Core CLI, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `FixedPointParity.cs 7944dc0adabd54d0526545b8e0784bff80784fa0`. Штатная подготовка и холодное чтение пары проверяют exact JSON shape, supported profile/fraction, digest syntax, contiguous operation ordinals, canonical bytes до перепостроения HWIR/RTL. Отказ `FG10-FIXED-PAIR`, JSON producer и pins прежние. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Kernel и target — pinned C#/vectors/schedule, Host/Linux — receipts и два RTL captures. [Очередь](../../TEST_TODO.md#fg-10t06--fixed-pair-canonical-profile).
+
+
+## FG-16/M02 · Owned initialized table in extent proof
+
+Core Roslyn, редактор Codex, исходники субагент delegates. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `OwnedConstantLookup.FreshBoundedArray.cs 8d7bc41452239d517f088582075fefab885fba04`. TryBoundedShapeRange для fresh и exact owned local допускает nonempty initializer через существующий constant-table shape validator. Штатный produce использует обычный typed BIR shape lowering, без изменения схем. SourceReviewed, Release CLI BuildConfirmed (1171 warnings, 0 errors), acceptance NotRun. Kernel owner — pinned C#/CLR oracle, target/Host — schedule/captures. [Очередь](../../TEST_TODO.md#fg-16m02--owned-initialized-table-shape-range).
+
+
+## C624 · Cold CMA backing field
+
+Core Orchestration, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `CpuWindowCheckpointReader.cs cf8e3aed7a0012f58991cff45824e79dabd3265b`. В mixed Store reader и `pipeline inspect-cpu-window` STA source region (field ID + source SHA) закреплён между STA кадрами; CMA backing сравнивается по field ID. Отказ CPU window checkpoint replay. Схемы прежние. SourceReviewed, Release CLI BuildConfirmed (3376 warnings, 0 errors), acceptance NotRun. CPU/sample и target/Host — pinned SEM, calendar, checkpoints. [Очередь](../../TEST_TODO.md#c624--cold-cma-backing-field).
+
+## FG-07/03 · Bounded loop exact Compilation symbol
+
+Core Roslyn, редактор Codex, код субагент delegates. HEAD/tree из предыдущей записи, `RoslynBehavioralLoopBuilder.cs 9fe0f78b73a31b44584dc290a15f436bdec4286c`. Стандартный frontend проверяет принадлежность дерева и exact declared symbol в заданной Compilation до чтения тела и unroll. Отказ BIRLOOP0001. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel owner — pinned C# и независимые CLR values. [Очередь](../../TEST_TODO.md#fg-0703--bounded-loop-compilation-symbol).
+
+
+## FG-05/06 C552 · Narrow comparator operand routes
+
+Core Scheduling, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `ConditionalUnitAllocation.cs 27c030da21e0a671c1dbe74c3bb7fb76eba41e2d`. Узкие typed pattern comparisons маршрутизируются под точный operand Select (sbyte/byte/short/ushort/char), с прежней сверкой профиля и net pool capacity. FixedPipelinePlan сверяет фактические operands/HWIR. SourceReviewed, Release CLI BuildConfirmed (3262 warnings, 0 errors), acceptance NotRun. Kernel и target — pinned C#/CLR и FU profiles, Host/Linux — captures. [Очередь](../../TEST_TODO.md#fg-0506c552--narrow-comparator-routes).
+
+## FG-16 · Correlated index of a fresh bounded array
+
+Core Roslyn, редактор Codex, исходники субагент delegates. HEAD/tree выше, `OwnedConstantLookup.FreshBoundedArray.cs cd194de95391bf8df8f7636837cede357502d633`. Exact by-value Int32 formal и одна mask 0…255 доказывают index < extent для mask+1 без подстановки текущих CFG операндов. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. Kernel — pinned CLR vectors, target/Host — schedule/captures. [Очередь](../../TEST_TODO.md#fg-16--correlated-fresh-mask-read).
+
+
+## FG-05/06 C553 · Fixed binding certificate join
+
+Core Orchestration, редактор Codex. HEAD `f7937ebfcd82a902fb62d0ae038886025a83a244`, tree `8faeaa95b4dd7f68625e35b50ef7d0ebf0871de4`, `FixedPipelinePlan.cs 91084c0b12c6969d4e58ea10ddb5a37af33520f4`, `HardwareVariantCompiler.cs debf9af1dae43bf76d89c7243502ff78f3c630d7`. Fixed HWIR materialization сверяет report с admitted projection, cert, dependencies и actual FU reservation/ready; та же проверка после cache/checkpoint. Отказ InvalidDataException до RTL, wire прежний. SourceReviewed, Release CLI BuildConfirmed (3376 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-binding-certificate-join).
+
+## FG-15/02 · Parenthesized user conversion
+
+Core Roslyn, редактор Codex, исходники субагент delegates. HEAD/tree из предыдущей записи, `ImmediateStaticDelegate.cs 47dd72f582775041530f98aca6e72196c05a553f`. Exact argument guard проходит скобки и отклоняет пользовательское преобразование до получения owned body. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-15--parenthesized-user-conversion).
+
+
 ## Ссылки на исторические передачи
 
 Старые ссылки ведут к исходным записям снимка.

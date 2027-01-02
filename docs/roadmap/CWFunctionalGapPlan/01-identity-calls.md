@@ -14,11 +14,11 @@ Core Roslyn связывает методы, receiver, storage и memory backing
 
 <a id="fg-0102--tuple-scalar-bir-projection"></a>
 
-`RoslynBehavioralScalarBuilder` и `RoslynAdmission` допускают этот точный профиль в typed source scalar BIR. Scalar lane bindings сохраняют независимость оригинала и копии. Обе replacement lanes читают старые snapshots до обновления выбранного receiver. Существующая canonical retained projection проверяется при открытии, независимый source verifier использует `RequiresSourceSwitch` для выбора behavioral boundary. SourceReviewed, Release CLI BuildConfirmed (2130 warnings, 0 errors), acceptance и retain execution NotRun. Kernel owner предоставляет независимые CLR-векторы для обеих целей присваивания и возврата; Core сверяет BIR и canonical projection. [Очередь](../../TEST_TODO.md#fg-0102--tuple-scalar-bir-projection)
+`RoslynBehavioralScalarBuilder` и `RoslynAdmission` допускают этот точный профиль в typed source scalar BIR. Scalar lane bindings сохраняют независимость оригинала и копии. Обе replacement lanes читают старые snapshots до обновления выбранного receiver. Существующая canonical retained projection проверяется при открытии, независимый source verifier использует `RequiresSourceSwitch` для выбора behavioral boundary. SourceReviewed, Release CLI BuildConfirmed, acceptance и retain execution NotRun. Kernel owner предоставляет независимые CLR-векторы для обеих целей присваивания и возврата; Core сверяет BIR и canonical projection. [Очередь](../../TEST_TODO.md#fg-0102--tuple-scalar-bir-projection)
 
 <a id="fg-0102--tuple-sequential-copy-updates"></a>
 
-Тот же точный профиль двух ValueTuple2 локалов допускает 1…16 присваиваний пары, всего 4…19 statements. Для каждого присваивания обе правые lanes читаются из текущих snapshots до обновления выбранного локала. Следующее присваивание видит уже обновлённые поля. Typed BIR, прежний direct consumer и preflight используют тот же recognizer с прежними ограничениями символов и типов. SourceReviewed, acceptance NotRun. Следующий результат — независимый CLR/BIR oracle для последовательностей с обновлением обоих локалов и возвратом каждой lane. [Очередь](../../TEST_TODO.md#fg-0102--tuple-sequential-copy-updates)
+Тот же точный профиль двух ValueTuple2 локалов допускает 1…16 присваиваний пары, всего 4…19 statements. Для каждого присваивания обе правые lanes читаются из текущих snapshots до обновления выбранного локала. Следующее присваивание видит уже обновлённые поля. Typed BIR, прежний direct consumer и preflight используют тот же recognizer с прежними ограничениями символов и типов.  Следующий результат — независимый CLR/BIR oracle для последовательностей с обновлением обоих локалов и возвратом каждой lane. [Очередь](../../TEST_TODO.md#fg-0102--tuple-sequential-copy-updates)
 
 ## FG-02 · GAP-02 — instance calls, межпроцедурный BIR и порядок эффектов
 
@@ -28,11 +28,16 @@ Whole CPU Step и ProcessOp сверяются в одной Compilation. Для
 
 <a id="fg-010204--sta-post-read-receivers"></a>
 
-Для STA `StaSourceBinding` и `CoreObjectIdentity` допускают прямые локальные ссылки на исходный Memory formal и закреплённый `Cpu.Registers` сразу после точного чтения адреса, до скалярных копий. Объявления могут быть разделены между началом метода и этим местом. На каждого владельца разрешена одна используемая ссылка. Цепочки, ref, escape и мутации исключены. Порядок чтений операндов, store и обновления PC сохраняется. SourceReviewed, CLI Release BuildConfirmed (6402 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-010204--sta-post-read-receivers).
+Для STA `StaSourceBinding` и `CoreObjectIdentity` допускают прямые локальные ссылки на исходный Memory formal и закреплённый `Cpu.Registers` сразу после точного чтения адреса, до скалярных копий. Объявления могут быть разделены между началом метода и этим местом. На каждого владельца разрешена одна используемая ссылка. Цепочки, ref, escape и мутации исключены. Порядок чтений операндов, store и обновления PC сохраняется.  [Очередь](../../TEST_TODO.md#fg-010204--sta-post-read-receivers).
 
 <a id="fg-010204--immediate-uint16-snapshot"></a>
 
-`ImmediateReadProjection` и `ImmediateReadSourceEvidence` сохраняют прямую форму `ReadImmediate` и допускают один локальный снимок PC перед unchecked приведением к UInt16 либо снимок адреса UInt16 после него. Допустимы `var` и `ushort`, единственное использование локальной переменной должно быть аргументом точного `memory.ReadAddress`. Чтение младшего и старшего байта сохраняет исходный UInt16 wrap. В закреплённом образце `samples/Actual8080/source/emu8080.Core` оба адреса оборачиваются, пять SHA проверены. Изменённый исходник вне этого образца требует независимых pins владельца CPU. Другой checkout эмулятора этим свидетельством не покрыт. SourceReviewed, CLI Release BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-010204--immediate-uint16-snapshot).
+`ImmediateReadProjection` и `ImmediateReadSourceEvidence` сохраняют прямую форму `ReadImmediate` и допускают один локальный снимок PC перед unchecked приведением к UInt16 либо снимок адреса UInt16 после него. Допустимы `var` и `ushort`, единственное использование локальной переменной должно быть аргументом точного `memory.ReadAddress`. Чтение младшего и старшего байта сохраняет исходный UInt16 wrap. В закреплённом образце `samples/Actual8080/source/emu8080.Core` оба адреса оборачиваются, пять SHA проверены. Изменённый исходник вне этого образца требует независимых pins владельца CPU. Другой checkout эмулятора этим свидетельством не покрыт.  [Очередь](../../TEST_TODO.md#fg-010204--immediate-uint16-snapshot).
+
+<a id="fg-0102--ref-storage-identity-refusal"></a>
+
+Ref local, ref assignment и by-reference argument не имеют доказанного by-value storage binding. Identity walker возвращает `CWID032` с местом исходника. Штатный STA путь сохраняет точные by-value receiver и аргументы. SourceReviewed, CLI Release BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимые примеры alias и value-copy, Host — закреплённые входы. [Очередь](../../TEST_TODO.md#fg-0102--ref-storage-identity-refusal).
+
 
 ## Проверочные границы
 

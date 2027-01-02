@@ -14,7 +14,8 @@ internal static class CpuWindowPhysicalAxes
         new("FG-CPU-WINDOW-TARGET", reason);
 
     internal static bool IsPhysicalAxis(string? axis) =>
-        axis is "target-clock" or "target-fu-budget" or "target-fu-capacity" or "target-fu-ii" or "target-ram-read-latency";
+        axis is "target-clock" or "target-fu-budget" or "target-fu-capacity" or "target-fu-ii" or
+            "target-ram-read-latency" or "target-ram-ii";
 
     private static ScheduleProblemInput FirstProblem(CpuWindowPlan plan) =>
         !plan.Schedules.IsDefaultOrEmpty && plan.Schedules[0] is { } first
@@ -45,6 +46,25 @@ internal static class CpuWindowPhysicalAxes
             }).ToImmutableArray()
         };
     }
+
+    private static ScheduleProblemInput NormalizeRamIssueInterval(ScheduleProblemInput problem, string resource,
+        int interval, int delta) =>
+        problem with
+        {
+            Resources = problem.Resources.Select(r => r.Id == resource ? r with { IssueIntervalCycles = interval } : r)
+                .ToImmutableArray(),
+            Dependences = problem.Dependences.Select(edge => edge switch
+            {
+                { ProducerId: "step.fetch-opcode", ConsumerId: "sta.read-low",
+                  Kind: ScheduleDependenceKind.EffectOrder, IterationDistance: 0 } or
+                { ProducerId: "sta.read-low", ConsumerId: "sta.read-high",
+                  Kind: ScheduleDependenceKind.EffectOrder, IterationDistance: 0 } or
+                { ProducerId: "sta.read-high", ConsumerId: "sta.write-accumulator",
+                  Kind: ScheduleDependenceKind.EffectOrder, IterationDistance: 0 } =>
+                    edge with { MinimumSeparationCycles = edge.MinimumSeparationCycles + delta },
+                _ => edge
+            }).ToImmutableArray()
+        };
 
     private static object Target(CpuWindowPlan plan)
     {
@@ -101,6 +121,7 @@ internal static class CpuWindowPhysicalAxes
         bool capacityAxis = axis is "target-fu-budget" or "target-fu-capacity";
         bool issueIntervalAxis = axis is "target-fu-budget" or "target-fu-ii";
         bool readLatencyAxis = axis == "target-ram-read-latency";
+        bool ramIntervalAxis = axis == "target-ram-ii";
         bool anyFuChange = false;
         object CompareSide(string side, CpuWindowPlan a, CpuWindowPlan b)
         {
@@ -126,6 +147,7 @@ internal static class CpuWindowPhysicalAxes
 
             var oldResources = first.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
             var newResources = second.Resources.OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
+            int beforeRamInterval = 0, afterRamInterval = 0;
             var capacityChanges = new List<object>();
             for (int i = 0; i < oldResources.Length; i++)
             {
@@ -135,6 +157,16 @@ internal static class CpuWindowPhysicalAxes
                     throw Refuse("Resource identity changed.");
                 bool capacityChanged = oldResource.Capacity != newResource.Capacity;
                 bool intervalChanged = oldResource.IssueIntervalCycles != newResource.IssueIntervalCycles;
+                if (ramIntervalAxis && oldResource.Id == beforeMemory.ResourceId)
+                {
+                    beforeRamInterval = oldResource.IssueIntervalCycles;
+                    afterRamInterval = newResource.IssueIntervalCycles;
+                    if (oldResource.Capacity != 1 || capacityChanged || !intervalChanged ||
+                        beforeRamInterval < beforeMemory.ReadLatencyCycles + 2 || beforeRamInterval > 32 ||
+                        afterRamInterval < afterMemory.ReadLatencyCycles + 2 || afterRamInterval > 32)
+                        throw Refuse("The RAM issue interval must change within the supported serial profile.");
+                    continue;
+                }
                 if (capacityChanged || intervalChanged)
                 {
                     if ((capacityChanged && !capacityAxis) || (intervalChanged && !issueIntervalAxis) ||
@@ -148,6 +180,8 @@ internal static class CpuWindowPhysicalAxes
                     anyFuChange = true;
                 }
             }
+            if (ramIntervalAxis && beforeRamInterval == 0)
+                throw Refuse("Missing the serial RAM resource for the issue interval comparison.");
 
             bool clockChanged = first.ClockPeriodPicoseconds != second.ClockPeriodPicoseconds;
             if (axis == "target-clock" ? !clockChanged : clockChanged)
@@ -183,6 +217,9 @@ internal static class CpuWindowPhysicalAxes
                 };
                 if (readLatencyAxis)
                     normalized = NormalizeRamReadLatency(normalized, beforeMemory.ReadLatencyCycles);
+                if (ramIntervalAxis)
+                    normalized = NormalizeRamIssueInterval(normalized, beforeMemory.ResourceId,
+                        beforeRamInterval, beforeRamInterval - afterRamInterval);
                 if (x.Problem.ComputeDigest(token) != normalized.ComputeDigest(token) ||
                     x.Problem.ClockPeriodPicoseconds != first.ClockPeriodPicoseconds ||
                     y.Problem.ClockPeriodPicoseconds != second.ClockPeriodPicoseconds ||
@@ -195,6 +232,10 @@ internal static class CpuWindowPhysicalAxes
                 problems.Add(readLatencyAxis
                     ? new { ordinal = i, before = beforeProblem, after = afterProblem,
                         beforeReadLatencyCycles = beforeMemory.ReadLatencyCycles, afterReadLatencyCycles = afterMemory.ReadLatencyCycles,
+                        beforeRetirementCycle = x.RetirementCycle, afterRetirementCycle = y.RetirementCycle }
+                    : ramIntervalAxis
+                    ? new { ordinal = i, before = beforeProblem, after = afterProblem,
+                        beforeRamIssueIntervalCycles = beforeRamInterval, afterRamIssueIntervalCycles = afterRamInterval,
                         beforeRetirementCycle = x.RetirementCycle, afterRetirementCycle = y.RetirementCycle }
                     : new { ordinal = i, before = beforeProblem, after = afterProblem });
             }

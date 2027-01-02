@@ -129,6 +129,8 @@ internal static class ImmediateStaticDelegate
         foreach (var argument in invocation.Arguments)
             if (argument.Parameter is not { } formal ||
                 (argument.ArgumentKind != ArgumentKind.Explicit && !IsLiteralDefaultArgument(argument)) ||
+                argument.InConversion.IsUserDefined || argument.OutConversion.IsUserDefined ||
+                HasUserConversion(argument.Value) ||
                 (uint)formal.Ordinal >= (uint)signature.Parameters.Length || !seen.Add(formal.Ordinal) ||
                 !SymbolEqualityComparer.Default.Equals(formal, signature.Parameters[formal.Ordinal]) ||
                 !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type))
@@ -136,15 +138,41 @@ internal static class ImmediateStaticDelegate
         return true;
     }
 
+    // Roslyn may put an argument conversion in Value rather than InConversion.
+    // Such an operator is a call with its own effects and cannot be treated as
+    // a scalar argument conversion when binding the owned helper.
+    private static bool HasUserConversion(IOperation value)
+    {
+        while (true)
+        {
+            switch (value)
+            {
+                case IParenthesizedOperation parentheses:
+                    value = parentheses.Operand;
+                    break;
+                case IConversionOperation conversion:
+                    if (conversion.OperatorMethod is not null || conversion.Conversion.IsUserDefined) return true;
+                    value = conversion.Operand;
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
+
     // Exclude attributed parameters and synthesized caller-dependent defaults.
+    // Roslyn can represent a scalar default as either a literal or a typed
+    // default operation. Both must match the exact declared constant.
     internal static bool IsLiteralDefaultArgument(IArgumentOperation argument) =>
         argument is
         {
             ArgumentKind: ArgumentKind.DefaultValue,
             IsImplicit: true,
             Parameter: { IsOptional: true, HasExplicitDefaultValue: true, RefKind: RefKind.None } formal,
-            Value: ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } } value
+            Value: { ConstantValue: { HasValue: true, Value: { } literal } } value
         } &&
+        value is ILiteralOperation or IDefaultValueOperation &&
+        Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is not null &&
         formal.GetAttributes().IsEmpty &&
         SymbolEqualityComparer.Default.Equals(value.Type, formal.Type) &&
         Equals(literal, formal.ExplicitDefaultValue);

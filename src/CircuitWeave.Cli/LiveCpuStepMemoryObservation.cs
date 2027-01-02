@@ -287,6 +287,14 @@ internal static class LiveCpuStepMemoryObservation
                 Bit(nextState, "retired") == (retirement ? "1" : "0") &&
                 Bit(nextState, "fault") == (halted ? "1" : "0"),
                 $"Enabled advance, reset, or retirement differs from the certified calendar at edge {edge}.");
+            // A disabled edge can hold a previous retired pulse. It cannot
+            // publish a second update to the architectural state.
+            if (!reset && !(enable && retirement))
+                Require(Number(nextState, "pc") == Number(prior, "pc") &&
+                    Number(nextState, "accumulator") == Number(prior, "accumulator") &&
+                    Number(nextState, "ordinal") == Number(prior, "ordinal") &&
+                    Number(nextState, "cycles") == Number(prior, "cycles"),
+                    $"Architectural state changed without a certified retirement at edge {edge}.");
             // Validate the visible store even when reset or a hold prevents
             // acceptance. Only the enabled, non-reset path consumes an event.
             if (write)

@@ -1,6 +1,6 @@
 # Сверка внешнего аудита (5)
 
-Основание — `audit (5).md` и `remainingwork (5).md` от 01.01.2027. Core HEAD `600cc585c276501cf8a290956779b190df493f26`, tree `c9433ae7c5d92edff9f9d3fa9de75dc439bf3d22`. В рабочем diff Core были правки плана и очереди. Сверенные HEAD HWBridge `4668d3c5d703f5174e45fc088645304fa18f500d` и Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373` новее снимков аудитора `423a196…` и `deaa8d0…`. Статус сверки `SourceReviewed`. Новых результатов сборки, CI, симуляции и обмена нет.
+Основание — `audit (5).md` и `remainingwork (5).md` от 01.01.2027. Исходная сверка SourceReviewed охватывала Core `600cc585c276501cf8a290956779b190df493f26`, tree `c9433ae7c5d92edff9f9d3fa9de75dc439bf3d22`, HB `4668d3c5d703f5174e45fc088645304fa18f500d` и Studio `af339ae12977c6fcb56a3b25c65a3f19c9373`. Эти ревизии описывают исходную сверку аудита. Текущие результаты и ограничения находятся в фазах, [очереди](../../TEST_TODO.md) и [handoff](../RepairPlan/handoff-core-hb.md).
 
 ## Решения по A01–A07
 
