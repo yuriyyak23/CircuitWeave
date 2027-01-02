@@ -1772,7 +1772,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                   SymbolEqualityComparer.Default.Equals(argument.Parameter, invocationParameter) &&
                   SymbolEqualityComparer.Default.Equals(invocationParameter.Type, expectedParameter.Type);
             if ((argument.ArgumentKind != ArgumentKind.Explicit &&
-                 (delegateInvoke is null || !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
+                 (delegateInvoke is null && method.MethodKind != MethodKind.LocalFunction ||
+                  !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
                 !exactParameter ||
                 argumentValues[ordinal] is not null || argument.Parameter!.RefKind != RefKind.None)
                 throw new BehavioralExpressionRefusalException("Helper arguments must bind exactly once to ordinary value parameters.");

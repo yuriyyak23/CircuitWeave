@@ -65,16 +65,10 @@ internal static class ImmediateStaticDelegate
             !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax), method) ||
             method.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } owner ||
             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null ||
-            method.Parameters.Length != invocation.Arguments.Length ||
+            !HasExactArguments(invocation, method) ||
             method.Parameters.Any(p => p.RefKind != RefKind.None ||
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)) return false;
         if (!IsLocalCaller(invocation, model, owner)) return false;
-        var seen = new HashSet<int>();
-        foreach (var argument in invocation.Arguments)
-            if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal } ||
-                (uint)formal.Ordinal >= (uint)method.Parameters.Length || !seen.Add(formal.Ordinal) ||
-                !SymbolEqualityComparer.Default.Equals(formal, method.Parameters[formal.Ordinal]) ||
-                !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type)) return false;
         target = method;
         return true;
     }
@@ -98,7 +92,7 @@ internal static class ImmediateStaticDelegate
             !SymbolEqualityComparer.Default.Equals(method.ReturnType, invoke.ReturnType) ||
             !SymbolEqualityComparer.Default.Equals(invocation.Type, invoke.ReturnType) ||
             method.Parameters.Length != invoke.Parameters.Length ||
-            invocation.Arguments.Length != method.Parameters.Length)
+            !HasExactArguments(invocation, invoke))
             return false;
 
         if (method.MethodKind == MethodKind.LocalFunction)
@@ -120,20 +114,26 @@ internal static class ImmediateStaticDelegate
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.Parameters[i].Type) is null ||
                 !SymbolEqualityComparer.Default.Equals(method.Parameters[i].Type, invoke.Parameters[i].Type))
                 return false;
-        var seen = new HashSet<int>();
-        foreach (var argument in invocation.Arguments)
-            if (argument.Parameter is not { } formal ||
-                (argument.ArgumentKind != ArgumentKind.Explicit && !IsLiteralDefaultArgument(argument)) ||
-                (uint)formal.Ordinal >= (uint)invoke.Parameters.Length || !seen.Add(formal.Ordinal) ||
-                !SymbolEqualityComparer.Default.Equals(formal, invoke.Parameters[formal.Ordinal]) ||
-                !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type))
-                return false;
-
         target = method;
         return true;
     }
 
-    // Omitted delegate arguments come from Invoke's signature, not the method group.
+    // Bind omitted literals against the signature at the call site. A delegate's
+    // Invoke and its method group may declare different optional values.
+    private static bool HasExactArguments(IInvocationOperation invocation, IMethodSymbol signature)
+    {
+        if (invocation.Arguments.Length != signature.Parameters.Length) return false;
+        var seen = new HashSet<int>();
+        foreach (var argument in invocation.Arguments)
+            if (argument.Parameter is not { } formal ||
+                (argument.ArgumentKind != ArgumentKind.Explicit && !IsLiteralDefaultArgument(argument)) ||
+                (uint)formal.Ordinal >= (uint)signature.Parameters.Length || !seen.Add(formal.Ordinal) ||
+                !SymbolEqualityComparer.Default.Equals(formal, signature.Parameters[formal.Ordinal]) ||
+                !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type))
+                return false;
+        return true;
+    }
+
     // Exclude attributed parameters and synthesized caller-dependent defaults.
     internal static bool IsLiteralDefaultArgument(IArgumentOperation argument) =>
         argument is

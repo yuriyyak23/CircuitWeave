@@ -8,6 +8,10 @@ C01 допускает вложенный обычный exact-typed `?:` как
 
 C599/C600 закрепляют сохранение PC, единственный вызов ProcessOp и единственное фактическое чтение opcode из памяти. C617 закрепляет проверенные control storage и Bus receiver в bounded Step guards. Подмена symbols или storage отклоняется. Полная семантика interrupt и задержек требует независимых CPU inputs. [Очередь C617](../../TEST_TODO.md#c617--whole-cpu--control-storage-and-retention-report)
 
+<a id="fg-010304--processop-fetch-address-copy"></a>
+
+`ProcessOpSourceBinding.RequireDispatch` допускает одну by-value копию UInt16 параметра location для чтения opcode. За ней может следовать прежняя копия byte результата indexer. Проверяются точные symbols параметра и локальной переменной, единственное использование копии адреса в indexer и исходный Memory receiver. Сам indexer остаётся origin единственного эффекта чтения. SourceReviewed, CLI Release BuildConfirmed (6402 warnings, 0 errors), исполнение NotRun. [Очередь](../../TEST_TODO.md#fg-010304--processop-fetch-address-copy).
+
 C621 preview-cpu-cma формирует PreviewOnly для одного закреплённого CMA Step с побитовой инверсией A и modulo UInt16 PC. C622 preview-cpu-mixed сверяет 2…64 кадра STA/NOP/CMA, последовательно перенося PC, A и memory image. Readers используют покадровые независимые expectations и отказывают при неподдержанном opcode или несовпадающем переходе. Hardware parity и квалификация не подтверждены. [Очередь C621](../../TEST_TODO.md#c621--cpu--typed-cma-preview) · [Очередь C622](../../TEST_TODO.md#c622--cpu--mixed-window-preview)
 
 <a id="fg-04--память-от-c-к-birhwir"></a><a id="fg-04--память-от-c-до-birhwir"></a>

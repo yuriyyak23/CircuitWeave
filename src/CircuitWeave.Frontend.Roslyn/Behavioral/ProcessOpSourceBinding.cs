@@ -267,17 +267,20 @@ internal static class ProcessOpSourceBinding
         }
     }
 
-    private static SyntaxNode? SwitchValue(MethodDeclarationSyntax syntax) => syntax switch
+    private static SyntaxNode? SwitchValue(MethodDeclarationSyntax syntax)
     {
-        { Body: null, ExpressionBody.Expression: var expression } => expression,
-        { ExpressionBody: null, Body.Statements: [ReturnStatementSyntax result] } => result.Expression,
-        { ExpressionBody: null, Body.Statements: [LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 },
-            ReturnStatementSyntax result] } => result.Expression,
-        { ExpressionBody: null, Body.Statements: [SwitchStatementSyntax statement] } => statement,
-        { ExpressionBody: null, Body.Statements: [LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 },
-            SwitchStatementSyntax statement] } => statement,
-        _ => null
-    };
+        if (syntax.Body is null) return syntax.ExpressionBody?.Expression;
+        var statements = syntax.Body.Statements;
+        if (syntax.ExpressionBody is not null || statements.Count is < 1 or > 3) return null;
+        for (int i = 0; i < statements.Count - 1; i++)
+            if (statements[i] is not LocalDeclarationStatementSyntax { UsingKeyword.RawKind: 0 }) return null;
+        return statements[^1] switch
+        {
+            ReturnStatementSyntax result => result.Expression,
+            SwitchStatementSyntax statement => statement,
+            _ => null
+        };
+    }
 
     // Both projection and admission need the actual indexer span, even when
     // the governing expression of the switch is just a reference to a byte.
@@ -311,16 +314,23 @@ internal static class ProcessOpSourceBinding
             ISwitchOperation statement => statement.Value,
             _ => throw new InvalidDataException("ProcessOp must return the exact Int32 switch result.")
         };
-        if (syntax.Body?.Statements is [var declaration, _])
+        // Peel only an optional byte snapshot and then an optional UInt16
+        // address snapshot, in reverse declaration order. The fetch itself
+        // remains the source origin of the single memory effect.
+        int prefix = (syntax.Body?.Statements.Count ?? 1) - 1;
+        IOperation ResolveCopy(IOperation value, SpecialType type)
         {
-            if (model.GetOperation(declaration, token) is not IVariableDeclarationGroupOperation
-                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Byte } local,
+            if (value is not ILocalReferenceOperation reference) return value;
+            if (prefix == 0 || model.GetOperation(syntax.Body!.Statements[--prefix], token) is not
+                IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } local,
                     Initializer.Value: { } initializer }] }] } ||
-                source is not ILocalReferenceOperation reference ||
+                local.Type.SpecialType != type || initializer.Type?.SpecialType != type ||
                 !SymbolEqualityComparer.Default.Equals(reference.Local, local))
-                throw new InvalidDataException("ProcessOp must switch on its single by-value opcode fetch.");
-            source = initializer;
+                throw new InvalidDataException("ProcessOp requires exact by-value address and opcode copies.");
+            return initializer;
         }
+        source = ResolveCopy(source, SpecialType.System_Byte);
         if (source is not IPropertyReferenceOperation
             {
                 Property: { IsIndexer: true, Type.SpecialType: SpecialType.System_Byte,
@@ -330,12 +340,23 @@ internal static class ProcessOpSourceBinding
                 Arguments: [{ ArgumentKind: ArgumentKind.Explicit, Parameter: { Ordinal: 0, RefKind: RefKind.None },
                     Value: IConversionOperation { Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
                     OperatorMethod: null, IsImplicit: true, Type.SpecialType: SpecialType.System_Int32,
-                    Operand: IParameterReferenceOperation address } }]
+                    Operand: { } index } }]
             } fetch ||
             !SymbolEqualityComparer.Default.Equals(fetch.Property.ContainingType, memory.Type) ||
             !SymbolEqualityComparer.Default.Equals(receiver.Parameter, memory) ||
-            !SymbolEqualityComparer.Default.Equals(address.Parameter, location))
+            ResolveCopy(index, SpecialType.System_UInt16) is not IParameterReferenceOperation address ||
+            !SymbolEqualityComparer.Default.Equals(address.Parameter, location) || prefix != 0)
             throw new InvalidDataException("Expected the pinned Cpu.ProcessOp memory switch.");
+
+        if (index is ILocalReferenceOperation snapshot)
+        {
+            foreach (var use in selection.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(use, snapshot) && SymbolEqualityComparer.Default.Equals(use.Local, snapshot.Local))
+                    throw new InvalidDataException("ProcessOp address copy must be used only for the opcode fetch.");
+            }
+        }
 
         return new OpcodeDispatch(method, selection, fetch);
     }
