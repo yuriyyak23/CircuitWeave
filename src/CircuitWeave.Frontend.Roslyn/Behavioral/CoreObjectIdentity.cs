@@ -281,7 +281,9 @@ internal static class CoreObjectIdentityAnalyzer
         // sequence. Recheck its declaration on this model and reuse the owner's ID.
         if (registersAlias is not null)
         {
-            var initializer = (operation as IMethodBodyOperation)?.BlockBody?.Operations.Take(2)
+            // At most two direct receiver bindings and the immediate read can
+            // precede the scalar copies in the admitted STA prefix.
+            var initializer = (operation as IMethodBodyOperation)?.BlockBody?.Operations.Take(3)
                 .OfType<IVariableDeclarationGroupOperation>()
                 .SelectMany(group => group.Declarations).SelectMany(declaration => declaration.Declarators)
                 .SingleOrDefault(item => SymbolEqualityComparer.Default.Equals(item.Symbol, registersAlias))?.Initializer;

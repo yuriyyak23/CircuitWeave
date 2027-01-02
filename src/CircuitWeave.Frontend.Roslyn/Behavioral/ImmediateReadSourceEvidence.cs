@@ -99,8 +99,7 @@ internal sealed class ImmediateReadSourceEvidence
         if (PinRefusal(readImmediate) is { } immediatePinRefusal) return Refuse(immediatePinRefusal);
 
         if (!TryBindMethod(compilation, readImmediate,
-                "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)",
-                "public ushort ReadImmediate(Memory memory) => memory.ReadAddress(unchecked((ushort)(this.ProgramCounter + 1)));",
+                ImmediateId, DirectImmediate,
                 sourcePins, token, out var immediateBody, out _, out _))
             return Refuse(ImmediateReadSourceRefusal.UnsupportedReadImmediate);
 
@@ -158,6 +157,37 @@ internal sealed class ImmediateReadSourceEvidence
                 operation.Syntax.Span.Length, sha);
     }
 
+    internal const string ImmediateId = "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)";
+    internal const string DirectImmediate =
+        "public ushort ReadImmediate(Memory memory) => memory.ReadAddress(unchecked((ushort)(this.ProgramCounter + 1)));";
+
+    // Both source evidence and the BIR producer must accept the same PC snapshot.
+    // Keep the addition and the UInt16 wrap on the same side of the copy as in C#.
+    internal static bool MatchesHelper(MethodDeclarationSyntax syntax, string id, string expected,
+        IMethodBodyOperation body)
+    {
+        if (SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(expected))) return true;
+        if (id != ImmediateId || syntax.Body?.Statements is not
+            [LocalDeclarationStatementSyntax { Declaration.Variables: [var declaration] }, ReturnStatementSyntax] ||
+            declaration.Identifier.Text is not { Length: > 0 and <= 128 } name ||
+            body.BlockBody?.Operations is not [IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None,
+                    Type.SpecialType: SpecialType.System_UInt16 } local, Initializer.Value: { } initializer }] }] },
+                IReturnOperation { ReturnedValue: IInvocationOperation { Arguments: [var argument] } }] ||
+            body.DescendantsAndSelf().OfType<ILocalReferenceOperation>().Take(2).ToArray() is not [var use] ||
+            !SymbolEqualityComparer.Default.Equals(use.Local, local) ||
+            !argument.Value.DescendantsAndSelf().Contains(use) ||
+            !SymbolEqualityComparer.Default.Equals(initializer.Type, local.Type))
+            return false;
+
+        string type = ((LocalDeclarationStatementSyntax)syntax.Body.Statements[0]).Declaration.Type.ToString();
+        if (type is not ("var" or "ushort")) return false;
+        string source = initializer is IFieldReferenceOperation
+            ? $"public ushort ReadImmediate(Memory memory) {{ {type} {name} = this.ProgramCounter; return memory.ReadAddress(unchecked((ushort)({name} + 1))); }}"
+            : $"public ushort ReadImmediate(Memory memory) {{ {type} {name} = unchecked((ushort)(this.ProgramCounter + 1)); return memory.ReadAddress({name}); }}";
+        return SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(source));
+    }
+
     private static bool TryBindMethod(
         Compilation compilation,
         IMethodSymbol method,
@@ -177,9 +207,9 @@ internal sealed class ImmediateReadSourceEvidence
             method.IsOverride || method.IsAbstract || method.IsExtern || method.IsAsync || method.IsGenericMethod ||
             method.DeclaringSyntaxReferences is not [var site] ||
             site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
-            !SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(expectedSource)) ||
             !compilation.SyntaxTrees.Contains(syntax.SyntaxTree) ||
-            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token) is not IMethodBodyOperation methodBody)
+            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token) is not IMethodBodyOperation methodBody ||
+            !MatchesHelper(syntax, expectedId, expectedSource, methodBody))
             return false;
 
         path = Normalize(syntax.SyntaxTree.FilePath);

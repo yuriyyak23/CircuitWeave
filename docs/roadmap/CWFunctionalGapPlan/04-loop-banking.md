@@ -104,6 +104,10 @@ Reader связывает каждый VCD pin с `waveformSha256` соотве�
 
 <a id="t36rw54--public-state-probe-v2"></a>
 
+<a id="t36rw54--bank-vector-declarations"></a>
+
+Проверка VCD требует, чтобы каждый выбранный Q был объявлен как `reg`, `wire` или `logic` шириной 8 бит, с необязательным диапазоном `[7:0]`. Скалярное изменение выбранного многобитного сигнала отклоняется. Сокращённая векторная запись `b1` допустима. Диагностика отказа — `FG14-GUARDED-BANK-VCD`. SourceReviewed, CLI Release BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. Host/Linux предоставляет четыре pinned VCD и независимую карту ячеек CIRCT. [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [Очередь](../../TEST_TODO.md#t36rw54--bank-vector-declarations).
+
 ## T36/RW54 · FG-07/11/14 · public state probe v2
 
 `--result-format ram-guarded-pair-write-probe-plan-v2` выдаёт `circuitweave.ram-guarded-pair-write-probe-plan/v2` со scope `return-valid-write-state-probe`. Native и CIRCT используют существующие `cw_write_N` с 10 битами на ячейку. Биты [9:8] содержат зарегистрированные write-intent flags, [7:0] — фактический Q ячейки. Это сохраняет ширину probe и позволяет предъявить полный банк из 16 ячеек в пределах EXT03. План связывает reset image с исходными регистрами. Проверка сопоставляет независимые store events и полные bank snapshots на фронтах, включая удержание на low, reset и hold. Legacy v1 schema и bytes сохраняются.

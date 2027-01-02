@@ -42,11 +42,12 @@ internal static class StaSourceBinding
         ILocalSymbol? memoryAlias = null, registersAlias = null;
         IParameterReferenceOperation? memorySource = null;
         IPropertyReferenceOperation? registersSource = null;
-        int first = 0;
-        while (first < Math.Min(2, statements.Length) && statements[first] is IVariableDeclarationGroupOperation
-            { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } receiver, Initializer.Value: { } initializer }] }] } &&
-            receiver.Type.TypeKind == TypeKind.Class && same.Equals(receiver.Type, initializer.Type))
+        bool BindReceiver(IOperation statement)
         {
+            if (statement is not IVariableDeclarationGroupOperation
+                { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } receiver, Initializer.Value: { } initializer }] }] } ||
+                receiver.Type.TypeKind != TypeKind.Class || !same.Equals(receiver.Type, initializer.Type))
+                return false;
             if (memoryAlias is null && initializer is IParameterReferenceOperation parameter &&
                 same.Equals(parameter.Parameter, method.Parameters[0]))
                 (memoryAlias, memorySource) = (receiver, parameter);
@@ -55,11 +56,13 @@ internal static class StaSourceBinding
                 same.Equals(owner.Parameter, method.Parameters[1]))
                 (registersAlias, registersSource) = (receiver, property);
             else throw Invalid("STA receiver must alias the original memory or CPU registers.");
-            first++;
+            return true;
         }
+        int first = 0;
+        while (first < Math.Min(2, statements.Length) && BindReceiver(statements[first])) first++;
         IOperation? ResolveMemory(IOperation? value) =>
             value is ILocalReferenceOperation local && same.Equals(local.Local, memoryAlias) ? memorySource : value;
-        if (statements.Length - first is < 4 or > 6 ||
+        if (statements.Length is < 4 or > 8 || statements.Length - first < 4 ||
             statements[first] is not IVariableDeclarationGroupOperation
                 { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_UInt16 } address,
                     Initializer.Value: IInvocationOperation immediateCall }] }] } ||
@@ -111,7 +114,14 @@ internal static class StaSourceBinding
         };
         ILocalSymbol? copiedAddress = null, copiedByte = null;
         IOperation byteSource = store.Value;
-        for (int i = first + 1; i < statements.Length - 3; i++)
+        // A direct ReadImmediate can precede the receiver declarations. Only
+        // the pinned get-only property and original Memory formal are reusable.
+        int copyStart = first + 1;
+        while (copyStart < statements.Length - 3 && BindReceiver(statements[copyStart])) copyStart++;
+        if (registersSource is not null &&
+            !same.Equals(registersSource.Property, registers))
+            throw Invalid("STA register alias differs from the immediate receiver.");
+        for (int i = copyStart; i < statements.Length - 3; i++)
         {
             if (statements[i] is not IVariableDeclarationGroupOperation
                 { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } local, Initializer.Value: { } value }] }] } ||
@@ -162,6 +172,10 @@ internal static class StaSourceBinding
             !pins.TryGetValue(Normalize(accumulator.Field.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath), out string? cpuPin) ||
             !IsSha256(cpuPin))
             throw Invalid("STA accumulator field is not pinned.");
+        if (registersAlias is not null && immediateCall.Instance is not ILocalReferenceOperation &&
+            accumulator.Instance is not ILocalReferenceOperation &&
+            update.Target is not IFieldReferenceOperation { Instance: ILocalReferenceOperation })
+            throw Invalid("STA must consume its register alias in the immediate read, accumulator read or PC update.");
         if (update.OperatorKind != BinaryOperatorKind.Add ||
             update.Value.ConstantValue is not { HasValue: true, Value: 3 } ||
             update.Target is not IFieldReferenceOperation { Field.Name: "ProgramCounter", Field.IsVolatile: false } pc ||

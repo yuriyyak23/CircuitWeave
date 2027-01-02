@@ -24,7 +24,15 @@ Core Roslyn связывает методы, receiver, storage и memory backing
 
 Закрытые source-owned scalar helpers раскрываются в отдельные кадры. Аргументы вычисляются в исходном порядке, затем связываются по точным ordinal. Поддержанные value copies не разделяют SSA storage. Рекурсия, dynamic dispatch, capture, escape и неразрешённые alias требуют отказа. Checked arithmetic допускается только при доказанном диапазоне каждого промежуточного значения. Ограничения вызовов и статических локальных helpers описаны в [фазе 09](09-bounded-runtime.md).
 
-Whole CPU Step и ProcessOp сверяются в одной Compilation. Для NOP ReadNopStepV1 привязывает Cpu, Registers и копию PC к точным символам, а запись PC сохраняет UInt16 modulo semantics. Для STA StaSourceBinding разрешает только ведущие локальные ссылки на переданные Memory и Cpu.Registers до чтения адреса. Длинные alias-цепочки и произвольная смена receiver не входят в этот профиль.
+Whole CPU Step и ProcessOp сверяются в одной Compilation. Для NOP ReadNopStepV1 привязывает Cpu, Registers и копию PC к точным символам, а запись PC сохраняет UInt16 modulo semantics.
+
+<a id="fg-010204--sta-post-read-receivers"></a>
+
+Для STA `StaSourceBinding` и `CoreObjectIdentity` допускают прямые локальные ссылки на исходный Memory formal и закреплённый `Cpu.Registers` сразу после точного чтения адреса, до скалярных копий. Объявления могут быть разделены между началом метода и этим местом. На каждого владельца разрешена одна используемая ссылка. Цепочки, ref, escape и мутации исключены. Порядок чтений операндов, store и обновления PC сохраняется. SourceReviewed, CLI Release BuildConfirmed (6402 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-010204--sta-post-read-receivers).
+
+<a id="fg-010204--immediate-uint16-snapshot"></a>
+
+`ImmediateReadProjection` и `ImmediateReadSourceEvidence` сохраняют прямую форму `ReadImmediate` и допускают один локальный снимок PC перед unchecked приведением к UInt16 либо снимок адреса UInt16 после него. Допустимы `var` и `ushort`, единственное использование локальной переменной должно быть аргументом точного `memory.ReadAddress`. Чтение младшего и старшего байта сохраняет исходный UInt16 wrap. В закреплённом образце `samples/Actual8080/source/emu8080.Core` оба адреса оборачиваются, пять SHA проверены. Изменённый исходник вне этого образца требует независимых pins владельца CPU. Другой checkout эмулятора этим свидетельством не покрыт. SourceReviewed, CLI Release BuildConfirmed (2131 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-010204--immediate-uint16-snapshot).
 
 ## Проверочные границы
 

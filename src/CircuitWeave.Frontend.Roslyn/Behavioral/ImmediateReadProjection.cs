@@ -60,15 +60,15 @@ internal static class ImmediateReadProjection
                 !SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) ||
                 symbol.DeclaringSyntaxReferences is not [var site] ||
                 site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
-                !SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(expected)) ||
                 compilation.GetSemanticModel(site.SyntaxTree).GetOperation(syntax, token) is not IMethodBodyOperation body ||
+                !ImmediateReadSourceEvidence.MatchesHelper(syntax, id, expected, body) ||
                 !pins.TryGetValue(Normalize(site.SyntaxTree.FilePath), out string? pin) || !IsSha256(pin))
                 throw new InvalidDataException($"Unsupported or unpinned immediate helper {id}.");
             return (body, Normalize(site.SyntaxTree.FilePath), pin);
         }
 
-        var (body, rootPath, rootPin) = Bind(method, "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)",
-            "public ushort ReadImmediate(Memory memory) => memory.ReadAddress(unchecked((ushort)(this.ProgramCounter + 1)));");
+        var (body, rootPath, rootPin) = Bind(method, ImmediateReadSourceEvidence.ImmediateId,
+            ImmediateReadSourceEvidence.DirectImmediate);
         var call = body.DescendantsAndSelf().OfType<IInvocationOperation>().Single();
         if (call.Instance is not IParameterReferenceOperation { Parameter.Ordinal: 0 } ||
             body.DescendantsAndSelf().OfType<IFieldReferenceOperation>().Single().Field is not
