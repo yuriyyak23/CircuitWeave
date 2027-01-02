@@ -330,7 +330,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 List<TransactionMemoryRegion> cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
                 // Every bank analysis and the projector reuse the same Roslyn CFG.
                 // Two calls sharing a target or source span do not share a proof.
-                Dictionary<IInvocationOperation, int> copyBounds = new(ReferenceEqualityComparer.Instance);
+                Dictionary<IInvocationOperation, CopyBounds> copyBounds = new(ReferenceEqualityComparer.Instance);
                 ControlFlowGraph? cyclicGraph = rootGraph;
                 for (int index = 0; index < representatives.Length; index++)
                 {
@@ -581,20 +581,6 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 dataParameters.Any(parameter => !reserved.Add(parameter.Name)))
                 return Refuse("RAM input names collide with controls or the five bound data inputs.", source.Path);
 
-            int addressWidth = System.Numerics.BitOperations.Log2((uint)depth);
-            List<HwPortContract> ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
-                HwPortDirection.Input,
-                SymbolEqualityComparer.Default.Equals(parameter, readAddress) ||
-                SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
-                    ? (SymbolEqualityComparer.Default.Equals(parameter, readAddress) && readMask != depth - 1 ||
-                       SymbolEqualityComparer.Default.Equals(parameter, writeAddress) && writeMask != depth - 1
-                        ? new HwBitVectorType(32, HwSignedness.Signed)
-                        : new HwBitVectorType(addressWidth)) : Type(parameter.Type),
-                HwSignalKind.Data, clockPort)).ToList();
-            ports.Insert(0, new(clockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock, clockPort));
-            ports.Add(new(readDataPort, HwPortDirection.Output, new(8), HwSignalKind.Data, clockPort));
-
-            List<HwNode> nodes = [];
             string identityDigest = exact.SymbolDigest;
             LinePosition line = syntax.GetLocation().GetLineSpan().StartLinePosition;
             HwSourceOrigin origin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
@@ -733,63 +719,16 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("The RAM backend requires one ordered read/write pair on one logical target.", source.Path);
             projectedBoundary = boundary;
 
-            if (deferMaterialization || readOffset != 0 || writeOffset != 0)
-            {
-                string[] orderedInputPorts = parameters
-                    .Select((parameter, ordinal) => ordinal == HoldOrdinal(boundary) ? "" : parameter.Name)
-                    .ToArray();
-                if (!deferMaterialization)
-                    return PersistentStraightRamMaterializer.Materialize(boundary, orderedInputPorts,
-                        moduleName, semanticId, clockPort, readDataPort, toolchain, origin, cancellationToken);
-                cyclicCapture = new(boundary, orderedInputPorts, null, origin);
-                return new(true, null, []);
-            }
+            int holdOrdinal = HoldOrdinal(boundary);
+            string[] straightRamInputPorts = parameters
+                .Select((parameter, ordinal) => ordinal == holdOrdinal ? "" : parameter.Name)
+                .ToArray();
+            if (!deferMaterialization)
+                return PersistentStraightRamMaterializer.Materialize(boundary, straightRamInputPorts,
+                    moduleName, semanticId, clockPort, readDataPort, toolchain, origin, cancellationToken);
 
-            // Materialize the same validated memory effects and SSA address expressions.
-            Dictionary<string, BehavioralInstruction> definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions).ToDictionary(item => item.Result, StringComparer.Ordinal);
-            string ArgumentPort(string id)
-            {
-                BehavioralInstruction argument = definitions[id];
-                if (argument.Opcode != BehavioralOpcode.Argument || argument.ArgumentOrdinal is not int ordinal)
-                    throw new InvalidOperationException("Memory BIR port must bind an exact source formal.");
-                return parameters[ordinal].Name;
-            }
-            string Fresh(string basis)
-            {
-                while (!reserved.Add(basis)) basis += "_";
-                return basis;
-            }
-            string BindMaskedAddress(string id, string role)
-            {
-                BehavioralInstruction operation = definitions[id];
-                BehavioralInstruction constant = definitions[operation.Operands[1]];
-                int mask = checked((int)constant.ConstantBits!.Value);
-                string port = ArgumentPort(operation.Operands[0]);
-                if (mask == depth - 1) return port;
-                string constantId = Fresh(role + "_mask_constant");
-                string operationId = Fresh(role + "_masked_address");
-                nodes.Add(new HwConstantNode(constantId, new(32, HwSignedness.Signed),
-                    Convert.ToString(mask, 2).PadLeft(32, '0'), origin));
-                nodes.Add(new HwOperationNode(operationId, "and", [port, constantId],
-                    new(32, HwSignedness.Signed), Origin: origin));
-                return operationId;
-            }
-            HwMemoryContract memoryContract = new(memoryTarget.ElementCount, memoryTarget.ElementType.Width,
-                1, 1, 1, memoryTarget.ReadDuringWrite, clockPort, false);
-            string readAddressSignal = BindMaskedAddress(physicalRead.IndexValueId, "ram_read");
-            string writeAddressSignal = BindMaskedAddress(physicalWrite.IndexValueId, "ram_write");
-            string ramId = Fresh("ram_state");
-            HwRam1R1WNode ram = new(ramId, memoryContract, clockPort,
-                readAddressSignal, ArgumentPort(physicalRead.GuardValueId!), writeAddressSignal, ArgumentPort(physicalWrite.ValueId),
-                ArgumentPort(physicalWrite.GuardValueId!), memoryTarget.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
-            nodes.Add(ram);
-            nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ramId, origin));
-            HwHardwareContract contract = new(semanticId, HwModuleKind.Memory, ports,
-                new(1, 1, clockPort), Memory: memoryContract);
-            HwModule module = new(moduleName, moduleName, ports, nodes, [], contract, origin,
-                ClockDomains: [new(clockPort, HwClockEdge.Rising, null)]);
-            HwDesign design = new("hwir/v0.1", module.Id, [module], toolchain, []);
-            return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
+            cyclicCapture = new(boundary, straightRamInputPorts, null, origin);
+            return new(true, null, []);
 
             HwValidationResult AddressRefusal(IOperation index) =>
                 Refuse("RAM index requires one signed Int32 input and an in-range final mask. An inner mask before signed arithmetic requires a constant offset proven not to overflow.",
@@ -805,7 +744,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     integers.Contains(address, SymbolEqualityComparer.Default)) return true;
                 // Preserve the inner mask before applying the signed offset.
                 // OR forces literal bits to one. Remove them from the input
-                // mask before lowering to addition. XOR still requires disjoint bits.
+                // mask before lowering to addition. XOR must hide every possible carry.
                 IOperation expression = index;
                 IParameterSymbol? callerInput = null;
                 IParameterSymbol? helperInput = null;
@@ -845,13 +784,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         long signedOffset = subtract ? -(long)literal : literal;
                         int retainedMask = or ? inner & ~literal : inner;
                         if (signedOffset != 0 && signedOffset >= int.MinValue && signedOffset <= int.MaxValue - retainedMask &&
-                            (!(or || xor) || (literal > 0 && literal < depth && (retainedMask & literal) == 0)))
+                            (!(or || xor) || (literal > 0 && literal < depth)) &&
+                            (!xor || XorMatchesAddition(inner, literal, outer)))
                         {
                             address = callerInput ?? input;
                             mask = outer;
                             offset = (int)signedOffset;
                             innerMask = retainedMask;
-                            if (!subtract && signedOffset > 0) return true;
+                            // For newly admitted overlaps, prefer any existing compact summary.
+                            if (!subtract && signedOffset > 0 && !(xor && (inner & literal) != 0)) return true;
                         }
                     }
                 }
@@ -866,6 +807,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 offset = delta;
                 innerMask = null;
                 return true;
+
+                static bool XorMatchesAddition(int inner, int literal, int outer)
+                {
+                    // Sum XOR both operands gives the carry-in at each bit. Carry is
+                    // monotone in every input bit, so setting all selectable bits
+                    // simultaneously covers every carry possible for (formal & inner).
+                    int carries = (inner + literal) ^ inner ^ literal;
+                    return (carries & outer) == 0;
+                }
 
                 RamAddressWord? Summarize(IOperation value, int nesting, Dictionary<ISymbol, RamAddressWord>? frame)
                 {
@@ -989,14 +939,6 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 IBlockOperation { Operations: [IExpressionStatementOperation
                     { Operation: ISimpleAssignmentOperation nested }] } => nested,
                 _ => null
-            };
-
-            static HwBitVectorType Type(ITypeSymbol type) => type.SpecialType switch
-            {
-                SpecialType.System_Int32 => new(32, HwSignedness.Signed),
-                SpecialType.System_Boolean => new(1),
-                SpecialType.System_Byte => new(8),
-                _ => throw new InvalidOperationException("Unsupported RAM input type.")
             };
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or

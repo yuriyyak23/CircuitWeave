@@ -65,6 +65,13 @@ internal static partial class CpuWindowInspectCommand
         {
             CancellationToken token = cancellation.Token;
             var expected = ReadPins(options["--pins"], options["--pins-sha256"], token);
+            var baselinePins = compare
+                ? ReadPins(options["--baseline-pins"], options["--baseline-pins-sha256"], token)
+                : null;
+            var compilationRequests = compilationAxis
+                ? (Baseline: ReadCompilationRequest(options["--baseline-request"], baselinePins!.RequestSha256, "baseline", token),
+                    Candidate: ReadCompilationRequest(options["--request"], expected.RequestSha256, "candidate", token))
+                : ((byte[] Baseline, byte[] Candidate)?)null;
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
             string address = options["--manifest-sha256"];
@@ -72,18 +79,13 @@ internal static partial class CpuWindowInspectCommand
             if (compare)
             {
                 string baseline = options["--baseline-manifest-sha256"];
-                var pins = ReadPins(options["--baseline-pins"], options["--baseline-pins-sha256"], token);
-                var previous = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, baseline, pins, out var prior, token);
+                var previous = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, baseline, baselinePins!, out var prior, token);
                 object? axisEvidence = null;
-                if (compilationAxis)
+                if (compilationRequests is { } requests)
                 {
-                    byte[] baselineRequest = ReadPinnedJson(options["--baseline-request"], pins.RequestSha256,
-                        CSharpHlsRequestReaderV2.MaxRequestBytes, token);
-                    byte[] candidateRequest = ReadPinnedJson(options["--request"], expected.RequestSha256,
-                        CSharpHlsRequestReaderV2.MaxRequestBytes, token);
                     CpuWindowPhysicalAxes.RequireSameTarget(previous, snapshot, token);
                     RequireSameRetirements(previous, snapshot, "FG-CPU-WINDOW-COMPILATION", token);
-                    axisEvidence = CpuWindowCompilationAxes.Compare(change!, baselineRequest, candidateRequest, previous, snapshot, token);
+                    axisEvidence = CpuWindowCompilationAxes.Compare(change!, requests.Baseline, requests.Candidate, previous, snapshot, token);
                 }
                 else if (physicalAxis)
                     axisEvidence = CpuWindowPhysicalAxes.Compare(change!, previous, snapshot, token);
@@ -478,6 +480,19 @@ internal static partial class CpuWindowInspectCommand
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedSha)
             throw new InvalidDataException("Capture bytes differ from the independently pinned file.");
         return bytes;
+    }
+
+    private static byte[] ReadCompilationRequest(string path, string expectedSha, string role, CancellationToken token)
+    {
+        try
+        {
+            return ReadPinnedJson(path, expectedSha, CSharpHlsRequestReaderV2.MaxRequestBytes, token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            throw new VerificationRefusal("RW47-COMPILATION-AXIS", $"Cannot read pinned {role} request. {ex.Message}");
+        }
     }
 
     private static CpuWindowCheckpointPins ReadPins(string path, string expectedSha, CancellationToken token)

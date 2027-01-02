@@ -190,6 +190,123 @@ public static class FixedPointPipelineReplay
             .Select(ShiftCount).Order().SequenceEqual(expectedCounts))
             throw Refuse("Fixed-point shift count or scale differs from the profile.");
 
+        string Dividend(HwOperationNode shift)
+        {
+            string dividend = SourceOf(shift.Operands[0]);
+            if (signed)
+            {
+                if (!ops.TryGetValue(dividend, out var cast) ||
+                    cast is not { Opcode: "bitcast", Operands: [var operand] } || cast.ResultType != word)
+                    throw Refuse("Signed fixed-point shift must reinterpret the signed dividend.");
+                dividend = SourceOf(operand);
+            }
+            return dividend;
+        }
+
+        HwOperationNode Binary(string signal, string opcode)
+        {
+            if (!ops.TryGetValue(SourceOf(signal), out var operation) || operation.Opcode != opcode ||
+                operation.ResultType != productType || operation.Operands.Count != 2)
+                throw Refuse($"Expected exact fixed-point {opcode} in the rounding chain.");
+            return operation;
+        }
+
+        void RequireLiteral(string signal, int value)
+        {
+            if (!constants.TryGetValue(SourceOf(signal), out var literal) ||
+                literal.Type != productType || literal.Bits != unchecked((uint)value))
+                throw Refuse("Fixed-point rounding constant differs from the profile.");
+        }
+
+        string ClampInput(string signal, string comparator, int bound, bool boundFirst)
+        {
+            if (!ops.TryGetValue(SourceOf(signal), out var select) ||
+                select is not { Opcode: "mux", Operands: [var condition, var limit, var unchanged] } ||
+                select.ResultType != productType ||
+                !ops.TryGetValue(SourceOf(condition), out var compare) ||
+                compare.Opcode != comparator || compare.ResultType != bit || compare.Operands.Count != 2)
+                throw Refuse("Expected exact fixed-point saturation comparison and select.");
+            string value = SourceOf(unchanged);
+            if (SourceOf(compare.Operands[boundFirst ? 1 : 0]) != value)
+                throw Refuse("Fixed-point clamp must compare and select the same value.");
+            RequireLiteral(compare.Operands[boundFirst ? 0 : 1], bound);
+            RequireLiteral(limit, profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate
+                ? short.MaxValue : bound);
+            return value;
+        }
+
+        HwOperationNode ResultShift(string signal)
+        {
+            string source = SourceOf(signal);
+            if (signed)
+            {
+                if (!ops.TryGetValue(source, out var cast) ||
+                    cast is not { Opcode: "bitcast", Operands: [var operand] } || cast.ResultType != productType)
+                    throw Refuse("Expected a signed result adapter after the fixed-point shift.");
+                source = SourceOf(operand);
+            }
+            if (!ops.TryGetValue(source, out var shift) || ShiftCount(shift) != fraction)
+                throw Refuse("Expected the exact final fixed-point shift.");
+            return shift;
+        }
+
+        if (towardZero || nearestEven)
+        {
+            var finalShift = ResultShift(truncate.Operands.Single());
+            var sum = Binary(Dividend(finalShift), "add");
+            var correction = Binary(sum.Operands[1], "and");
+            string firstShiftSource = SourceOf(correction.Operands[0]);
+            if (signed)
+            {
+                if (!ops.TryGetValue(firstShiftSource, out var cast) ||
+                    cast is not { Opcode: "bitcast", Operands: [var operand] } || cast.ResultType != productType)
+                    throw Refuse("Expected the signed correction adapter.");
+                firstShiftSource = SourceOf(operand);
+            }
+            if (!ops.TryGetValue(firstShiftSource, out var firstShift) ||
+                ShiftCount(firstShift) != (towardZero ? 31 : fraction) ||
+                firstShift.Id == finalShift.Id || Dividend(firstShift) != productOp.Id)
+                throw Refuse("Fixed-point sign or quotient extraction differs from the widened product.");
+            RequireLiteral(correction.Operands[1], towardZero ? (1 << fraction) - 1 : 1);
+            if (towardZero)
+            {
+                if (SourceOf(sum.Operands[0]) != productOp.Id)
+                    throw Refuse("Toward-zero correction must be added to the widened product.");
+            }
+            else
+            {
+                var bias = Binary(sum.Operands[0], "add");
+                if (SourceOf(bias.Operands[0]) != productOp.Id)
+                    throw Refuse("Ties-even bias must be added to the widened product.");
+                RequireLiteral(bias.Operands[1], (1 << (fraction - 1)) - 1);
+            }
+        }
+        else
+        {
+            string resultInput = SourceOf(truncate.Operands.Single());
+            if (profile == FixedPointMultiplyProfiles.SignedQ15FloorSaturate)
+                resultInput = ClampInput(resultInput, "eq", 32768, false);
+            else if (FixedPointMultiplyProfiles.IsSignedClamping(profile))
+            {
+                resultInput = ClampInput(resultInput, "lt_signed", short.MaxValue, true);
+                resultInput = ClampInput(resultInput, "lt_signed", short.MinValue, false);
+            }
+            else if (unsignedSaturate)
+                resultInput = ClampInput(resultInput, "lt_unsigned", ushort.MaxValue, true);
+            var shift = ResultShift(resultInput);
+            string dividend = Dividend(shift);
+            if (nearest || ceiling)
+            {
+                int expectedBias = ceiling ? (1 << fraction) - 1 : 1 << (fraction - 1);
+                var biasAdd = Binary(dividend, "add");
+                if (SourceOf(biasAdd.Operands[0]) != productOp.Id)
+                    throw Refuse("Fixed-point rounding bias or product lineage differs from the profile.");
+                RequireLiteral(biasAdd.Operands[1], expectedBias);
+            }
+            else if (dividend != productOp.Id)
+                throw Refuse("Fixed-point floor shift must consume the widened product.");
+        }
+
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (var r in registers) types.Add(r.Id, r.Type);
         foreach (var c in constants) types.Add(c.Key, c.Value.Type);

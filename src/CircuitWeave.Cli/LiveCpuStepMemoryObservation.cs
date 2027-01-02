@@ -12,7 +12,7 @@ namespace CircuitWeave.Cli;
 /// <summary>Check an independently supplied RAM observation against the live Step bus contract.</summary>
 internal static class LiveCpuStepMemoryObservation
 {
-    private readonly record struct IssueCalendar(int Low, int High, int Store, int Retire)
+    private readonly record struct IssueCalendar(int Low, int High, int Store, int Retire, int AddressCapture)
     {
         internal int RequestAt(int phase) => phase switch
         {
@@ -104,7 +104,7 @@ internal static class LiveCpuStepMemoryObservation
                 if (frame.Reads.Length != 1 || witness.Schedules[i] is not null) throw Invalid();
                 int retire = CpuWindowSchedule.NopRetirementCycle(entry);
                 if (retire is < 1 or > 254) throw Invalid();
-                frames[i] = new(-1, -1, -1, retire);
+                frames[i] = new(-1, -1, -1, retire, -1);
                 continue;
             }
             if (frame.Reads.Length != 3 || witness.Schedules[i] is not { } schedule ||
@@ -113,10 +113,15 @@ internal static class LiveCpuStepMemoryObservation
             int low = Slot(schedule, "sta.read-low");
             int high = Slot(schedule, "sta.read-high");
             int store = Slot(schedule, "sta.write-accumulator");
+            if (schedule.Problem.Operations.Where(op => op.Id == "sta.form-address").ToArray()
+                is not [{ ResultLatencyCycles: >= 1 and <= 2 } address])
+                throw Invalid();
+            int addressCapture = Slot(schedule, "sta.form-address") + address.ResultLatencyCycles!.Value;
             if (low <= 0 || high <= low || store <= high ||
+                addressCapture <= high || addressCapture > store ||
                 schedule.RetirementCycle <= store || schedule.RetirementCycle > 254)
                 throw Invalid();
-            frames[i] = new(low, high, store, schedule.RetirementCycle);
+            frames[i] = new(low, high, store, schedule.RetirementCycle, addressCapture);
         }
         int cooldown = Math.Max(entry.Problem.Resources.Max(unit => unit.IssueIntervalCycles),
             Math.Max(entry.Problem.Operations.Max(operation => operation.ResourceOccupancyCycles),
@@ -273,6 +278,20 @@ internal static class LiveCpuStepMemoryObservation
             // HWIR captures the completed PC on phase Retire, one enabled
             // edge before publishing the architectural state at Retire + 1.
             bool captureNextPc = enable && !reset && !halted && phase > 0 && phase == calendar.Retire;
+            bool launchFetch = enable && !reset && !halted && phase == 0 && gap == 0 && start;
+            ulong expectedAddress = Number(prior, "address");
+            if (launchFetch)
+                expectedAddress = Number(prior, "pc");
+            else if (enable && !reset && phase > 0 && Number(prior, "opcode") == 0x32)
+            {
+                var addressFrame = input.Frames[retired];
+                if (phase == calendar.Low)
+                    expectedAddress = addressFrame.Reads[1].Address;
+                else if (phase == calendar.High)
+                    expectedAddress = addressFrame.Reads[2].Address;
+                else if (phase == calendar.AddressCapture)
+                    expectedAddress = addressFrame.Write!.Address;
+            }
             bool retirement = false;
             if (reset)
             {
@@ -305,8 +324,9 @@ internal static class LiveCpuStepMemoryObservation
                 ulong expectedNextPc = captureNextPc && !halted
                     ? input.Frames[retired].NextPc : Number(prior, "next_pc");
                 Require(Number(nextState, "next_pc") == expectedNextPc &&
-                    Number(nextState, "write_data") == Number(prior, "accumulator"),
-                    $"Next-PC latch or write-data output differs from the certified frame at edge {edge}.");
+                    Number(nextState, "write_data") == Number(prior, "accumulator") &&
+                    Number(nextState, "address") == expectedAddress,
+                    $"Next-PC latch, RAM address or write-data output differs from the certified frame at edge {edge}.");
             }
             // A disabled edge can hold a previous retired pulse. It cannot
             // publish a second update to the architectural state.

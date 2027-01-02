@@ -733,6 +733,21 @@ public sealed class PinnedRoslynCandidateInputs
         return [new(compilation, SourcePins())];
     }
 
+    /// <summary>Resolves an exact source-owned binding in the cached compiler snapshot.</summary>
+    public string ResolveMethodDocumentationId(HardwareBindingSource source, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        cancellationToken.ThrowIfCancellationRequested();
+        var owners = CompileSourceNodes(cancellationToken).Where(node =>
+            node.Compilation.AssemblyName == source.Assembly && node.PinnedTrees.ContainsKey(source.Path)).Take(2).ToArray();
+        if (owners is not [var owner])
+            throw new InvalidDataException("Expected one captured source owner for the exact method.");
+        var resolved = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
+        cancellationToken.ThrowIfCancellationRequested();
+        return resolved.Method.GetDocumentationCommentId()
+            ?? throw new InvalidDataException("Exact method documentation identity is missing.");
+    }
+
     public PinnedRoslynProjectGraphCompilationV1 CompileProjectGraph(CancellationToken cancellationToken = default)
     {
         // Never expose mutable dictionaries or buffers belonging to the cached graph.
@@ -1540,13 +1555,16 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 foreach (var tupleUpdate in tupleShape.Updates)
                 {
-                    string replacementFirst = ReplacementLane(tupleUpdate.Replacement.Elements[0]);
-                    string replacementSecond = ReplacementLane(tupleUpdate.Replacement.Elements[1]);
+                    var (replacementFirst, replacementSecond) = tupleUpdate.Replacement is { } literal
+                        ? (ReplacementLane(literal.Elements[0]), ReplacementLane(literal.Elements[1]))
+                        : CopyLanes(((ILocalReferenceOperation)tupleUpdate.AssignmentValue).Local);
                     values[tupleUpdate.Target] = replacementFirst;
                     tupleSecond[tupleUpdate.Target] = replacementSecond;
                 }
                 var returnedLocal = ((ILocalReferenceOperation)tupleShape.ReturnedField.Instance!).Local;
                 return tupleShape.ReturnedField.Field.Name == "Item1" ? values[returnedLocal] : tupleSecond[returnedLocal];
+
+                (string First, string Second) CopyLanes(ILocalSymbol source) => (values[source], tupleSecond[source]);
             }
             if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
                     out ILocalSymbol? accumulator, out IOperation? accumulatorInitializer,

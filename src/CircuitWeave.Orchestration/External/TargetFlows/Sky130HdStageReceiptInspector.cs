@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Collections.ObjectModel;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -129,9 +130,17 @@ public static class Sky130HdStageReceiptInspector
     public static Sky130HdStageChainResult Inspect(
         ExternalTargetFlowPlan ext12, Sky130HdProfilePlan profile,
         Sky130HdPhysicalReportBundle? report, Sky130HdStageChain? chain,
-        out Sky130HdPhysicalMetrics? metrics)
+        out Sky130HdPhysicalMetrics? metrics) =>
+        Inspect(ext12, profile, report, chain, out metrics, out _);
+
+    /// <summary>Returns validated metrics and the invocation pins from the same audited stage snapshot.</summary>
+    public static Sky130HdStageChainResult Inspect(
+        ExternalTargetFlowPlan ext12, Sky130HdProfilePlan profile,
+        Sky130HdPhysicalReportBundle? report, Sky130HdStageChain? chain,
+        out Sky130HdPhysicalMetrics? metrics, out ImmutableArray<string> stageInvocations)
     {
         metrics = null;
+        stageInvocations = [];
         ArgumentNullException.ThrowIfNull(ext12);
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -241,6 +250,7 @@ public static class Sky130HdStageReceiptInspector
             pin => pin.Id, StringComparer.Ordinal);
 
         string previous = profile.Digest!;
+        var invocations = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < Stages.Count; i++)
         {
             Sky130HdStageRequirement expected = Stages[i];
@@ -253,6 +263,7 @@ public static class Sky130HdStageReceiptInspector
                 !toolPins.TryGetValue(expected.ToolId, out ExternalTargetToolPin? pin) ||
                 audit.ExecutableSha256 != pin.Sha256 ||
                 !ExternalTargetDescriptorAdapter.IsSha256(audit.InputSha256) ||
+                !invocations.Add(audit.InputSha256!) ||
                 !ExternalTargetDescriptorAdapter.IsSha256(audit.StdoutSha256) ||
                 !ExternalTargetDescriptorAdapter.IsSha256(audit.StderrSha256) ||
                 audit.ExitCode != 0 ||
@@ -298,6 +309,7 @@ public static class Sky130HdStageReceiptInspector
                 "CW-INT16-STAGE-AUDIT-INDEX");
 
         metrics = parsedMetrics;
+        stageInvocations = [.. receipts.Select(stage => stage.Audit.InputSha256)];
         return new Sky130HdStageChainResult(existing.Receipt, existing.Signoff,
             chain.ChainDigest);
     }

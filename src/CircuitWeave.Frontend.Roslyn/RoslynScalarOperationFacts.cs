@@ -10,7 +10,7 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Shared, fail-closed predicates for scalar expression shapes admitted by the bounded frontend.</summary>
 internal static class RoslynScalarOperationFacts
 {
-    internal sealed record TupleLocalUpdate(ILocalSymbol Target, ITupleOperation Replacement, IOperation AssignmentValue);
+    internal sealed record TupleLocalUpdate(ILocalSymbol Target, ITupleOperation? Replacement, IOperation AssignmentValue);
     internal sealed record TupleLocalCopyShape(ILocalSymbol Original, ILocalSymbol Copy,
         ITupleOperation Initializer, ImmutableArray<TupleLocalUpdate> Updates,
         IFieldReferenceOperation ReturnedField);
@@ -105,17 +105,26 @@ internal static class RoslynScalarOperationFacts
         {
             if (statements[i] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assign } ||
                 assign.IsRef || assign.Target is not ILocalReferenceOperation assignTarget ||
-                !(SymbolEqualityComparer.Default.Equals(assignTarget.Local, originalDecl.Symbol) ||
-                    SymbolEqualityComparer.Default.Equals(assignTarget.Local, copyDecl.Symbol)) ||
-                !TryGetTupleValue(assign.Value, out var replacement) || replacement!.Elements.Length != 2 ||
+                !IsOwnedTupleLocal(assignTarget) || !SymbolEqualityComparer.Default.Equals(assign.Value.Type, tupleType))
+                return false;
+            if (assign.Value is ILocalReferenceOperation source && IsOwnedTupleLocal(source))
+            {
+                updates.Add(new(assignTarget.Local, null, source));
+                continue;
+            }
+            if (!TryGetTupleValue(assign.Value, out var replacement) || replacement!.Elements.Length != 2 ||
                 replacement.Type is not INamedTypeSymbol replacementType || !SameTupleLanes(replacementType, tupleType) ||
                 !ReplacementElementMatches(replacement.Elements[0], firstType) ||
-                !ReplacementElementMatches(replacement.Elements[1], secondType) ||
-                !SymbolEqualityComparer.Default.Equals(assign.Value.Type, tupleType)) return false;
+                !ReplacementElementMatches(replacement.Elements[1], secondType)) return false;
             updates.Add(new(assignTarget.Local, replacement, assign.Value));
         }
         shape = new(originalDecl.Symbol, copyDecl.Symbol, init, updates.MoveToImmutable(), field);
         return true;
+
+        bool IsOwnedTupleLocal(ILocalReferenceOperation local) =>
+            local.Local.RefKind == RefKind.None &&
+            (SymbolEqualityComparer.Default.Equals(local.Local, originalDecl.Symbol) ||
+             SymbolEqualityComparer.Default.Equals(local.Local, copyDecl.Symbol));
 
         static bool ParametersMatch(IReadOnlyList<IParameterSymbol> parameters, ITypeSymbol firstType,
             ITypeSymbol secondType)
@@ -141,9 +150,7 @@ internal static class RoslynScalarOperationFacts
             if (TupleElementMatches(operation, expectedType)) return true;
             return operation is IFieldReferenceOperation
                 { Field.IsStatic: false, Instance: ILocalReferenceOperation local } field &&
-                local.Local.RefKind == RefKind.None &&
-                (SymbolEqualityComparer.Default.Equals(local.Local, originalDecl.Symbol) ||
-                 SymbolEqualityComparer.Default.Equals(local.Local, copyDecl.Symbol)) &&
+                IsOwnedTupleLocal(local) &&
                 SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, tupleType) &&
                 field.Field.Name is "Item1" or "Item2" &&
                 SymbolEqualityComparer.Default.Equals(field.Field.Type, expectedType) &&

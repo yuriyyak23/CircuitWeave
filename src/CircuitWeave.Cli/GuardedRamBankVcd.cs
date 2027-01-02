@@ -56,7 +56,13 @@ internal static class GuardedRamBankVcd
     private static byte[][] Read(byte[] wave, ExternalSimulationScenario scenario, string[] paths,
         IReadOnlyList<ExternalSimulationSample> captured, string side, CancellationToken token)
     {
-        using var lines = new StringReader(new UTF8Encoding(false, true).GetString(wave));
+        string text;
+        try { text = new UTF8Encoding(false, true).GetString(wave); }
+        catch (DecoderFallbackException)
+        {
+            throw Refuse($"Invalid VCD UTF-8 for {side}.");
+        }
+        using var lines = new StringReader(text);
 
         string clock = scenario.ClockedPair!.ClockPort;
         var wanted = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -70,7 +76,8 @@ internal static class GuardedRamBankVcd
         var widths = Enumerable.Repeat(8, paths.Length).Append(1).Concat(ports.Select(p => p.Width)).ToArray();
         for (int i = 0; i < ports.Length; i++) wanted.Add("cw_ext03_tb/" + ports[i].Name, outputStart + i);
         var found = new HashSet<string>(StringComparer.Ordinal);
-        var declaredSymbols = new HashSet<string>(StringComparer.Ordinal);
+        var declaredWidths = new Dictionary<string, int>(StringComparer.Ordinal);
+        var incompatibleWidths = new HashSet<string>(StringComparer.Ordinal);
         var symbols = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var scopes = new List<string>();
         bool hasTimescale = false;
@@ -100,9 +107,12 @@ internal static class GuardedRamBankVcd
             }
             else if (fields[0] == "$var")
             {
-                if (fields.Length is not (6 or 7) || fields[^1] != "$end" || fields[4].Contains('/'))
+                if (fields.Length is not (6 or 7) || fields[^1] != "$end" || fields[4].Contains('/') ||
+                    !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int declaredWidth) ||
+                    declaredWidth <= 0)
                     throw Refuse($"Invalid signal declaration for {side}.");
-                declaredSymbols.Add(fields[3]);
+                if (!declaredWidths.TryAdd(fields[3], declaredWidth) && declaredWidths[fields[3]] != declaredWidth)
+                    incompatibleWidths.Add(fields[3]);
                 string path = string.Join('/', scopes) + "/" + fields[4];
                 if (!wanted.TryGetValue(path, out int index)) continue;
                 // Both the bank map and the generated harness address whole
@@ -129,7 +139,9 @@ internal static class GuardedRamBankVcd
         if (!hasTimescale) throw Refuse($"Missing 1 ps timescale for {side}.");
         if (scopes.Count != 0 || found.Count != wanted.Count)
             throw Refuse($"Missing top-level port or selected Q declaration for {side}.");
-        return ReadValues(lines, scenario, captured, declaredSymbols,
+        if (symbols.Keys.Any(incompatibleWidths.Contains))
+            throw Refuse($"Conflicting declaration widths for a selected VCD identifier for {side}.");
+        return ReadValues(lines, scenario, captured, declaredWidths, incompatibleWidths,
             symbols, widths, outputs, inputs, paths.Length, side, token);
     }
 
@@ -162,7 +174,8 @@ internal static class GuardedRamBankVcd
     }
 
     private static byte[][] ReadValues(StringReader lines, ExternalSimulationScenario scenario,
-        IReadOnlyList<ExternalSimulationSample> captured, HashSet<string> declaredSymbols,
+        IReadOnlyList<ExternalSimulationSample> captured, Dictionary<string, int> declaredWidths,
+        HashSet<string> incompatibleWidths,
         Dictionary<string, List<int>> symbols,
         int[] widths, ExternalSimulationPort[] outputs, ExternalSimulationPort[] inputs,
         int cells, string side, CancellationToken token)
@@ -265,8 +278,12 @@ internal static class GuardedRamBankVcd
             string id = symbol.ToString();
             if (!symbols.TryGetValue(id, out var slots))
             {
-                if (!declaredSymbols.Contains(id))
+                if (!declaredWidths.TryGetValue(id, out int width))
                     throw Refuse($"Undeclared VCD identifier for {side} at stimulus {index}.");
+                if (bits.IsEmpty ||
+                    (!incompatibleWidths.Contains(id) && (bits.Length > width || (scalar && width != 1))) ||
+                    bits.IndexOfAnyExcept("01xXzZ") >= 0)
+                    throw Refuse($"Invalid update for internal VCD identifier {id} on {side} at stimulus {index}.");
                 return;
             }
             if (!dump || inDump && !initialSymbols.Add(id))

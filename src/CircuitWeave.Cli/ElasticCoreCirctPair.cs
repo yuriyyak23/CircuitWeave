@@ -98,12 +98,24 @@ internal static class ElasticCoreCirctPair
     }
 
     internal static void RequireMatchedWrappers(byte[] native, string nativeCore, string nativeWrapper,
-        byte[] circt, string circtCore, string circtWrapper)
+        byte[] circt, string circtCore, string circtWrapper, string top,
+        IReadOnlyList<HwPortContract> ports)
     {
         var nativeBody = ReadWrapperBody(native, nativeCore, nativeWrapper);
         var circtBody = ReadWrapperBody(circt, circtCore, circtWrapper);
         if (!nativeBody.SequenceEqual(circtBody))
             throw Refuse("Native and CIRCT wrapper bodies differ.");
+
+        // The wrapper emitter always emits escaped ANSI declarations in port
+        // order. Bind offsets and signed payload widths to those actual bytes.
+        static string Escape(string id) => "\\" + id + " ";
+        var declarations = ports.Select(port =>
+            $"{(port.Direction == HwPortDirection.Input ? "input" : "output")} logic " +
+            $"{(port.Type.Signedness == HwSignedness.Signed ? "signed " : "")}" +
+            $"{(port.Type.Width == 1 ? "" : $"[{port.Type.Width - 1}:0] ")}{Escape(port.Name)}");
+        byte[] expected = Encoding.UTF8.GetBytes($"module {Escape(top)}({string.Join(", ", declarations)});\n");
+        if (!nativeBody.StartsWith(expected))
+            throw Refuse("Embedded wrapper header differs from the declared top and ordered typed ports.");
     }
 
     private static ReadOnlySpan<byte> ReadWrapperBody(byte[] combined, string coreSha, string wrapperSha)

@@ -16,13 +16,21 @@ STA-first probe принимает fetch и low-byte read, но пропуска
 
 ### FG-05/06 · C553 · Boundary inventory
 
-Cold-path boundary inventory входит в [общий C553 контракт](#fg-0506c553--fixed-binding-certificate-join); несовпадение даёт `InvalidDataException` до RTL. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-boundary-inventory).
+Подмена портов, domain или valid-цепочки проверяется и при cold-open. [Очередь](../../TEST_TODO.md#fg-0506c553--fixed-boundary-inventory)
+
+<a id="fg-0506c553--exact-materialization-inventory"></a>
+
+`ValidateMaterialization` сверяет полный inventory узлов — logic, forwarding registers, outputs и valid chain — с планом. Проверяет origin модуля и узлов, schema/toolchain/semanticId, поля контракта и пустой evidence. Прямой путь и cache/cold-open используют ту же проверку; несовпадение даёт `InvalidDataException` до RTL. Wire v4 прежний. SourceReviewed, Release CLI BuildConfirmed (1131 предупреждение, 0 ошибок), acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-0506c553--exact-materialization-inventory).
 
 <a id="fg-0506c552--narrow-comparator-routes"></a>
 
 ### FG-05/06 · C552 narrow comparator routes
 
-В `CW-C552-OPERAND-ROUTES` fixed-bindings/v4 operand-route Select покрывается существующей `conditionalUnits` operand row и отдельным назначением certificate/value dependence. Допустимые точные BIR patterns сравнений сохраняют типы и порядок operand (`sbyte`, `byte`, `short`, `ushort`, `char`); проверка capacity/FU учитывает полный net rewrite, при неподходящем профиле остаётся исходное размещение. C# source mappings остаются C# rows, v3 не меняется. Studio Integration — ReaderReady, build 0/0; Core — WriterReady, CLI Release build 2205 warnings/0 errors. Live/cold exchange NotRun: нужны exact C#, target и schedule и согласованная Core/Studio pair. [Предыдущая очередь](../../TEST_TODO.md#fg-0506c552--narrow-comparator-routes) · [v4 route coverage](../../TEST_TODO.md#fg-0506c552--v4-operand-route-coverage).
+Штатный вход — `csharp-hls produce --result-format scalar-mapping-v4 --architecture fixed --stop-after hwir`. В контракте `CW-C552-OPERAND-ROUTES` каждая conditional unit, включая форму без mux, сверяется с сертифицированной combined operation по resource, capacity, occupancy, II и latency. Производный Select закрепляется за одним слотом, сохраняет типы и порядок operands, имеет точное назначение ресурса и готовность до issue. Требуется единственная Value dependence к combined operation с distance 0 и separation по route latency. Source mappings покрывают операции C#; производный Select покрывается operand row. Нарушение даёт `InvalidDataException`. Допуск v3 и схема v4 сохраняются.
+
+Для приёмки нужны закреплённые C# и CLR-векторы обеих ветвей от kernel owner и schedule/FU rows от владельца цели. Сравнить формы с одним, двумя и нулём operand mux, затем передать точные v4 bytes в Studio ToolProviders для live/reopen. Подмены resource/latency/occupancy/II и повтор Value edge должны отклоняться до выдачи отчёта. RTL наблюдение проверяется отдельно по захвату Host/Linux.
+
+Core WriterReady, Studio ReaderReady. Release CLI и Studio Integration BuildConfirmed, исполнение и live/cold обмен NotRun. [Узкие сравнения](../../TEST_TODO.md#fg-0506c552--narrow-comparator-routes) · [Reservation и векторы](../../TEST_TODO.md#fg-0506c552--v4-conditional-unit-reservation) · [Studio handoff](../RepairPlan/handoff-studio.md#cw-c552-operand-routes-v4)
 
 ## FG-05 · GAP-05 — multi-opcode FU и resource sharing
 
@@ -128,7 +136,7 @@ C622 добавляет `pipeline preview-cpu-mixed` для семантичес
 
 ## C624 · Смешанный checkpoint и RTL
 
-`pipeline preview-cpu-mixed` допускается только после независимого SEM1/SEM2 admission для pinned request, source, compiler inputs, полного образа и кадров; предложенные mixed vectors сами по себе admission не дают. Доказательства остаются раздельными: preview, dedicated/shared HWIR pair, retain/cold-open и EXT03 capture/reopen. Checkpoint v1 покрывает STA/NOP, v2 добавляет CMA. Physical reports и Studio имеют отдельные критерии. [Capture и Studio](00-capture-studio.md) · [PPA](08-ppa-backends.md).
+Для `pipeline preview-cpu-mixed` нужны pinned request, точные Step/ProcessOp/STA/NOP/CMA symbols одной Compilation, compiler inputs, полный образ 64 КиБ и независимые кадры. Preview сверяет ordered reads/write, cycles, состояние и SHA каждого образа. Admission SEM1/SEM2 требует отдельной проверки source и lineage одной попытки. Предложенные vectors остаются без подтверждённого admission. Checkpoint v1 покрывает STA/NOP, v2 добавляет CMA. Preview, dedicated/shared HWIR, retain/cold-open и EXT03 capture/reopen имеют отдельные свидетельства. Physical reports и Studio имеют отдельные критерии. [Preview](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuMixed.cs) · [Capture и Studio](00-capture-studio.md) · [PPA](08-ppa-backends.md).
 
 SourceReviewed; acceptance и внешний обмен NotRun. CPU/sample owner утверждает независимые SEM1/SEM2, владелец компиляции предоставляет конфигурацию и pins, Host/HB — same-attempt pins, Host/Linux — RTL captures. [SEM1/SEM2](SEM1-SEM2-independent-vectors.md) · [Очередь C624](../../TEST_TODO.md#c624--whole-cpu--mixed-checkpoint-and-ext03)
 
@@ -136,7 +144,7 @@ SourceReviewed; acceptance и внешний обмен NotRun. CPU/sample owner
 
 ### C624 · Proposed mixed vectors
 
-Предложены два окна для CPU/sample owner: PC `0100h` и wrap PC `FFFCh` с CMA на `FFFFh`. Оба задают `A=5Ah → A5h`, разные stores на `2010h` и `2011h` и digest исходного/итогового 64 KiB образа. Это только предложение: SourceReviewed, acceptance NotRun, Core admission не подтверждён. [Векторы](SEM1-SEM2-independent-vectors.md#c624-mixed-proposed-vectors) · [Очередь](../../TEST_TODO.md#c624-mixed-proposed-vectors)
+CPU/sample owner должен утвердить два предложенных окна с PC `0100h` и wrap PC `FFFCh`, CMA на `FFFFh`, `A=5Ah → A5h`, stores на `2010h` и `2011h` и SHA исходного/итогового 64 КиБ образа. Admission и acceptance NotRun. [Векторы](SEM1-SEM2-independent-vectors.md#c624-mixed-proposed-vectors) · [Очередь](../../TEST_TODO.md#c624--proposed-mixed-sem-vectors)
 
 <a id="c624--retirement-state-inspection-v1"></a>
 
@@ -194,29 +202,35 @@ SourceReviewed, внешний экспорт и проверка parity NotRun.
 
 `pipeline compare-cpu-window` принимает два pinned checkpoint с `--stage-root`, `--manifest-sha256`, `--pins`, `--pins-sha256` и соответствующими `--baseline-manifest-sha256`, `--baseline-pins`, `--baseline-pins-sha256`. Для `--change source|reference|options` нужны `--baseline-request` и `--request`, чьи байты сверяются с pins. Выбранная ось меняет Semantic/BIR keys при сохранении остальных входов, target и эффектов. Generator и framework authority исключены из профиля.
 
+До открытия checkpoint CLI предварительно проверяет оба request по `RequestSha256` из отдельно проверенных pins. Недоступный, неканонический, linked, превышающий лимит или подменённый request даёт `RW47-COMPILATION-AXIS`, exit 2, указывает сторону `baseline`/`candidate` и не публикует stdout отчёт. [Очередь](../../TEST_TODO.md#c593--compiler-axis-request-preflight).
+
 <a id="c593--compiler-axis-step-binding"></a>
 
-Для каждой cold pair выбранный Step companion повторно разрешается текущим Roslyn. Raw source SHA сверяется с сохранёнными байтами Step, точный symbol digest — с каждым STA-календарём dedicated/shared. Подмена получает `RW47-COMPILATION-AXIS`. Физические оси проверяются отдельно, схемы не меняются. Следующий результат — сравнение двух pinned requests с независимым CPU oracle и отказ при подмене Step; acceptance NotRun. [Очередь](../../TEST_TODO.md#c593--compiler-axis-step-binding).
+Для каждого обычного pinned request выбранный Step повторно разрешается из его compiler snapshot текущим Roslyn. Raw source SHA сверяется с сохранёнными Step bytes, exact symbol digest — со всеми STA-календарями dedicated/shared. Версия Roslyn должна совпадать с request. Подмена даёт `RW47-COMPILATION-AXIS`. Generator/framework authority вне допуска; ProjectSha256 фиксирован на всех трёх осях. CaptureSha256 исключён из сравнения и не подтверждает provenance независимым pin. Физические оси проверяются отдельно. SourceReviewed, acceptance NotRun. [Очередь](../../TEST_TODO.md#c593--compiler-axis-step-binding).
+
+<a id="c593--compiler-axis-exact-symbol"></a>
+
+Resolver использует compiled source nodes cached snapshot и одну owner compilation. `ResolveWithEvidence` разрешает метод; его точный documentation ID и digest сверяются со всеми STA-календарями обеих схем. Неразрешимый символ или несовпадение дают `RW47-COMPILATION-AXIS`. Форматы схем сохраняются. SourceReviewed, Release CLI BuildConfirmed (2132 предупреждения, 0 ошибок), acceptance NotRun. [Очередь](../../TEST_TODO.md#c593--compiler-axis-exact-symbol).
 
 Для target-осей request, ранние ключи, BIR, образ и эффекты сохраняются. `target-clock` меняет период, `target-fu-budget` допускает capacity или II non-memory FU; изолированные оси ниже ограничены одним полем. Отчёт `cw.cpu-window-comparison/v3` содержит evidence оси, stage keys и SHA обеих схем. Изменение соседних входов отклоняется.
 
-Для compiler-осей cold-open подтверждает uniform target и перестраивает календарь каждого кадра. Сравнение проверяет все календари dedicated/shared, включая retirement, назначения, зависимости и ресурсные интервалы; нормализуется только BIR intent. Режимы serial и `OverlapNextPc` различаются. [Классификация](../../../src/CircuitWeave.Cli/CpuWindowCompilationAxes.cs) · [Физические оси](../../../src/CircuitWeave.Cli/CpuWindowPhysicalAxes.cs) · [CLI](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь v1](../../TEST_TODO.md#c593--rw47t28-comparison-axes-v1) · [Schedule mode](../../TEST_TODO.md#c593--compiler-axis-schedule-mode) · [Полные календари](../../TEST_TODO.md#c593--compiler-axis-full-calendars).
+Для compiler-осей cold-open подтверждает uniform target и перестраивает календарь каждого кадра. Dedicated/shared calendars сверяются по назначению, зависимостям, resource intervals и retirement slots; нормализуется только BIR intent. Serial и `OverlapNextPc` сохраняют разные режимы. [Классификация](../../../src/CircuitWeave.Cli/CpuWindowCompilationAxes.cs) · [Физические оси](../../../src/CircuitWeave.Cli/CpuWindowPhysicalAxes.cs) · [CLI](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь v1](../../TEST_TODO.md#c593--rw47t28-comparison-axes-v1) · [Schedule mode](../../TEST_TODO.md#c593--compiler-axis-schedule-mode) · [Полные календари](../../TEST_TODO.md#c593--compiler-axis-full-calendars).
 
-SourceReviewed, Release CLI BuildConfirmed; repeat retain, cold-open и адресное сравнение — NotRun. CPU/Host предоставляет requests, companion, внешние pins и независимый oracle одной нагрузки. Владелец цели предоставляет период и FU profiles.
+SourceReviewed, Release CLI BuildConfirmed; результат v3 — CandidateOnly. Повторный retain, cold-open, парное сравнение и внешнее исполнение остаются NotRun. CPU/Host предоставляет requests, companion, pins и независимый oracle; владелец цели — period и FU profiles.
 
 <a id="c593--cold-native-rtl-lineage"></a>
 
 ### C593/C624 · Cold native RTL lineage
 
-`OpenScheduledCpuWindowCheckpoint` после HWIR/BIR replay восстанавливает ABI и повторно выдаёт native RTL для dedicated и shared. Сверка допускает LF/CRLF, сохраняя исходный raw digest pin. Несовпадение даёт `FG-CPU-WINDOW-CHECKPOINT`. SourceReviewed, исполнение NotRun. CPU/Host предоставляет pinned checkpoint. [Reader](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindow.cs) · [Очередь](../../TEST_TODO.md#c593--cold-native-rtl-lineage).
+`OpenScheduledCpuWindowCheckpoint` после HWIR/BIR replay восстанавливает ABI и повторно выдаёт native RTL обеих схем. Проверка допускает LF/CRLF, сохраняя исходный raw digest pin; несовпадение даёт `FG-CPU-WINDOW-CHECKPOINT`. SourceReviewed, Release CLI BuildConfirmed (6408 warnings, 0 errors); cold-open NotRun. CPU/Host предоставляет pinned checkpoint. [Reader](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindow.cs) · [Очередь](../../TEST_TODO.md#c593--cold-native-rtl-lineage).
 
-Compiler axes фиксируют `ProjectSha256` и project bytes для всех осей. Сравнение выделяет изменения snapshot inputs. `CaptureSha256` остаётся отдельной границей provenance без проверки независимо закреплённых bytes. [Классификация](../../../src/CircuitWeave.Cli/CpuWindowCompilationAxes.cs).
+Compiler axes фиксируют `ProjectSha256` и project bytes, выделяя изменения snapshot inputs. `CaptureSha256` остаётся отдельной границей provenance: independently pinned capture bytes не проверяются. [Классификация](../../../src/CircuitWeave.Cli/CpuWindowCompilationAxes.cs).
 
 <a id="c593--paired-retirement-comparison"></a>
 
 ### C593 · Paired retirement comparison
 
-После cold-open сравнение сверяет retirement обеих схем для source/reference/options и target-осей. На каждом кадре проверяются ordinal, PC/A до и после шага, cycles, порядок RAM reads, write и SHA начального и итогового образов. Несовпадение отклоняется до публикации. CPU/Host предоставляет независимые ожидания и pinned пары checkpoint; следующий результат — адресное исполнение, cold-open и отказ при подмене. [Реализация](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь](../../TEST_TODO.md#c593--paired-retirement-comparison).
+После сверки осей и calendar comparison проверяет архитектурный retirement обеих схем: ordinal, PC/A до и после шага, cycles, порядок RAM reads, write и SHA начального/итогового образов на каждом кадре. Несовпадение отклоняется до публикации. CPU/Host предоставляет независимые ожидания и pinned checkpoint pair; acceptance/execution NotRun. [Реализация](../../../src/CircuitWeave.Cli/CpuWindowInspectCommand.cs) · [Очередь](../../TEST_TODO.md#c593--paired-retirement-comparison).
 
 <a id="c593--isolated-fu-capacity-and-ii"></a>
 
@@ -302,39 +316,31 @@ RAM reader сверяет входные сигналы трёх disabled фро
 
 ### T29/RW48 · Certified RAM issue calendar (C554)
 
-Подготовка live Step сохраняет source-derived `CpuWindowPlan` как внутренний CLR witness и передаёт его в RAM reader без изменения сериализуемых схем. Reader связывает witness с теми же pinned input и invocation, затем на каждом фронте сверяет issue fetch/low/high/store, адреса во время hold, фазу, gap, cooldown и retirement по C554. Disabled slots не продвигают календарь; reset и fault прерывают ожидаемую последовательность. Архитектурные T-states остаются отдельными от серийных слотов. Несовпадение даёт `T29-LIVE-STEP-MEMORY`.  Внешнее исполнение и обмен NotRun. [Producer](../../../src/CircuitWeave.Cli/LiveCpuStepBusPlan.cs) · [Capture preparation](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindowCapture.cs) · [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Очередь](../../TEST_TODO.md#t29rw48--certified-ram-issue-calendar).
+Подготовка live Step передаёт source-derived `CpuWindowPlan` как внутренний CLR witness в RAM reader. Reader связывает его с pinned input и invocation и сверяет issue fetch/low/high/store, адреса при hold, фазу, gap, cooldown и retirement по C554. Disabled slots не продвигают календарь, reset и fault прерывают последовательность. Архитектурные T-states 13/4 сохраняются отдельно от серийных слотов. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, внешнее исполнение и обмен NotRun. [Producer](../../../src/CircuitWeave.Cli/LiveCpuStepBusPlan.cs) · [Capture preparation](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.CpuWindowCapture.cs) · [Reader](../../../src/CircuitWeave.Cli/LiveCpuStepMemoryObservation.cs) · [Очередь](../../TEST_TODO.md#t29rw48--certified-ram-issue-calendar).
 
 <a id="t29rw48--architectural-state-outside-retirement"></a>
 
 ### T29/RW48 · Architectural state outside retirement
 
-Общий native/paired native/CIRCT reader сверяет полный initial reset Q: PC/A и `write_data=A`, остальные `next_pc/cycles/opcode/low/high/address` равны нулю; initial disabled edge удерживает Q при clear start/response. Вне reset и сертифицированного enabled retirement PC, A, ordinal и cycles сохраняются. `next_pc` сверяется с независимым `frame.NextPc` на enabled pre-retirement cadence и удерживается до/после, включая fault; `write_data` вне reset равен прежнему A. Phase Retire захватывает latch, Retire+1 публикует retirement; disabled hold не повторяет retired pulse. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), шины/capture/cold NotRun. CPU/Host предоставляет pinned SEM и 64 КиБ образ, target owner — календарь, Host/Linux — captures. [Очередь](../../TEST_TODO.md#t29rw48--architectural-state-outside-retirement) · [next_pc latch](../../TEST_TODO.md#t29rw48--c554-next-pc-latch).
+Общий native/paired native/CIRCT reader сверяет initial reset Q с PC/A первого кадра, `write_data=A` и нулевыми `next_pc/cycles/opcode/low/high/address`. Вне reset и enabled retirement PC, A, ordinal и cycles сохраняются. `next_pc` сверяется с независимым `frame.NextPc` на enabled pre-retirement cadence и удерживается до/после, включая fault. `write_data` вне reset равен прежнему A. Phase Retire захватывает latch, Retire+1 публикует retirement, disabled hold не повторяет retired pulse. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), шины/capture/cold NotRun. CPU/Host предоставляет pinned SEM и 64 КиБ образ, target owner — календарь, RAM/Host — события и образ, Host/Linux — captures. [Очередь](../../TEST_TODO.md#t29rw48--architectural-state-outside-retirement) · [next_pc latch](../../TEST_TODO.md#t29rw48--c554-next-pc-latch).
+
+Per-edge address latch проверяется независимо от accepted RAM events. Launch fetch захватывает prior PC, фазы Low/High — адреса соответствующих чтений. Адрес store захватывается при завершении `sta.form-address` на `start + latency` (1…2). В остальных фазах адрес удерживается, включая disabled и inactive slots. Reset проверяется отдельно. Несовпадение даёт `T29-LIVE-STEP-MEMORY`. [Address latch](../../TEST_TODO.md#t29rw48--c554-address-latch).
 
 ## C624 · Retained source binding
 
 <a id="c624--cold-processop-fetch-origin"></a>
+<a id="c624--retained-nop-symbol-binding"></a>
+<a id="c624--cold-legacy-nop-replay"></a>
 
-Для mixed окна STA использует BIR header v3. Store/cold reader связывает точный ProcessOp и opcode fetch origin (path/span/raw SHA) между STA и CMA; typed BIR replay сверяет тот же origin. Legacy STA/NOP сохраняет прежний header v1. Подмена отклоняется до публикации. [Очередь](../../TEST_TODO.md#c624--cold-processop-fetch-origin)
-
-## C624 · Retained NOP symbol binding
-
-Store и cold-open связывают каждый NOP Step с точным символом STA schedule. Нужны непустые имена методов и одинаковые канонические BIR bytes всех NOP; CLI сверяет `ProcessOp` через Roslyn replay. SourceReviewed, cold-open и acceptance NotRun. [Очередь](../../TEST_TODO.md#c624--retained-nop-symbol-binding)
+Store и typed BIR replay связывают Step с STA schedule и ProcessOp с retained BIR. Все NOP имеют одинаковые канонические BIR bytes и непустой documentation ID `M:…` без пробельных и управляющих символов. STA/NOP допускает BIR headers v1/v3. Mixed окно использует v3 и требует совпадения opcode fetch origin (path/span/raw SHA) для всех STA и CMA. Несовпадение отклоняется до публикации. SourceReviewed, Release CLI BuildConfirmed, cold-open и acceptance NotRun. [Fetch origin](../../TEST_TODO.md#c624--cold-processop-fetch-origin) · [NOP identity](../../TEST_TODO.md#c624--retained-nop-symbol-binding) · [STA/NOP compatibility](../../TEST_TODO.md#c624--cold-legacy-nop-replay).
 
 <a id="c624--cold-cma-backing-field"></a>
-
-### C624 · Cold CMA backing field
-
-Store и cold reader требуют общий STA `sourceRegionId` во всех STA кадрах. ID поля включает documentation ID и source hash; `backingRegionId` CMA должен указывать на это поле. Несовпадение даёт typed checkpoint replay refusal. [Reader](../../../src/CircuitWeave.Orchestration/CpuWindowCheckpointReader.cs) · [Очередь](../../TEST_TODO.md#c624--cold-cma-backing-field)
-
 <a id="c624--cold-cma-memory-bir"></a>
-
-### C624 · Cold CMA memory boundary
-
-Для CMA schema 3 reader сверяет точный Step, digest семантического текста и все байты memory target с текущим образом. Единственная операция читает opcode по PC без изменения версии `mem_v0` (вход/выход 0); memory phi запрещены. Typed BIR replay и SEM admission остаются отдельными проверками. [Очередь](../../TEST_TODO.md#c624--cold-cma-memory-bir)
-
+<a id="c624--cold-cma-memory-boundary"></a>
 <a id="c624--cold-cma-state-commit"></a>
+<a id="c624--cold-cma-state-commits"></a>
 <a id="c624--cold-cma-result-selectors"></a>
 
-### C624 · Cold CMA state commits
+### C624 · Cold CMA memory and state
 
-Reader сверяет storage `cpu.Registers.A` и `cpu.Registers.ProgramCounter`, unsigned byte/ushort, версии 0→1 и порядок A затем PC. Все четыре result selectors проверяются по ordinal, block, value и effectOrder; cycles/opcode не имеют порядка эффекта. Несовпадение отклоняется. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. CPU/Host предоставляет pinned mixed checkpoint и независимый SEM. [Очередь](../../TEST_TODO.md#c624--cold-cma-result-selectors)
+Все STA кадры имеют общий `sourceRegionId` с documentation ID поля и source hash, а CMA `backingRegionId` указывает на то же поле. Для schema 3 Store сверяет Step, semantic digest и все байты memory target с текущим образом. Единственное чтение opcode по PC сохраняет `mem_v0` (вход/выход 0), memory phi запрещены. State commits обновляют `cpu.Registers.A` (unsigned byte), затем `cpu.Registers.ProgramCounter` (unsigned ushort), версии 0→1. Четыре result selectors сверяются по ordinal, block, value и effectOrder; cycles/opcode не имеют порядка эффекта. Несовпадение отклоняется. CPU/Host предоставляет pinned mixed checkpoint и независимый SEM. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. [Reader](../../../src/CircuitWeave.Orchestration/CpuWindowCheckpointReader.cs) · [Backing field](../../TEST_TODO.md#c624--cold-cma-backing-field) · [Memory BIR](../../TEST_TODO.md#c624--cold-cma-memory-bir) · [State commits](../../TEST_TODO.md#c624--cold-cma-state-commit) · [Selectors](../../TEST_TODO.md#c624--cold-cma-result-selectors).

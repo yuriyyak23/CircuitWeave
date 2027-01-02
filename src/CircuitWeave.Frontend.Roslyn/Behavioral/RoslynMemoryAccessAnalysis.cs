@@ -872,7 +872,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null,
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
         Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null,
-        Dictionary<IInvocationOperation, int>? copyBounds = null,
+        Dictionary<IInvocationOperation, CopyBounds>? copyBounds = null,
         Func<SyntaxTree, bool>? pinStandaloneHelperSource = null,
         Func<IOperation, int?>? exactAddressMask = null)
     {
@@ -1116,12 +1116,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     if (!copy.TryResolveCount(countUpperBound, out int count))
                         throw new InvalidDataException("Array.Copy count is not proven within the bounded transaction profile.");
-                    if (copyBounds is not null)
-                    {
-                        if (copyBounds.TryGetValue(call, out int priorCount) && priorCount != count)
-                            throw new InvalidDataException("Array.Copy count proof disagrees across memory-bank analyses.");
-                        copyBounds[call] = count;
-                    }
+                    CopyBounds bounds = copyBounds is not null && copyBounds.TryGetValue(call, out var prior)
+                        ? prior : new(count);
+                    if (bounds.Maximum != count)
+                        throw new InvalidDataException("Array.Copy count proof disagrees across memory-bank analyses.");
                     TransactionStorageIdentity.Relation sourceRelation =
                         Behavioral.TransactionStorageIdentity.Compare(source, memory, admittedMemoryParameters);
                     TransactionStorageIdentity.Relation destinationRelation =
@@ -1180,19 +1178,30 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         }
                         return false;
                     }
-                    ulong sourceLow = 0, sourceHigh = 0, destinationLow = 0, destinationHigh = 0;
-                    if (readsHere && (!OffsetRange(copy.SourceIndex, out sourceLow, out sourceHigh) ||
-                            sourceHigh + (ulong)count > view.Extent) ||
-                        writesHere && (!OffsetRange(copy.DestinationIndex, out destinationLow, out destinationHigh) ||
-                            destinationHigh + (ulong)count > view.Extent))
-                        throw new InvalidDataException("Array.Copy offset is not proven nonnegative within the declared backing extent.");
                     if (!readsHere && !writesHere) return true;
+
+                    CopyTail? CheckOffset(IOperation? index, out ulong low, out ulong high)
+                    {
+                        if (OffsetRange(index, out low, out high))
+                        {
+                            if (high + (ulong)count <= view.Extent) return null;
+                            if (copy.ProveTail(index, high, count, view.Extent) is { } tail) return tail;
+                        }
+                        throw new InvalidDataException("Array.Copy offset is not proven nonnegative within the declared backing extent.");
+                    }
+                    ulong sourceLow = 0, sourceHigh = 0, destinationLow = 0, destinationHigh = 0;
+                    if (readsHere)
+                        bounds = bounds with { Source = CheckOffset(copy.SourceIndex, out sourceLow, out sourceHigh) };
+                    if (writesHere)
+                        bounds = bounds with { Destination = CheckOffset(copy.DestinationIndex, out destinationLow, out destinationHigh) };
+                    if (copyBounds is not null) copyBounds[call] = bounds;
 
                     bool dynamicCount = copy.CountExpression is not null && count != 0;
                     void Add(ulong low, ulong high, int lane, HwMemoryAccessKind kind)
                     {
                         string id = invocation.AccessId(exact.SymbolDigest!, ids[block], accesses.Count, call);
-                        accesses.Add(new(id, view.Id, low + (ulong)lane, high - low + 1, accesses.Count, kind)
+                        CopyTail? tail = kind == HwMemoryAccessKind.Read ? bounds.Source : bounds.Destination;
+                        accesses.Add(new(id, view.Id, low + (ulong)lane, tail?.Length(lane) ?? high - low + 1, accesses.Count, kind)
                             { IsPossibleRange = high != low || dynamicCount });
                     }
                     // Array.Copy has snapshot semantics for overlapping ranges.

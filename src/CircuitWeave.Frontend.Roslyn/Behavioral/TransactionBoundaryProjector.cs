@@ -76,7 +76,7 @@ internal static class TransactionBoundaryProjector
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         Compilation compilation, CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
         SortedDictionary<string, string> pinnedSources, IMethodSymbol selectedRoot, IInvocationOperation? forwardedCall,
-        IOperation? continuationStart, IReadOnlyDictionary<IInvocationOperation, int> copyBounds)
+        IOperation? continuationStart, IReadOnlyDictionary<IInvocationOperation, CopyBounds> copyBounds)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
         Dictionary<int, SortedSet<int>> predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
@@ -149,7 +149,7 @@ internal static class TransactionBoundaryProjector
         List<BehavioralFunctionResultSelector> selectors = new List<BehavioralFunctionResultSelector>();
         Dictionary<int, string[]> exits = new Dictionary<int, string[]>();
         Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>> captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
-        TransactionBoundaryMemoryProjection memory = new TransactionBoundaryMemoryProjection(bir, pinnedSources);
+        TransactionBoundaryMemoryProjection memory = new TransactionBoundaryMemoryProjection(bir, pinnedSources, copyBounds);
         using IDisposable? tailFrame = forwardedCall is null ? null : memory.Invocation.Enter(forwardedCall);
         int nextValue = 0, expansions = 0;
         void ChargeHelper()
@@ -268,9 +268,10 @@ internal static class TransactionBoundaryProjector
                         break;
                     case IInvocationOperation call when TransactionArrayCopy.TryBind(call, compilation, out var copy):
                     {
-                        if (!copyBounds.TryGetValue(call, out int maximum) || maximum is < 0 or > 16 ||
-                            copy.Count >= 0 && copy.Count != maximum)
+                        if (!copyBounds.TryGetValue(call, out var bounds) || bounds.Maximum is < 0 or > 16 ||
+                            copy.Count >= 0 && copy.Count != bounds.Maximum)
                             throw new InvalidDataException("Array.Copy lacks a matching source count proof.");
+                        int maximum = bounds.Maximum;
                         IParameterSymbol sourceBank = receivers.Backing(copy.Source);
                         IParameterSymbol destinationBank = receivers.Backing(copy.Destination);
                         BehavioralScalarType indexType = Scalar(compilation.GetSpecialType(SpecialType.System_Int32));
@@ -289,13 +290,19 @@ internal static class TransactionBoundaryProjector
                         if ((count is null) != (copy.CountExpression is null))
                             throw new InvalidDataException("Array.Copy count was not evaluated.");
                         string ConstantIndex(int index) => Emit(BehavioralOpcode.Constant, [], indexType, call, index, null, null);
-                        (string Index, int? Exact) Lane(IOperation? expression, string? captured, int lane)
+                        (string Index, int? Exact) Lane(IOperation? expression, string? captured, int lane, CopyTail? tail)
                         {
                             if (TransactionArrayCopy.TryConstantIndex(expression, out int offset))
                                 return (ConstantIndex(offset + lane), offset + lane);
                             if (captured is null) throw new InvalidDataException("Array.Copy index was not evaluated.");
-                            return (lane == 0 ? captured : Emit(BehavioralOpcode.Add, [captured, ConstantIndex(lane)],
-                                indexType, call, null, null, null), null);
+                            string address = lane == 0 ? captured : Emit(BehavioralOpcode.Add, [captured, ConstantIndex(lane)],
+                                indexType, call, null, null, null);
+                            // Physical addresses must fit even for inactive lanes. For
+                            // active lanes the source proof makes this mask an identity.
+                            if (tail is { } window)
+                                address = Emit(BehavioralOpcode.BitwiseAnd, [address, ConstantIndex(window.Depth - 1)],
+                                    indexType, call, null, null, null);
+                            return (address, null);
                         }
                         string[] snapshot = new string[maximum];
                         string?[]? guards = count is null ? null : new string?[maximum];
@@ -308,7 +315,7 @@ internal static class TransactionBoundaryProjector
                         for (int i = 0; i < snapshot.Length; i++)
                         {
                             ct.ThrowIfCancellationRequested();
-                            var (index, exact) = Lane(copy.SourceIndex, sourceIndex, i);
+                            var (index, exact) = Lane(copy.SourceIndex, sourceIndex, i, bounds.Source);
                             if (guards is not null)
                                 guards[i] = Emit(BehavioralOpcode.LessThan, [ConstantIndex(i), count!],
                                     predicateType, call, null, null, null);
@@ -319,7 +326,7 @@ internal static class TransactionBoundaryProjector
                         for (int i = 0; i < snapshot.Length; i++)
                         {
                             ct.ThrowIfCancellationRequested();
-                            var (index, exact) = Lane(copy.DestinationIndex, destinationIndex, i);
+                            var (index, exact) = Lane(copy.DestinationIndex, destinationIndex, i, bounds.Destination);
                             memory.Write(call, index, snapshot[i], order++, destinationBank, guard: guards?[i],
                                 exactOffset: exact, copyLane: i);
                         }

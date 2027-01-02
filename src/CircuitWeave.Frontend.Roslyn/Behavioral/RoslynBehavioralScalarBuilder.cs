@@ -100,8 +100,9 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                 foreach (var update in shape.Updates)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var replacement = (First: ReadLane(update.Replacement.Elements[0]),
-                        Second: ReadLane(update.Replacement.Elements[1]));
+                    var replacement = update.Replacement is { } literal
+                        ? (First: ReadLane(literal.Elements[0]), Second: ReadLane(literal.Elements[1]))
+                        : bindings[((ILocalReferenceOperation)update.AssignmentValue).Local];
                     bindings[update.Target] = replacement;
                 }
                 returned = ReadLane(shape.ReturnedField);

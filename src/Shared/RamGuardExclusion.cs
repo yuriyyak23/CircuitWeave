@@ -41,10 +41,48 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
         Dictionary<(string, string), (ulong Less, ulong Greater)>? comparisons = null;
         Dictionary<string, (int Order, ulong Mask)> values = new(StringComparer.Ordinal);
         if (!Resolve(left, leftOrder, out ulong a) || !Resolve(right, rightOrder, out ulong b)) return false;
+        if (thresholds is { Count: >= 2 } && comparisons is not null)
+        {
+            // The pair and either bound may have been visited first. Intersect
+            // their outcomes only after resolving both guards in this block.
+            foreach (var ((x, y), pair) in comparisons)
+            {
+                var xy = ThresholdOrder(x, y);
+                var yx = ThresholdOrder(y, x);
+                feasible &= ~(pair.Less & xy.AtLeast) & ~(pair.Greater & yx.AtLeast);
+                feasible &= (~xy.Greater | pair.Greater) & (~yx.Greater | pair.Less);
+            }
+        }
         if (guardOnly) return (a & b & feasible) == 0;
         int splits = 7, bitBudget = 256;
         Dictionary<(string Id, int Bit), (int Order, ulong Value, ulong Carry)>? bitRows = null;
         return Separate(leftAddress, leftOrder, rightAddress, rightOrder, a & b);
+
+        // An integer strictly above L is at least L+1. A value strictly
+        // below H is at most H-1. Compare in BigInteger, including at the
+        // endpoints of signed and unsigned 64-bit domains. No new atoms.
+        (ulong AtLeast, ulong Greater) ThresholdOrder(string x, string y)
+        {
+            if (thresholds is not { Count: >= 2 }) return default;
+            ulong atLeast = 0, greater = 0;
+            foreach (var (lower, lo) in thresholds)
+            {
+                if (lower.Value != x) continue;
+                foreach (var (upper, hi) in thresholds)
+                {
+                    if (upper.Value != y) continue;
+                    ulong bounded = ~lo.Less & ~hi.Greater;
+                    ulong oneStrict = bounded & (lo.Greater | hi.Less);
+                    ulong bothStrict = lo.Greater & hi.Less;
+                    BigInteger gap = upper.Limit - lower.Limit;
+                    if (gap < 0) { atLeast |= bounded; greater |= bounded; }
+                    else if (gap == 0) { atLeast |= bounded; greater |= oneStrict; }
+                    else if (gap == 1) { atLeast |= oneStrict; greater |= bothStrict; }
+                    else if (gap == 2) atLeast |= bothStrict;
+                }
+            }
+            return (atLeast, greater);
+        }
 
         // A strict edge anywhere in x <= mid <= y rules out x == y.
         // Use the existing relation rows without allocating extra atoms.
@@ -80,6 +118,7 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
             if (comparisons is not null && comparisons.TryGetValue(pair, out var compared) &&
                 (live & feasible & ~(compared.Less | compared.Greater)) == 0) return true;
             live &= ~(StrictChain(x, y) | StrictChain(y, x));
+            live &= ~(ThresholdOrder(x, y).Greater | ThresholdOrder(y, x).Greater);
             if ((live & feasible) == 0) return true;
             if (addressNode(x) is { Opcode: "Select" } choice)
             {
@@ -392,9 +431,11 @@ internal sealed class RamGuardExclusion(Func<string, RamGuardExclusion.Node?> lo
                         foreach (var (prior, previous) in thresholds)
                         {
                             if (prior.Value != key.Value) continue;
-                            // For low < high, x must be above low or below high.
-                            feasible &= prior.Limit < key.Limit
-                                ? previous.Greater | relation.Less : relation.Greater | previous.Less;
+                            // No integer lies strictly between adjacent thresholds.
+                            var (low, high) = prior.Limit < key.Limit ? (previous, relation) : (relation, previous);
+                            feasible &= low.Greater | high.Less;
+                            if (BigInteger.Abs(prior.Limit - key.Limit).IsOne)
+                                feasible &= ~(low.Greater & high.Less);
                         }
                         thresholds.Add(key, relation);
                     }

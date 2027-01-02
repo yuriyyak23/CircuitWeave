@@ -1,13 +1,51 @@
+using CircuitWeave.Frontend;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
+// Kept only for the lifetime of the exact source CFG. Each backing contributes
+// its own proof, even when both arguments refer to the same bank.
+internal readonly record struct CopyBounds(int Maximum, CopyTail? Source = null, CopyTail? Destination = null);
+
+internal readonly record struct CopyTail(int End, int Depth, int MaximumOffset)
+{
+    // Lane i executes iff i < End - offset, hence offset + i < End.
+    internal ulong Length(int lane)
+    {
+        if (lane < 0 || lane >= End) throw new InvalidDataException("Array.Copy lane exceeds its proven end.");
+        return (ulong)Math.Min(MaximumOffset + 1, End - lane);
+    }
+}
+
 internal readonly record struct TransactionArrayCopy(
     IOperation Source, IOperation? SourceIndex, IOperation Destination, IOperation? DestinationIndex,
     int Count, IOperation? CountExpression)
 {
+    internal CopyTail? ProveTail(IOperation? index, ulong high, int maximum, ulong extent)
+    {
+        // The two reads of the local must see the same version, including
+        // named-argument calls. The binder already requires effect-free backings.
+        static ILocalSymbol? Local(IOperation? value) =>
+            value is not null && OwnedConstantLookup.Unwrap(value) is ILocalReferenceOperation
+                { Local: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } local }
+                ? local : null;
+        static bool Stable(IOperation? value) => TryConstantIndex(value, out _) || Local(value) is not null;
+
+        if (Local(index) is not { } offset || !Stable(SourceIndex) || !Stable(DestinationIndex) ||
+            CountExpression is null || OwnedConstantLookup.Unwrap(CountExpression) is not IBinaryOperation
+            {
+                OperatorKind: BinaryOperatorKind.Subtract, OperatorMethod: null, IsLifted: false,
+                Type.SpecialType: SpecialType.System_Int32, LeftOperand: var limit, RightOperand: var subtrahend
+            } || !SymbolEqualityComparer.Default.Equals(offset, Local(subtrahend)) ||
+            !TryNonNegativeInt(limit, out int end) || end > 16 || maximum > end ||
+            high > (ulong)end || (ulong)end > extent || extent > RamAllocationPlan.MaximumBankElements ||
+            !RamAllocationPlan.SupportsBankDepth((int)extent))
+            return null;
+        return new(end, (int)extent, (int)high);
+    }
+
     internal static bool TryConstantIndex(IOperation? index, out int value)
     {
         value = 0;

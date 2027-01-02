@@ -142,6 +142,15 @@ internal static class CpuWindowCompilationAxes
                 result.Inputs!, toolchain, token);
             var step = resolved.Bindings.SingleOrDefault(binding => binding.BindingId == root.RootId)?.Source;
             Require(step is not null, $"The selected Step companion did not resolve ({resolved.Code}).");
+            string exactSymbol;
+            try
+            {
+                exactSymbol = result.Inputs!.ResolveMethodDocumentationId(step!, token);
+            }
+            catch (Exception ex) when (ex is RoslynHardwareResolutionException or InvalidDataException or ArgumentException)
+            {
+                throw new VerificationRefusal("RW47-COMPILATION-AXIS", "Cannot resolve the selected Step identity: " + ex.Message);
+            }
 
             foreach (var plan in new[] { checkpoint.Dedicated.Plan, checkpoint.Shared.Plan })
             {
@@ -149,7 +158,8 @@ internal static class CpuWindowCompilationAxes
                 {
                     token.ThrowIfCancellationRequested();
                     if (schedule is null) continue;
-                    Require(schedule.Problem.BirIntent?.SymbolDigest == step!.SymbolDigest,
+                    Require(schedule.Problem.BirIntent is { } intent &&
+                        intent.SymbolDigest == step!.SymbolDigest && intent.ExactSymbol == exactSymbol,
                         "The selected Step symbol differs from a retained STA calendar.");
                 }
             }

@@ -948,7 +948,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             // Validate the report against the exact frozen candidate before RTL emission or
             // publication. The same check applies to cached and checkpoint-reopened HWIR.
             HwDesign materializedDesign = candidate.OpenDesign().Design;
-            plan.ValidateMaterialization(materializedDesign, physicalBindings, prepared, certificate, clock, token);
+            plan.ValidateMaterialization(materializedDesign, physicalBindings, prepared, certificate, clock,
+                request.SemanticContract, token);
             physicalBindings = physicalBindings with
             {
                 HwirSha256 = candidate.HwirSha256,

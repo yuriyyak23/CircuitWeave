@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Collections.Immutable;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Orchestration.External;
 using CircuitWeave.Verification.IndependentLadder;
@@ -85,11 +86,12 @@ public sealed partial class CSharpHlsCompileService
                 "The comparison requires the same target conditions and distinct physical invocations.");
 
         CpuWindowPhysicalVariantReport Inspect(CpuWindowPhysicalReportInput input, CpuWindowVariantPins side,
-            ExternalTargetFlowPlan flow, Sky130HdProfilePlan profile)
+            ExternalTargetFlowPlan flow, Sky130HdProfilePlan profile, out ImmutableArray<string> stageInvocations)
         {
             token.ThrowIfCancellationRequested();
             CpuWindowCheckpointStore.Recheck(store, manifestSha256, token);
-            var result = Sky130HdStageReceiptInspector.Inspect(flow, profile, input.Report, input.Chain, out var metrics);
+            var result = Sky130HdStageReceiptInspector.Inspect(flow, profile, input.Report, input.Chain,
+                out var metrics, out stageInvocations);
             token.ThrowIfCancellationRequested();
             if (metrics is not null &&
                 (result.StageChainDigest != input.Pins.StageChainSha256 ||
@@ -99,15 +101,13 @@ public sealed partial class CSharpHlsCompileService
             return new(side, result, metrics);
         }
 
-        var first = Inspect(dedicated, expected.Dedicated, a.Flow, a.Profile);
-        var second = Inspect(shared, expected.Shared, b.Flow, b.Profile);
+        var first = Inspect(dedicated, expected.Dedicated, a.Flow, a.Profile, out var dedicatedInvocations);
+        var second = Inspect(shared, expected.Shared, b.Flow, b.Profile, out var sharedInvocations);
         if (first.Metrics is not null && second.Metrics is not null)
         {
             // A distinct aggregate report digest does not establish that the
             // underlying stage invocations were distinct on the two variants.
-            var dedicatedInvocations = dedicated.Chain!.Stages
-                .Select(stage => stage.Audit.InputSha256).ToHashSet(StringComparer.Ordinal);
-            if (shared.Chain!.Stages.Any(stage => dedicatedInvocations.Contains(stage.Audit.InputSha256)))
+            if (dedicatedInvocations.ToHashSet(StringComparer.Ordinal).Overlaps(sharedInvocations))
                 throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-PAIR",
                     "The two physical reports reuse a stage invocation identity.");
         }
@@ -123,7 +123,13 @@ public sealed partial class CSharpHlsCompileService
 
     private static decimal ExactPhysicalDelta(decimal shared, decimal dedicated, string metric)
     {
-        decimal delta = shared - dedicated;
+        decimal delta;
+        try { delta = shared - dedicated; }
+        catch (OverflowException)
+        {
+            throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-PAIR",
+                $"The shared-minus-dedicated {metric} delta is not exactly representable.");
+        }
         byte scale = Math.Max(Math.Max(shared.Scale, dedicated.Scale), delta.Scale);
         if (AtScale(shared, scale) - AtScale(dedicated, scale) != AtScale(delta, scale))
             throw new VerificationRefusal("FG-CPU-WINDOW-PHYSICAL-PAIR",

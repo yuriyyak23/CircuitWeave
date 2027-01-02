@@ -125,7 +125,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 else
                 {
-                    Require(i > 0 && stepSymbol is not null && staFetch is not null && plan.Schedules[i] is null && map.Length == 0 &&
+                    Require(i > 0 && stepSymbol is not null && processSymbol is not null &&
+                        (!mixed || staFetch is not null) && plan.Schedules[i] is null && map.Length == 0 &&
                         frame.EffectMapSha256 is null && image[frame.ProgramCounter] == 0, $"invalid NOP at {i}.");
                     string text = Encoding.UTF8.GetString(bir);
                     string[] lines = text.Split('\n');
@@ -134,7 +135,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         lines[1] == "opcode=0" && lines[2] == "fetch=1" && lines[3] == "write=0" &&
                         lines[4] == "pc_delta=1" && lines[5] == "cycles=4" && lines[6] == "step=" + stepSymbol &&
                         lines[7] == "process=" + processSymbol &&
-                        lines[8].StartsWith("nop=M:", StringComparison.Ordinal) &&
+                        lines[8].StartsWith("nop=M:", StringComparison.Ordinal) && lines[8].Length > "nop=M:".Length &&
+                        !lines[8].Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) &&
                         lines[9] == "source=" + sourceSha && lines[10] == "", $"noncanonical NOP at {i}.");
                     observed.Add(frame with { Reads = [new StaOracleRead(frame.ProgramCounter, 0)], Write = null,
                         NextPc = unchecked((ushort)(frame.ProgramCounter + 1)), NextAccumulator = null,

@@ -1284,6 +1284,37 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                 }
 
+                static void RefineCaseSelector(IOperation selector, Behavioral.OwnedScalarExpressions.SwitchSection section,
+                    CopyCountFrame selected)
+                {
+                    // A shared default or pattern can enter with a value outside the literal labels.
+                    if (section.HasDefault || section.Labels.Count == 0) return;
+                    while (selector is IParenthesizedOperation group) selector = group.Operand;
+                    ISymbol? symbol = selector switch
+                    {
+                        IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                            Type.SpecialType: SpecialType.System_Int32 } parameter } => parameter,
+                        ILocalReferenceOperation { Local: { RefKind: RefKind.None,
+                            Type.SpecialType: SpecialType.System_Int32 } local } => local,
+                        _ => null
+                    };
+                    if (symbol is null) return;
+                    int minimum = 16, maximum = 0;
+                    foreach (var label in section.Labels)
+                    {
+                        if (label is not ISingleValueCaseClauseOperation
+                            { Value.ConstantValue: { HasValue: true, Value: int value } } || value is < 0 or > 16)
+                            return;
+                        minimum = Math.Min(minimum, value);
+                        maximum = Math.Max(maximum, value);
+                    }
+                    // Keep tighter caller bounds. An inconsistent arm still follows
+                    // the original conservative analysis rather than being dropped.
+                    minimum = Math.Max(minimum, selected.Minimums.GetValueOrDefault(symbol));
+                    maximum = Math.Min(maximum, selected.Maximums.GetValueOrDefault(symbol, 16));
+                    if (minimum <= maximum) selected.Set(symbol, new(minimum, maximum));
+                }
+
                 bool ApplySwitch(Behavioral.OwnedScalarExpressions.LocalSwitch plan,
                     CopyCountFrame values, HashSet<ILocalSymbol> locals, out CopyCountRange? early)
                 {
@@ -1297,6 +1328,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         token.ThrowIfCancellationRequested();
                         if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
                         CopyCountFrame selected = new(values);
+                        // The planner expands goto case into the originating arm.
+                        // Refine only on entry, never at the transferred-to label.
+                        RefineCaseSelector(plan.Selection.Value, section, selected);
                         if (!ApplySection(body, selected, new(locals, SymbolEqualityComparer.Default))) return false;
                         if (!body.CanContinue) continue;
                         if (section.Exit is IBranchOperation { BranchKind: BranchKind.Break })

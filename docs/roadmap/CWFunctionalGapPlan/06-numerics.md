@@ -23,7 +23,7 @@ SourceReviewed и Release CIRCT Backend BuildConfirmed. Адресное исп�
 
 `csharp-hls produce --result-format fixed-point-mul-v1 --fixed-point-profile <bounded-profile> --fixed-point-fraction F --architecture fixed --schedule <json> --schedule-sha256 <sha> --stop-after rtl --clocked-rtl CandidateOnly` использует pinned request, workspace и producer pins. Поддержанные имена заданы в [контракте профилей](../../../src/CircuitWeave.Contracts/FixedPointMultiplyProfiles.cs). Signed16 допускает floor, toward-zero, nearest-ties-positive, nearest-ties-even и ceiling с wrap, а также floor и ceiling с saturate при F=1…15. Отдельный `signed16-q15-floor-saturate` допускает только F=15. Unsigned16 допускает floor, nearest-half-up, nearest-ties-even и ceiling с wrap, а также floor и ceiling с saturate при F=1…16.
 
-Профили требуют ровно два 16-битных аргумента и сохраняют явный порядок стадий, ширину, signedness и режим overflow. Для signed wrap арифметический сдвиг округляет отрицательное значение вниз. Clamp-профили выполняют clamp до усечения. Floating point и DSP требуют отдельных правил и ресурсов. P00 MultiplyWord не задаёт Q-формат.
+Профили требуют ровно два 16-битных аргумента и сохраняют явный порядок стадий, ширину, signedness и режим overflow. Специальный `signed16-q15-floor-saturate` при F=15 проверяет единственный выход за предел 32768 через eq/mux. Общие signed floor/ceiling saturate при F=1…15 проверяют обе границы Int16 через signed comparisons и mux. Unsigned floor/ceiling saturate при F=1…16 проверяют верхнюю границу 65535 через unsigned comparison и mux. Ограничение выполняется до trunc. Floating point и DSP требуют отдельных правил и ресурсов. P00 MultiplyWord не задаёт Q-формат.
 
 Core сверяет точный символ и typed BIR, последовательность операций, типы и константу, затем проверяет отображение на физические FU и forwarding в выданном HWIR. Отчёт `cw.fixed-point-mul-result/v1` содержит pins профиля, расписания и точных HWIR/SV, физические bindings и CandidateOnly. Несовпадение формы, масштаба или ресурса отклоняется.
 
@@ -33,107 +33,43 @@ SourceReviewed. Release CLI BuildConfirmed относится к ревизии 
 
 К штатному `fixed-point-mul-v1` добавить `--fixed-point-vectors <json> --fixed-point-vectors-sha256 <sha>`. Файл `cw.fixed-point-vectors/v1` связывает строки с request, snapshot, schedule input, profile, точными HWIR и RTL SHA. JSON ограничен 16 MiB и 1 100 000 tokens, число строк — 1..65 536.
 
-Replay холодно открывает canonical pinned HWIR для поддержанных fixed-pipeline профилей: signed16/unsigned16 floor-wrap, signed toward-zero, unsigned nearest-half-up, signed nearest-ties-positive, signed nearest-ties-even, signed ceiling-wrap, signed Q15 floor-saturate, signed floor-saturate и signed ceiling-saturate. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped; stall удерживает состояние. Независимый oracle вычисляет product как Int64, делит с остатком к нулю, затем применяет режим округления и signed clamp там, где он задан. Ties-even сравнивает удвоенный модуль остатка с делителем и корректирует частное только дальше половины или на точной половине с нечётным частным. Replay сопоставляет post-edge valid, результат HWIR, oracle и pinned vector, требует полного drain и conservation. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
+Replay холодно открывает canonical pinned HWIR для всех профилей из контракта FixedPointMultiplyProfiles, включая signed и unsigned saturate. Бюджет проверки ограничен 16 777 216 произведением числа HWIR nodes на число строк. Каждая строка задаёт reset, enable, valid, два операнда и ожидаемые valid/result после фронта. Сброшенные транзакции учитываются как dropped, stall удерживает состояние. Независимый oracle вычисляет product как Int64, делит с остатком к нулю, затем применяет режим округления и заданные границы Int16 или UInt16. Ties-even сравнивает удвоенный модуль остатка с делителем и корректирует частное только дальше половины или на точной половине с нечётным частным. Replay сопоставляет post-edge valid, результат HWIR, oracle и pinned vector, требует полного drain и conservation. Выход `cw.fixed-point-inspection/v1` остаётся CandidateOnly.
 
  Для проверки нужны pinned request, HWIR/SV, независимые vectors и schedule/target для штатного replay. Вектор обязан совпасть с HWIR, а HWIR — с независимой моделью. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-point-independent-oracle).
 
-## FG-10/T06 · Signed16 toward-zero wrap v1
-
-Профиль `signed16-toward-zero-wrap` принимает два Int16, вычисляет точное произведение Int32, делит на положительную степень двойки при F=1..15 и сужает результат до Int16 в unchecked. Деление округляет к нулю. BIR вычисляет знаковую маску, формирует поправку и прибавляет её к произведению перед последним сдвигом. Core проверяет типы, зависимости и привязку операций к физическим FU.
-
-DivRem oracle проверяет округление отрицательного неполного произведения к нулю. Общие правила pins и статусы приёмки приведены в разделах replay и CIRCT. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--signed16-toward-zero-wrap).
-
-
-## FG-10 · unsigned16 nearest-half-up wrap
+## FG-10/T06 · Формы округления и насыщения
 
 <a id="fg-10--unsigned16-nearest-half-up-wrap"></a>
+<a id="fg-10t06--signed16-nearest-ties-even-wrap"></a>
+<a id="fg-10--signed16-ceiling-wrap"></a>
+<a id="fg-10--signed-q15-floor-saturate"></a>
+<a id="fg-10--signed16-floor-saturate"></a>
+<a id="fg-10--unsigned16-nearest-ties-even-wrap"></a>
+<a id="fg-10--unsigned16-floor-saturate"></a>
+<a id="fg-10--unsigned16-ceiling-wrap"></a>
+<a id="fg-10t06--unsigned16-ceiling-saturate"></a>
+<a id="fg-10t06--signed16-ceiling-saturate"></a>
+<a id="fg-10t06--signed16-toward-zero-wrap-v1"></a>
+<a id="fg-10--signed16-nearest-ties-positive-wrap"></a>
+<a id="fg-10--signed16-q15-floor-saturate"></a>
+<a id="fg-10t06--unsigned16-floor-saturate"></a>
+<a id="fg-10t06--unsigned16-ceiling-wrap"></a>
 
-Профиль `unsigned16-nearest-half-up-wrap` принимает два UInt16 и F=1..16. BIR расширяет операнды до UInt32, умножает, прибавляет `1u << (F - 1)`, сдвигает вправо на F и сужает результат с wrap. Для всех входов промежуточное значение помещается в UInt32: 65535² + 2¹⁵ = 4,294,868,993, что меньше UInt32.MaxValue. Admission проверяет точный Add:uint, constant bias и порядок операций до и после физического размещения. Независимая модель replay вычисляет произведение и bias в UInt64.
+Все строки используют проверку exact typed BIR, SSA, HWIR и FU из общего профиля. Операнды расширяются до Int32 или UInt32 перед умножением. Независимый эталон вычисляет Int64 product и DivRem, применяет округление и проверяет wrap или clamp. Векторы должны охватывать крайние F, точную кратность, остатки по обе стороны порога, переполнение результата, stall, reset и drain.
 
-SourceReviewed. Сборка этого профиля и функциональная приёмка остаются NotRun. Kernel owner предоставляет точный request, CLR oracle и ожидания, target owner — pinned schedule. Проверить half-up ties на raw (1,1) и (3,1) при F=1, F=16 maximum, wrap, stalls, reset и back-to-back. Неверный bias, пропущенный add и смешанные signedness должны отказать. [Очередь](../../TEST_TODO.md#fg-10--unsigned16-nearest-half-up-wrap)
+| Профили | Аппаратная форма и различающий вектор |
+|---|---|
+| `signed16-toward-zero-wrap` | Перед ASHR на F прибавляется поправка `(product >> 31) & (2^F−1)`. Проверить отрицательное неделимое произведение. [Очередь](../../TEST_TODO.md#fg-10t06--signed16-toward-zero-wrap) |
+| `unsigned16-nearest-half-up-wrap`, `signed16-nearest-ties-positive-wrap` | Bias `2^(F−1)` до сдвига, затем wrap. Проверить точную половину. Signed ties выбирают большее целое, например −1,5 → −1. [Unsigned](../../TEST_TODO.md#fg-10--unsigned16-nearest-half-up-wrap) · [Signed](../../TEST_TODO.md#fg-10--signed16-nearest-ties-positive-wrap) |
+| `signed16-nearest-ties-even-wrap`, `unsigned16-nearest-ties-even-wrap` | Два сдвига на F, поправка `(product >> F) & 1` и bias `2^(F−1)−1`. Проверить половину с чётным и нечётным частным, соседние остатки и крайние операнды. [Signed](../../TEST_TODO.md#fg-10t06--signed16-nearest-ties-even-wrap) · [Unsigned](../../TEST_TODO.md#fg-10--unsigned16-nearest-ties-even-wrap) |
+| `signed16-ceiling-wrap`, `unsigned16-ceiling-wrap` | Bias `2^F−1` до сдвига, затем wrap. Проверить ненулевой остаток, максимум biased sum и границу wrap. [Signed](../../TEST_TODO.md#fg-10--signed16-ceiling-wrap) · [Unsigned](../../TEST_TODO.md#fg-10--unsigned16-ceiling-wrap) |
+| `signed16-floor-saturate`, `unsigned16-floor-saturate` | Сдвиг без bias и clamp до trunc. Signed проверяет обе границы Int16, unsigned — максимум UInt16. Проверить значения рядом с пределами, включая отрицательный остаток signed. [Signed](../../TEST_TODO.md#fg-10--signed16-floor-saturate) · [Unsigned](../../TEST_TODO.md#fg-10--unsigned16-floor-saturate) |
+| `signed16-q15-floor-saturate` | F=15, eq/mux для единственного случая насыщения `(−32768, −32768)`. Проверить этот случай и соседние значения. [Очередь](../../TEST_TODO.md#fg-10--signed-q15-floor-saturate) |
+| `signed16-ceiling-saturate`, `unsigned16-ceiling-saturate` | Bias `2^F−1`, сдвиг, signed clamp с обеих сторон или unsigned clamp сверху, затем trunc. Проверить точное частное и результат, выходящий за диапазон. [Signed](../../TEST_TODO.md#fg-10t06--signed16-ceiling-saturate) · [Unsigned](../../TEST_TODO.md#fg-10t06--unsigned16-ceiling-saturate) |
+
 ## FG-10 · Retirement при инспекции
 
-Штатная инспекция `fixed-point-mul-v1` выдаёт `Matched` после полного drain при наличии хотя бы одной завершённой транзакции. Векторы с одним сбросом, остановками или сбросом всех принятых транзакций отклоняются с `FG10-FIXED-REPLAY`. Обычный HWIR replay сохраняет подсчёт dropped и допускает такие последовательности для самостоятельного использования.
-
-SourceReviewed, адресная проверка NotRun. Владелец kernel предоставляет независимые векторы, включая отрицательное неделимое произведение для проверки signed rounding. [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10--fixed-point-replay-retirement).
-
-## FG-10 · signed16 nearest ties positive wrap
-
-Профиль `signed16-nearest-ties-positive-wrap` принимает два Int16 и F=1…15. Умножение и прибавление константы `1 << (F - 1)` выполняются в Int32. Максимальная сумма 2³⁰ + 2¹⁴ помещается в Int32. Затем следуют арифметический сдвиг на F и unchecked сужение до Int16. При равном расстоянии выбирается большее целое, например −1,5 даёт −1.
-
-Независимый replay использует Int64 и деление с остатком. Для положительного остатка порог половины включён, для отрицательного требуется строгое превышение половины по модулю. Проверяются stall, reset и retirement.  Владелец kernel передаёт закреплённые request и CLR-векторы, владелец цели — расписание, Host/Linux — захват RTL. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-nearest-ties-positive-wrap)
-
-<a id="fg-10t06--signed16-nearest-ties-even-wrap"></a>
-
-## FG-10/T06 · signed16 nearest ties even wrap
-
-Профиль `signed16-nearest-ties-even-wrap` принимает два Int16 и F=1…15. Девять typed операций расширяют оба операнда до Int32, выполняют signed multiply, вычисляют floor quotient `q = product >> F`, извлекают `parity = q & 1`, прибавляют к продукту bias `(1 << (F−1)) − 1` и parity, затем выполняют финальный arithmetic shift на F и unchecked truncate до Int16. Точный HWIR matcher закрепляет обе widenings, multiply, wiring floor-q shift, parity AND с typed Int32 constant `1`, product+bias и последующее сложение parity, final shift и truncate. Он сверяет typed Int32 constants для обоих shift counts F, bias и parity mask, а также отсутствие дополнительных operands/constants. Bias и parity adjustment остаются в пределах Int32 для всего диапазона Int16.
-
-Независимый Int64 oracle использует DivRem к нулю и сравнивает `2 * abs(remainder)` с `2^F`. При значении больше половины частное корректируется по знаку продукта, на точной половине — только если частное нечётное. Результат затем unchecked оборачивается в Int16. SourceReviewed, Release CLI BuildConfirmed, acceptance и RTL capture NotRun. Kernel owner передаёт pinned request и независимые CLR vectors, владелец цели — schedule, Host/Linux — captures. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Matcher](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--signed16-nearest-ties-even-wrap)
-
-<a id="fg-10--signed16-ceiling-wrap"></a>
-
-## FG-10 · signed16 ceiling wrap
-
-`signed16-ceiling-wrap` принимает два Int16 и F=1…15. BIR расширяет операнды до Int32, вычисляет произведение, прибавляет `(1 << F) - 1`, выполняет арифметический сдвиг вправо на F и unchecked сужение до Int16. Максимальная сумма помещается в Int32. Admission сверяет типы, точный bias и порядок операций до и после размещения.
-
-Независимый Int64 oracle использует DivRem и увеличивает частное только при положительном остатке. Для отрицательного остатка частное, округлённое к нулю, уже равно ceiling.  Kernel owner предоставляет pinned request и независимые CLR-векторы, владелец цели — schedule, Host/Linux — RTL captures. Проверить отрицательные и положительные остатки, точное деление, wrap, stall и reset. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-ceiling-wrap)
-
-<a id="fg-10--signed-q15-floor-saturate"></a>
-
-## FG-10 · signed16 Q15 floor saturate
-
-Профиль `signed16-q15-floor-saturate` допускает только F=15. Семь typed операций включают два расширения Int16 до Int32, multiply, arithmetic shift, сравнение частного с 32768, select 32767 или частного и truncate до Int16. HWIR admission проверяет точные eq/mux, типы и связи. Единственная пара, требующая saturation, — (−32768, −32768). CLI сообщает `Saturate`.
-
-Int64 oracle проверяет floor через DivRem и clamp до Int16. Граничные случаи включают исключительную пару, соседние значения и отрицательные остатки. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed-q15-floor-saturate)
-
-<a id="fg-10--signed16-floor-saturate"></a>
-
-## FG-10 · signed16 floor saturate
-
-`signed16-floor-saturate` допускает F=1…15. Девять typed операций расширяют оба Int16 до Int32, вычисляют произведение и арифметический сдвиг на F, затем выполняют signed comparison и select для нижней границы, signed comparison и select для верхней границы и truncate до Int16. Границы берутся из объявленных Int32 constants −32768 и 32767. HWIR проверяет типы и связи, сравнивая значения битов даже при разных ID констант. Специализированный Q15 профиль сохраняется отдельно. CLI сообщает `Saturate`.
-
-Int64 oracle проверяет floor через DivRem и clamp до Int16. Граничные случаи включают F=1…15, пределы clamp и отрицательные остатки. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--signed16-floor-saturate)
-
-<a id="fg-10--unsigned16-nearest-ties-even-wrap"></a>
-
-## FG-10 · unsigned16 nearest ties even wrap
-
-`unsigned16-nearest-ties-even-wrap` принимает два `ushort` и F=1…16. Девять typed операций в порядке SSA включают два расширения до `uint`, multiply, логический сдвиг произведения на F, выделение чётности частного через `& 1u`, прибавление к произведению bias `2^(F−1)−1`, прибавление чётности, логический сдвиг суммы на F и unchecked сужение до `ushort`. Максимальная сумма `65535² + 32768` помещается в UInt32. Admission сверяет точные типы, связи, обе константы сдвига, маску и bias в BIR и HWIR. Физическая проверка учитывает только подтверждённое forwarding. Другие формы и масштабы вне диапазона отклоняются.
-
-Независимый Int64 replay использует DivRem, сравнивает удвоенный остаток с делителем и увеличивает частное при превышении половины или нечётном частном на точной половине. Результат сужается с wrap. Проверяются post-edge valid и данные, reset, enable, stall и завершение транзакций.  Kernel owner предоставляет pinned request и независимые CLR-векторы, target owner — расписание, Host/Linux — RTL captures. Проверить F=1 и F=16, точную половину с чётным и нечётным частным, соседние остатки и максимальные операнды. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--unsigned16-nearest-ties-even-wrap)
-
-<a id="fg-10--unsigned16-floor-saturate"></a>
-
-## FG-10/T06 · unsigned16 floor saturate
-
-`unsigned16-floor-saturate` допускает F=1…16. Семь typed операций выполняют два zext UInt16 до UInt32, точное произведение, логический сдвиг на F, unsigned comparison, select и truncate до UInt16. В HWIR сравнение с максимумом использует `lt_unsigned` с обратным порядком операндов, затем `mux` выбирает 65535 или сдвинутое значение. Проверяются точные типы, константы, связи и размещение FU. CLI сообщает `Saturate`.
-
-Независимый Int64 oracle вычисляет произведение и частное через DivRem, ограничивает частное пределами UInt16 и только затем сужает его.  Kernel owner передаёт pinned request и независимые CLR-векторы, владелец цели — schedule, Host/Linux — захваты и pins. Проверить границу 65535, насыщение, F=1 и F=16, stall и reset. Подмена порядка сравнения, signedness или входа mux должна отказать. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--unsigned16-floor-saturate)
-
-<a id="fg-10--unsigned16-ceiling-wrap"></a>
-
-## FG-10/T06 · unsigned16 ceiling wrap
-
-`unsigned16-ceiling-wrap` допускает F=1…16 и exact source `unchecked((ushort)((((uint)a * (uint)b) + U32BiasLiteral) >> FInt32Literal))`, где bias равен `2^F−1`. В худшем случае при F=16 `65535² + 65535 = 4,294,901,760`, что ниже `UInt32.MaxValue`; UInt32 product и biased sum не переполняются. Профиль использует существующий exact six-operation matcher и physical check: zext, zext, mul, add, lshr, trunc с заданными типами, constants, SSA edges и FU reservations. CLI сообщает `Ceiling`/`Wrap`.
-
-Независимый DivRem oracle увеличивает quotient только при положительном remainder, затем применяет UInt16 wrap.  Kernel owner предоставляет pinned request и CLR vectors, target owner — pinned schedule, Host/Linux — точные RTL captures и tool pins. Следующий результат — F=1…16, точная кратность и ненулевой остаток, максимум biased sum, wrap boundary, stall/reset/drain. [Profile](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Queue](../../TEST_TODO.md#fg-10--unsigned16-ceiling-wrap).
-
-<a id="fg-10t06--unsigned16-ceiling-saturate"></a>
-
-## FG-10/T06 · unsigned16 ceiling saturate
-
-`unsigned16-ceiling-saturate` допускает F=1…16. Восемь typed BIR операций включают два UInt16→UInt32 zext, mul, UInt32 add с bias `2^F−1`, logical shift на F, unsigned comparison, select и truncate. Clamp выбирает 65535 при превышении UInt16.MaxValue. Промежуточная сумма не переполняет UInt32.
-
-Независимый DivRem oracle увеличивает quotient при положительном остатке и ограничивает результат до 65535. Профиль использует обычные MLIR/SV/pair пути с отдельными pins. SourceReviewed, Release CLI BuildConfirmed, acceptance NotRun. [Очередь](../../TEST_TODO.md#fg-10t06--unsigned16-ceiling-saturate).
-
-<a id="fg-10t06--signed16-ceiling-saturate"></a>
-
-## FG-10/T06 · signed16 ceiling saturate
-
-`signed16-ceiling-saturate` допускает F=1…15. Typed BIR сохраняет signed Int32 product, добавляет bias `2^F−1`, выполняет ASHR на F, затем применяет обе границы Int16 (`−32768` и `32767`) до truncate. Clamp до усечения обязателен: переполнение результата нельзя скрыть wrap-сужением. Форма, типы, bias, SSA-порядок и назначение FU проверяются штатным профилем.
-
-Профиль проходит обычные fixed-point и CIRCT MLIR/SV/pair пути с их существующими pins и reader checks. SourceReviewed; acceptance NotRun. Следующий результат — независимые Int64/DivRem ожидания и точные captures от владельцев kernel, target и Host/Linux. [Очередь](../../TEST_TODO.md#fg-10t06--signed16-ceiling-saturate).
+`fixed-point-mul-v1` выдаёт `Matched` после полного drain с хотя бы одной завершённой транзакцией. Сценарий без retirement отклоняется с `FG10-FIXED-REPLAY`. Самостоятельный HWIR replay допускает такой сценарий для проверки dropped и conservation. [Очередь](../../TEST_TODO.md#fg-10--fixed-point-replay-retirement)
 
 <a id="fg-10t06--fixed-point-circt-mlir-v1"></a>
 
@@ -155,7 +91,7 @@ Int64 oracle проверяет floor через DivRem и clamp до Int16. Г�
 
 ## FG-10/T06 · Fixed-point CIRCT pair v1
 
-`fixed-point-circt-pair-v1` requires the checked fixed-point CIRCT SV receipt and raw SHA. The pair export binds the exact profile, vectors, canonical HWIR, native RTL, MLIR, CIRCT SV and source replay context; the reader replays the numeric model and regenerates native RTL/MLIR before preparing standard `prepare-clocked-parity` inputs. The shared clocked contract requires 5…4096 rising edges, low sample output hold from previous Q, high sample expected output, and reset/enable/stall coverage. The approved Host SDK produces the standard audited paired receipt, and `reopen-clocked-parity` reopens it cold. Legacy `inspect-clocked-parity` refuses numeric pair exports.
+`fixed-point-circt-pair-v1` requires the checked fixed-point CIRCT SV receipt and raw SHA. The pair export binds the exact profile, vectors, canonical HWIR, native RTL, MLIR, CIRCT SV and source replay context; the reader replays the numeric model and regenerates native RTL/MLIR before preparing standard `prepare-clocked-parity` inputs. The shared clocked contract requires 5…4096 rising edges, low sample output hold from previous Q, high sample expected output, and reset/enable/stall coverage. The approved Host SDK produces the standard audited paired receipt for cold `reopen-clocked-parity`.
 
  Runtime and cold execution remain NotRun. Next result is two independently captured native/CIRCT runs, audited receipt and cold reopen with mutations of profile/native/CIRCT/HWIR/MLIR pins. [Pair reader](../../../src/CircuitWeave.Cli/FixedPointParity.cs) · [Clocked commands](../../../src/CircuitWeave.Cli/ClockedParityCommand.cs) · [Queue](../../TEST_TODO.md#fg-10t06--fixed-point-circt-pair-v1).
 
@@ -175,7 +111,13 @@ Int64 oracle проверяет floor через DivRem и clamp до Int16. Г�
 
 ### FG-10/T06 · Fixed replay shift scale
 
-Общий replay сверяет точные signed/unsigned hardware shift kinds и 32-bit shift constant до аппаратной маски: обычный профиль — `F`, ties-even — `F/F`, signed toward-zero — `F/31`. Финальный сдвиг на 31 должен брать widened product непосредственно через signedness adapter. Константа допускается как raw `UInt32` либо typed bitcast из `Int32`; forwarding проверяется по существующим правилам. Несовпадение даёт `FG10-FIXED-REPLAY`. SourceReviewed, Release CLI BuildConfirmed (3950 warnings, 0 errors), runtime/paired exchange NotRun. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-replay-shift-scale)
+Общий replay сверяет точные signed/unsigned hardware shift kinds и 32-bit shift constant до аппаратной маски. Обычный профиль использует `F`, ties-even — `F/F`, signed toward-zero — `F/31`. Сдвиг извлечения знака на 31 берёт widened product непосредственно через signedness adapter. Константа допускается как raw `UInt32` либо typed bitcast из `Int32`, forwarding проверяется по существующим правилам.
+
+Для floor проверяется прямой widened product. Для ceiling и nearest-half-up/ties-positive проверяется exact typed `product + bias` перед сдвигом, включая signed adapter. Bias равен `2^F−1` для ceiling и `2^(F−1)` для nearest. Несовпадение даёт `FG10-FIXED-REPLAY` до сравнения строк. SourceReviewed, Release CLI BuildConfirmed (3950 warnings, 0 errors), acceptance/cold/RTL NotRun. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10t06--fixed-replay-shift-scale) · [Product и bias](../../TEST_TODO.md#fg-10t06--fixed-replay-rounding-bias).
+
+Профили toward-zero и ties-even проверяются от trunc через final shift `F`, typed adapter, sum и ordered AND correction. Toward-zero извлекает знак widened product сдвигом на 31, маскирует `2^F−1` и добавляет correction к product. Ties-even извлекает частное сдвигом product на `F`, использует mask 1 и добавляет parity к product с bias `2^(F−1)−1`. Signed adapters проверяются через forwarding. Несовпадение даёт `FG10-FIXED-REPLAY`. SourceReviewed, acceptance/cold/RTL NotRun. [Correction lineage](../../TEST_TODO.md#fg-10t06--fixed-replay-correction-lineage).
+
+Clamp lineage проверяется от trunc. Q15 сравнивает shifted с 32768 и выбирает 32767 либо исходное значение. Общий signed clamp проверяет верхний mux по `32767 < lowerClamp`, затем нижний mux по `shifted < −32768`. Unsigned проверяет верхний mux по `65535 < shifted`. Signed отрицательная граница сверяется по raw bits. Wrap-профили связывают trunc непосредственно с final shift. Несовпадение даёт `FG10-FIXED-REPLAY` до сравнения строк. SourceReviewed, Release CLI BuildConfirmed (3950 warnings, 0 errors), acceptance/cold/RTL NotRun. [Clamp lineage](../../TEST_TODO.md#fg-10t06--fixed-replay-clamp-lineage).
 
 <a id="fg-10t06--fixed-pair-canonical-profile"></a>
 

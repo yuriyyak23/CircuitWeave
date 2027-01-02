@@ -104,25 +104,33 @@ internal static class FixedCompositionMapping
         // A Select introduced by allocation has a physical reservation but
         // no source operation. Its existing conditional-unit row owns it.
         var dependences = report.Dependencies.ToLookup(edge => (edge.ProducerId, edge.ConsumerId));
+        HashSet<string> conditionalResults = new(StringComparer.Ordinal);
+        HashSet<string> derivedRoutes = new(StringComparer.Ordinal);
         foreach (ConditionalUnitBinding unit in report.ConditionalUnits)
         {
-            if (unit.Operands.IsEmpty) continue;
-            if (!logical.TryGetValue(unit.ResultValue, out var combined) ||
+            if (unit is null || unit.Operands.IsDefault || string.IsNullOrWhiteSpace(unit.ResultValue) ||
+                !conditionalResults.Add(unit.ResultValue) ||
+                !logical.TryGetValue(unit.ResultValue, out var combined) ||
                 !mappedOperations.Contains(combined.OperationId) || combined.Unit.ResourceId != unit.ResourceId ||
-                combined.Unit.ResultLatency != unit.ResultLatencyCycles)
-                throw new InvalidDataException("Missing certified conditional result for operand routes.");
+                combined.Unit.ResultLatency != unit.ResultLatencyCycles || combined.Unit.Capacity != unit.Capacity ||
+                combined.Unit.Occupancy != unit.OccupancyCycles || combined.Unit.IssueInterval != unit.IssueIntervalCycles)
+                throw new InvalidDataException("Conditional result differs from the certified functional unit reservation.");
             HashSet<int> slots = [];
             foreach (ConditionalOperandBinding operand in unit.Operands)
             {
-                if (operand.Slot is < 0 or > 1 || !slots.Add(operand.Slot) ||
+                if (operand is null || operand.Slot is < 0 or > 1 || !slots.Add(operand.Slot) ||
+                    string.IsNullOrWhiteSpace(operand.InputMux) ||
                     !logical.TryGetValue(operand.InputMux, out var route) || !IsOperandSelect(route.Signature) ||
-                    dependences[(route.OperationId, combined.OperationId)].Count(edge =>
-                        edge.Kind == ScheduleDependenceKind.Value && edge.IterationDistance == 0 &&
-                        edge.MinimumSeparationCycles == route.Unit.ResultLatency) != 1 ||
-                    route.ReadyCycle > combined.Issue.StartCycle || !mappedOperations.Add(route.OperationId))
+                    dependences[(route.OperationId, combined.OperationId)]
+                        .Where(edge => edge.Kind == ScheduleDependenceKind.Value).Take(2).ToArray()
+                        is not [{ IterationDistance: 0 } edge] ||
+                    edge.MinimumSeparationCycles != route.Unit.ResultLatency ||
+                    route.ReadyCycle > combined.Issue.StartCycle || mappedOperations.Contains(route.OperationId) ||
+                    !derivedRoutes.Add(route.OperationId))
                     throw new InvalidDataException("Conditional operand route differs from the certified Select and value dependence.");
             }
         }
+        mappedOperations.UnionWith(derivedRoutes);
 
         static bool IsOperandSelect(string signature)
         {

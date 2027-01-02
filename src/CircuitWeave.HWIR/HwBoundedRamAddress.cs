@@ -64,7 +64,7 @@ public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string
 
                     // BIR stores the offset as raw Int32 bits. The inner mask
                     // bounds the input to [0, innerMask] before the addition.
-                    int delta = unchecked((int)(uint)offset);
+                    int delta = unchecked((int)offset);
                     if (delta == 0 || (long)delta + (int)innerMask > int.MaxValue) return false;
                 }
             }
@@ -75,7 +75,7 @@ public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string
         }
 
         bool ReadAddressOperation(string signal, string opcode, out string input,
-            out string bits, out BigInteger constantValue)
+            out string bits, out uint constantValue)
         {
             input = bits = "";
             constantValue = default;
@@ -94,13 +94,13 @@ public sealed record HwBoundedRamAddress(string Port, string? OffsetBits, string
             return true;
         }
 
-        bool TryConstant(string id, out BigInteger value)
+        bool TryConstant(string id, out uint value)
         {
             value = default;
             if (!constants.TryGetValue(id, out HwConstantNode? constant) || constant.Type != S32 ||
                 constant.BitPattern is not { Length: 32 } || constant.BitPattern.Any(c => c is not ('0' or '1')))
                 return false;
-            return BigInteger.TryParse(constant.BitPattern, NumberStyles.BinaryNumber,
+            return uint.TryParse(constant.BitPattern, NumberStyles.BinaryNumber,
                 CultureInfo.InvariantCulture, out value);
         }
 

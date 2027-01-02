@@ -17,14 +17,37 @@ internal static partial class CpuWindowInspectCommand
         ReadRuntimeFiles(IReadOnlyDictionary<string, string> options, CancellationToken token)
     {
         const int fileLimit = 256 * 1024;
-        var stateBytes = ReadPinnedJson(options["--runtime-state"], options["--runtime-state-sha256"], fileLimit, token);
-        var traceBytes = ReadPinnedJson(options["--step-trace"], options["--step-trace-sha256"], fileLimit, token);
-        var initial = JsonSerializer.Deserialize<CpuWindowRuntimeStateInput>(stateBytes, RuntimePinOptions) ??
-            throw new InvalidDataException("Expected CPU runtime state input.");
-        var trace = JsonSerializer.Deserialize<CpuWindowRuntimeTraceInput>(traceBytes, RuntimePinOptions) ??
-            throw new InvalidDataException("Expected independent CPU step trace.");
+        T Read<T>(string option) where T : class
+        {
+            byte[] bytes = ReadRuntimePinnedFile(options, option, fileLimit, "FG-CPU-WINDOW-RUNTIME-PINS", token);
+            try
+            {
+                return JsonSerializer.Deserialize<T>(bytes, RuntimePinOptions) ??
+                    throw new JsonException("Missing runtime evidence.");
+            }
+            catch (JsonException ex)
+            {
+                throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-FORMAT", $"{option}: {ex.Message}");
+            }
+        }
+        var initial = Read<CpuWindowRuntimeStateInput>("--runtime-state");
+        var trace = Read<CpuWindowRuntimeTraceInput>("--step-trace");
         token.ThrowIfCancellationRequested();
         return (initial, trace);
+    }
+
+    private static byte[] ReadRuntimePinnedFile(IReadOnlyDictionary<string, string> options, string option,
+        int limit, string code, CancellationToken token)
+    {
+        try
+        {
+            return ReadPinnedJson(options[option], options[option + "-sha256"], limit, token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            throw new VerificationRefusal(code, $"{option}: {ex.Message}");
+        }
     }
 
     internal static object CheckCaptureEvidence(CpuWindowCapturedInput input, IReadOnlyDictionary<string, string> options,
@@ -98,18 +121,20 @@ internal static partial class CpuWindowInspectCommand
             {
                 string receiptSha = options["--runtime-receipt-sha256"];
                 string contextSha = options["--runtime-context-sha256"];
-                var receipt = ReadPinnedJson(options["--runtime-receipt"], receiptSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
-                var context = ReadPinnedJson(options["--runtime-context"], contextSha, CpuWindowRuntimeReceipt.MaximumBytes, token);
+                var receipt = ReadRuntimePinnedFile(options, "--runtime-receipt", CpuWindowRuntimeReceipt.MaximumBytes,
+                    "FG-CPU-WINDOW-RUNTIME-RECEIPT-PIN", token);
+                var context = ReadRuntimePinnedFile(options, "--runtime-context", CpuWindowRuntimeReceipt.MaximumBytes,
+                    "FG-CPU-WINDOW-RUNTIME-RECEIPT-PIN", token);
                 var deadline = CpuWindowRuntimeReceipt.Verify(receipt, receiptSha, context, contextSha, expectedCheckpoint,
                     options["--runtime-state-sha256"], options["--step-trace-sha256"], options["--rtl-capture-sha256"],
                     retentionReportSha, DateTimeOffset.UtcNow);
                 verifiedReceipt = (receipt, receiptSha, contextSha, deadline);
             }
 
+            var (initial, trace) = ReadRuntimeFiles(options, token);
             string root = HardwareBuildSessionFactory.RequireCanonicalDirectory(options["--stage-root"]);
             var store = new CompilerStageStore(root);
             var snapshot = CSharpHlsCompileService.OpenScheduledCpuWindowCheckpoint(store, address, pins, out var graph, token);
-            var (initial, trace) = ReadRuntimeFiles(options, token);
             token.ThrowIfCancellationRequested();
             int Compare(System.Collections.Immutable.ImmutableArray<CpuWindowFrame> frames) =>
                 CpuWindowRuntimeEvidence.Compare(pins.AttemptId, pins.RequestSha256, pins.SnapshotSha256,

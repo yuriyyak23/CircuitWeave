@@ -9,15 +9,18 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed class TransactionBoundaryMemoryProjection
 {
     private readonly TransactionFsmBir bir;
+    private readonly IReadOnlyDictionary<IInvocationOperation, CopyBounds> copyBounds;
     private readonly SortedDictionary<string, string> pinnedSources;
     private readonly Dictionary<IParameterSymbol, Region> regions = new(SymbolEqualityComparer.Default);
     private readonly List<BehavioralMemoryOperation> operations = [];
     private string? blockId;
     internal TransactionInvocationPath Invocation { get; } = new();
 
-    internal TransactionBoundaryMemoryProjection(TransactionFsmBir bir, SortedDictionary<string, string> pinnedSources)
+    internal TransactionBoundaryMemoryProjection(TransactionFsmBir bir, SortedDictionary<string, string> pinnedSources,
+        IReadOnlyDictionary<IInvocationOperation, CopyBounds> copyBounds)
     {
         this.bir = bir;
+        this.copyBounds = copyBounds;
         this.pinnedSources = pinnedSources;
         foreach (TransactionMemoryRegion? region in bir.Regions.OrderBy(r => r.Parameter.Ordinal))
         {
@@ -84,11 +87,17 @@ internal sealed class TransactionBoundaryMemoryProjection
         HwMemoryAccessV1 access = block.Accesses[sequence];
         if (copyLane is int lane && exactOffset is null)
         {
-            if (lane < 0 || lane > sequence) throw new InvalidDataException("Invalid Array.Copy lane.");
+            if (lane < 0 || lane > sequence || element is not IInvocationOperation call ||
+                !copyBounds.TryGetValue(call, out var bounds) || lane >= bounds.Maximum)
+                throw new InvalidDataException("Invalid Array.Copy lane.");
+            CopyTail? tail = kind == HwMemoryAccessKind.Read ? bounds.Source : bounds.Destination;
             HwMemoryAccessV1 first = block.Accesses[sequence - lane];
+            if (tail is { } window && (!conditionalCopyAccess || window.Depth != region.Source.InitialBytes.Length ||
+                first.Offset != 0 || first.Length != window.Length(0)))
+                throw new InvalidDataException("Array.Copy tail requires a matching guarded bank range.");
             if (first.Id != Invocation.AccessId(region.Source.Report.SymbolDigest!, blockId, sequence - lane, element) ||
                 first.Kind != kind || first.ViewId != access.ViewId || access.Length == 0 ||
-                access.Length != first.Length || access.Offset < first.Offset ||
+                access.Length != (tail?.Length(lane) ?? first.Length) || access.Offset < first.Offset ||
                 access.Offset - first.Offset != (ulong)lane)
                 throw new InvalidDataException("Array.Copy lane differs from its source memory range.");
         }

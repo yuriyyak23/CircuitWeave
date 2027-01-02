@@ -10,7 +10,7 @@ Core принимает закреплённый запрос и snapshot, пр�
 
 ## Реестр межрепозиторных переходов
 
-Core владеет producer и wire schema. HardwareBridge владеет capture и чтением поддержанных экспортов. Host предоставляет независимый attempt context и custody. Studio Contracts проверяет формат и возвращает CandidateOnly либо отказ. Подключение соответствующего UIv2 consumer подтверждается для каждого профиля отдельно. Переходы фиксируются по версии в [handoff Core/HB](../RepairPlan/handoff-core-hb.md) и [handoff Studio](../RepairPlan/handoff-studio.md), со статусами `Proposed → ReaderReady → WriterReady → Integrated`.
+Studio Contracts проверяет формат и возвращает CandidateOnly либо отказ. Подключение каждого потребителя Integration/UIv2 подтверждается отдельно. Версию и состояние передачи ведут в [handoff Core/HB](../RepairPlan/handoff-core-hb.md) и [handoff Studio](../RepairPlan/handoff-studio.md).
 
 | FG | Потребитель Studio Integration/UIv2 |
 |---|---|
@@ -25,9 +25,13 @@ Core владеет producer и wire schema. HardwareBridge владеет captu
 
 ## NOP ReaderReady · `cw.nop-reader-ready/v1`
 
-Core содержит strict canonical producer codec с typed refusal. HB reader требует caller-held expected context и проверяет source path→SHA. Studio Contracts boundary проверяет внешние pins, если они переданы; без полного independently pinned context сохраняет прежний CandidateOnly путь. Оба сохраняют capability flags выключенными. Studio Integration предоставляет `ReadNopReaderReadyCandidate`, но scoped поиск не нашёл его потребителя в UIv2 или ToolProviders.
+Core создаёт facade через `TryCreateNopReaderReadyFacadeV1` и экспортирует его через `NopReaderReadyExportCodecV1.TryExport`. HB `NopReaderReadyExportReaderV1.TryRead` требует caller-held context и проверяет source path→SHA. Studio Contracts `StudioNopReaderReadyExportBoundaryV1.TryRead` проверяет независимые pins; отсутствие обоих digest-входов допускает прежний CandidateOnly просмотр, частичный набор отклоняется. Integration предоставляет `ReadNopReaderReadyCandidate`. Capability flags выключены. JSON UTF-8 camelCase, глубина 16, до 96 МиБ и до 3 source pins по 1–16 МиБ.
 
-Текущий handoff ограничивает Core/HB состояние исходниками и локальными проверками. Studio `ReaderReady` относится к bounded consumer seam. Совместный export→HB→Studio обмен не предъявлен, поэтому `WriterReady` и `Integrated` не подтверждены. Не хватает approved F00 facade/dependency для UIv2, Host independently held same-`AttemptId` context с owner/custody и точными artifact pins, а также реальных export bytes. До их появления кандидат остаётся `CandidateOnly`, публикация и capability не включаются. Подробные записи и владельцы находятся в [handoff Core/HB](../RepairPlan/handoff-core-hb.md) и [handoff Studio](../RepairPlan/handoff-studio.md).
+Для `CWFG-C1-F00-WIRE` C2 Studio Contracts и Integration имеют `ReaderReady` по исходникам, Core — `WriterReady` по исходникам после reader. HB проверяет canonical bytes и custody по внешним pins. Совместный export→HB→Studio обмен и `Integrated` остаются NotRun. Host предоставляет independently held same-`AttemptId` context с owner/custody/lease и точными artifact pins, deployment — approved DLL/runtime и независимые pins. UIv2 consumer и публикация ждут принятого результата. Кандидат остаётся `CandidateOnly`. [Core/HB](../RepairPlan/handoff-core-hb.md) · [Studio](../RepairPlan/handoff-studio.md).
+
+<a id="f00--core-frozen-reader-context"></a>
+
+Core codec копирует envelope один раз для preflight, разбора и проверки повторной сериализацией. Expected context ограничен 1–3 путями и 1–16 МиБ на файл до копирования; неверный набор даёт `FG03-NOP-EXPECTED`. Null source pin при записи отклоняется. Wire не меняется. SourceReviewed, Release CLI BuildConfirmed, обмен NotRun. [Очередь](../../TEST_TODO.md#f00--core-frozen-reader-context).
 
 <a id="f00--hb-frozen-reader-input"></a>
 
@@ -37,7 +41,7 @@ HB public reader и локальный store capture копируют исход
 
 ## Чтение наблюдений CPU
 
-`inspect-cpu-runtime` холодно проверяет закреплённый checkpoint и независимые state/trace; дополнительные RTL capture и retention report имеют собственные pins. Локальный результат остаётся `CandidateOnly`. Ни source capture из HB, ни Runtime receipt без внешнего контекста не создают Host custody. Текущая проверка публикации требует receipt/context одной попытки и повторного чтения; внешний обмен и право публикации не подтверждены. [Очередь runtime evidence](../../TEST_TODO.md#c610--whole-cpu--runtime-evidence)
+`inspect-cpu-runtime` локально проверяет pinned checkpoint, independent state/trace и, при наличии, RTL capture/retention report. Результат — `CandidateOnly`; receipt сам по себе не подтверждает Host custody или authority. T34/RW52 admission и недостающий same-attempt bundle описаны ниже. [Очередь runtime evidence](../../TEST_TODO.md#c610--whole-cpu--runtime-evidence)
 
 ## Подготовка и custody RTL
 
@@ -47,14 +51,20 @@ HB public reader и локальный store capture копируют исход
 
 ## T34/RW52 · runtime receipt v1
 
-`pipeline inspect-cpu-runtime` проверяет independently pinned runtime state, Step trace, paired RTL captures, receipt и Host context. Опциональные `--cpu-input` / `--cpu-input-sha256` требуют pinned retention report. Reader сверяет raw SHA с `cpuInputSha256`, затем attempt, snapshot, expectation, 64-КиБ image и пару HWIR с reopened checkpoint. Несовпадение даёт `FG-CPU-WINDOW-RETENTION-REPORT`. Receipt `cw.cpu-window-runtime-receipt/v1` связывает owner, custody, lease и deadline с request/snapshot/manifest и raw artifact pins. Context `cw.cpu-window-runtime-context/v1` независимо связывает receipt с той же попыткой. Результат остаётся `CandidateOnly`.
+`pipeline inspect-cpu-runtime` связывает independently pinned state, Step trace, paired RTL captures, receipt и Host context. Опциональные `--cpu-input`/`--cpu-input-sha256` требуют pinned retention report; raw SHA сверяется с `cpuInputSha256`, затем attempt, snapshot, expectation, 64 KiB image и HWIR pair — с reopened checkpoint. Несовпадение даёт `FG-CPU-WINDOW-RETENTION-REPORT`. `cw.cpu-window-runtime-receipt/v1` несёт owner/custody/lease/deadline и artifact pins; отдельно pinned `cw.cpu-window-runtime-context/v1` связывает receipt с тем же attempt. Inspection report v4 остаётся `CandidateOnly`.
 
-Receipt/context проверяются по отдельно удерживаемым pins и deadline до открытия CPU store. После replay deadline проверяется перед retain/open и выводом. Старый SDK Bind без deadline допускает вычисление ключа без записи или чтения evidence manifest. Acceptance `NotRun`. [Очередь](../../TEST_TODO.md#t34rw52--runtime-receipt-admission).
+Prepare и Compare копируют по одному входному и итоговому 64 KiB image snapshot на вызов. Prepare строит ожидания из тех же snapshots и сверяет подтверждённый образ. Raw pins сохраняются. [Очередь](../../TEST_TODO.md#t34rw52--runtime-image-snapshot).
 
-Local replay и retain/reopen проверяют предъявленные байты. Host отвечает за custody и authority одной попытки. Studio читает согласованный результат и отображает доказанный уровень в режиме read-only. Same-attempt Host bundle, внешний обмен, publication и cold-open независимых байтов остаются `NotRun`. [Reader](../../../src/CircuitWeave.Cli/CpuWindowRuntimeInspect.cs) · [Receipt](../../../src/CircuitWeave.Cli/CpuWindowRuntimeReceipt.cs) · [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--cpu-runtime-receipt-v1)
+Receipt/context pins и deadline проверяются до открытия CPU store; после replay срок повторно проверяется перед retain/open и выдачей результата. Bind без deadline может вычислить key, но retain или чтение evidence manifest завершается `FG-CPU-WINDOW-RUNTIME-RECEIPT-CONTEXT` без store operation. [Очередь deadline/admission](../../TEST_TODO.md#t34rw52--runtime-receipt-admission).
+
+<a id="t34rw52--runtime-input-preflight"></a>
+
+До cold-open CLI читает state/trace по pins и строго разбирает их. Отказ чтения даёт `FG-CPU-WINDOW-RUNTIME-PINS`, формата — `FG-CPU-WINDOW-RUNTIME-FORMAT` с именем опции. Receipt/context имеют отдельный `FG-CPU-WINDOW-RUNTIME-RECEIPT-PIN`. Проверка capture использует тот же reader; схемы и лимиты прежние. SourceReviewed, Release CLI BuildConfirmed, исполнение NotRun. [Очередь](../../TEST_TODO.md#t34rw52--runtime-input-preflight).
+
+Local replay и retain/reopen проверяют предъявленные байты. Host владеет same-attempt receipt/context и custody. Studio Integration/UIv2 читает согласованный результат read-only и отображает доказанный уровень. Внешний комплект одной попытки, обмен, публикация и холодное открытие с независимыми байтами остаются NotRun. [Reader](../../../src/CircuitWeave.Cli/CpuWindowRuntimeInspect.cs) · [Receipt](../../../src/CircuitWeave.Cli/CpuWindowRuntimeReceipt.cs) · [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--cpu-runtime-receipt-v1)
 
 <a id="t34rw52--runtime-deadline-local-commit"></a>
 
 ### T34/RW52 · Runtime deadline at local commit
 
-Deadline из проверенного Host context сверяется до и после reopen и непосредственно перед локальным atomic rename под lock. При истечении до commit reader отказывает с `FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED`. Опциональная защита относится только к local store и не выдаёт Host authority. Прежний диагностический API остаётся совместимым.  [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--runtime-deadline-local-commit).
+Deadline из проверенного Host context сверяется до и после reopen и непосредственно перед локальным atomic rename под lock. При истечении до commit reader отказывает с `FG-CPU-WINDOW-RUNTIME-RECEIPT-EXPIRED`. Проверка на этой границе ограничена локальным store. Host authority подтверждается отдельным свидетельством. [Хранение](../../../src/CircuitWeave.Orchestration/CpuWindowRuntimeEvidenceStore.cs) · [Очередь](../../TEST_TODO.md#t34rw52--runtime-deadline-local-commit).

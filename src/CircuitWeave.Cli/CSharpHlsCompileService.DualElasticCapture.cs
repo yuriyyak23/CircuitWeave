@@ -149,6 +149,15 @@ public sealed partial class CSharpHlsCompileService
                     Require(slot.All(port => post.ExpectedOutputs[port.Name] == pre.ExpectedOutputs[port.Name]),
                         edge, "Shared slot changed without permission to replace it.");
 
+                // The slot loads a pre-edge worker tail. Inputs accepted on this
+                // edge have not reached that tail, even with no output buffers.
+                if (postValid)
+                {
+                    int worker = post.ExpectedOutputs["out_worker"] == "1" ? 1 : 0;
+                    Require(outstanding[worker] > 0, edge,
+                        $"Shared slot names worker {worker} without a previously accepted, unretired input.");
+                }
+
                 for (int worker = 0; worker < 2; worker++)
                 {
                     if (stalled[worker])
@@ -158,11 +167,6 @@ public sealed partial class CSharpHlsCompileService
                     bool accepted = pre.ExpectedOutputs[inputReady[worker]] == "1";
                     stalled[worker] = offered && !accepted;
                     if (offered && accepted) outstanding[worker]++;
-                }
-                if (postValid)
-                {
-                    int worker = post.ExpectedOutputs["out_worker"] == "1" ? 1 : 0;
-                    Require(outstanding[worker] > 0, edge, "Shared slot names a worker without an outstanding input.");
                 }
             }
             previousPre = pre;

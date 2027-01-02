@@ -175,7 +175,7 @@ internal static class ElasticCoreCirctCapture
         var circt = Bind("circt", host.CirctRtlSha256);
         Require(native.Request.RtlSetDigest != circt.Request.RtlSetDigest, "Combined RTL identities must differ.");
         ElasticCoreCirctPair.RequireMatchedWrappers(native.Rtl, native.CorePin, native.WrapperPin,
-            circt.Rtl, circt.CorePin, circt.WrapperPin);
+            circt.Rtl, circt.CorePin, circt.WrapperPin, top, wrapperPorts);
         return new(native.Request, circt.Request, host.IverilogPath, host.VvpPath, native.Rtl, circt.Rtl, expectations);
     }
 

@@ -88,13 +88,13 @@ internal static class PersistentStraightRamMaterializer
                 return Refuse("RAM BIR store branch and bypass must match the physical write enable and memory versions.");
         }
 
-        string Port(string valueId)
+        int InputOrdinal(string valueId)
         {
             if (!definitions.TryGetValue(valueId, out BehavioralInstruction? instruction) ||
                 instruction.Opcode != BehavioralOpcode.Argument || instruction.ArgumentOrdinal is not int ordinal ||
                 (uint)ordinal >= (uint)orderedInputPorts.Count || string.IsNullOrWhiteSpace(orderedInputPorts[ordinal]))
-                throw new InvalidDataException("RAM BIR input must bind an exact ordered argument ordinal.");
-            return orderedInputPorts[ordinal];
+                return -1;
+            return ordinal;
         }
 
         if (!TryAddress(read.IndexValueId, out AddressShape readAddressShape) ||
@@ -102,6 +102,14 @@ internal static class PersistentStraightRamMaterializer
             (operations[0] is BehavioralMemoryReadOperation) !=
                 (target.ReadDuringWrite == HwReadDuringWrite.OldData))
             return Refuse("RAM BIR mask ranges or read/write collision ordering do not match its validated memory contract.");
+
+        int readEnable = InputOrdinal(read.GuardValueId);
+        int writeEnable = InputOrdinal(write.GuardValueId);
+        int writeData = InputOrdinal(write.ValueId);
+        int[] roles = [readAddressShape.Ordinal, writeAddressShape.Ordinal, readEnable, writeEnable, writeData, holdOrdinal];
+        if (boundary.Parameters.Count != roles.Length || roles.Any(ordinal => ordinal < 0) ||
+            roles.Distinct().Count() != roles.Length)
+            return Refuse("RAM BIR requires distinct exact formals for both addresses, both enables, write data and prior output.");
 
         int readMask = readAddressShape.Mask;
         int writeMask = writeAddressShape.Mask;
@@ -246,8 +254,8 @@ internal static class PersistentStraightRamMaterializer
             HwMemoryContract memoryContract = new HwMemoryContract(target.ElementCount, target.ElementType.Width,
                 1, 1, 1, target.ReadDuringWrite, clockPort, false);
             HwRam1R1WNode ram = new HwRam1R1WNode(Fresh("ram_state"), memoryContract, clockPort,
-                readAddress, Port(read.GuardValueId), writeAddress, Port(write.ValueId),
-                Port(write.GuardValueId), target.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
+                readAddress, orderedInputPorts[readEnable], writeAddress, orderedInputPorts[writeData],
+                orderedInputPorts[writeEnable], target.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
             nodes.Add(ram);
             nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ram.Id, origin));
             HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Memory, ports,

@@ -14,39 +14,32 @@ C619. Опция `OverlapNextPc` меняет календарь dedicated сх�
 
 Профиль Whole CPU использует внешний байтовый порт с зарегистрированной командой, явной задержкой ответа и общим enable для принятия эффекта. При остановке выставленная команда удерживается до разрешённого фронта. Аппаратные ограничения входят в сертификат и независимо сверяются по трассе. [Фаза 03](03-cpu-schedule.md)
 
-Core отвечает за контракт шины, адаптер и проверки. В C593 CpuWindowBusReplay проверяет удержание всех выходов при снятом enable на каждой записи, при ответе памяти и на retirement. ClockedCpuWindowReplay отклоняет повторный или переставленный такт шины с HWV1040 до применения соответствующего эффекта. C594 добавляет третий EXT03 профиль на обе стороны пары через точные TestPlanDigest и BuildWithBoundaryHolds. При каждом ответе памяти, записи и retirement проверяются disabled edge, удержание response_valid/read_data и данных на выходах. Ранее поддержанные профили сохранены. Всё остаётся CandidateOnly, выполнение с утверждёнными входами `NotRun`. C606 проверяет отказы на отдельных копиях текущего состояния HWIR. Отсутствующий, неверный или незапрошенный ответ блокирует запись и retirement. Отказ сохраняется при повторном start. На отключённом фронте ошибочный ответ не меняет состояние. После принятой записи STA запоздалый ответ не влияет на её завершение. C607 добавляет профиль EXT03 с пропуском ответа на чтение старшего байта первого STA в каждой схеме. Профиль выбирается по независимо закреплённому `TestPlanDigest`. Сценарий проверяет удержание при остановке, отсутствие записи и retirement и сохранение отказа при повторном start. CLI выдаёт отдельный отчёт `cw.cpu-window-rtl-fault-inspection/v1` с нулём завершений. Release BuildConfirmed, исполнение `NotRun`. [Очередь C607](../../TEST_TODO.md#c607--whole-cpu--rtl-missing-response) [Очередь C606](../../TEST_TODO.md#c606--whole-cpu--bus-response-refusal) Владелец цели задаёт порты, latency, reset/enable и допустимые последовательности. Следующий результат — закреплённый адаптер с независимым наблюдением запросов и ответов при задержке, ошибке и остановке. AXI bursts, несколько незавершённых запросов, DMA и NoC остаются открытыми и требуют отдельного протокольного профиля. Studio Integration потребляет только согласованный интерфейс и его диагностику. [Фаза 00](00-capture-studio.md) · [Очередь проверок](../../TEST_TODO.md#cw-functional-gap-acceptance)
+Core отвечает за контракт шины, адаптер и проверки. В C593 replay требует hold на disabled edge вокруг memory response, write и retirement и отклоняет повтор или перестановку такта с `HWV1040`. EXT03 использует закреплённый `TestPlanDigest` для профиля с остановками на границах (C594) и пропуском ответа на старший байт (C607). Отсутствующий, неверный или незапрошенный ответ до store блокирует запись и retirement. Fault сохраняется при повторном start. После принятой записи поздний ответ не меняет retirement (C606). Fault inspection C607 выдаёт `cw.cpu-window-rtl-fault-inspection/v1` с нулём завершений. CandidateOnly, исполнение с утверждёнными входами NotRun. [C606](../../TEST_TODO.md#c606--whole-cpu--bus-response-refusal) · [C607](../../TEST_TODO.md#c607--whole-cpu--rtl-missing-response)
 
-## FG-12/T29 · Late high-byte response
+Владелец цели задаёт порты, latency, reset/enable и допустимые последовательности. Следующий результат — закреплённый адаптер с независимым наблюдением запросов и ответов при задержке, ошибке и остановке. AXI bursts, несколько незавершённых запросов, DMA и NoC требуют отдельных протокольных профилей. Интерфейс и диагностика передаются Studio по согласованному контракту. [Фаза 00](00-capture-studio.md) · [Очередь](../../TEST_TODO.md#cw-functional-gap-acceptance)
 
-`pipeline preview-cpu-step --step-bus-plan late-high-response` добавляет fault probe к ограниченному STA/NOP профилю. Он использует сертифицированный слот чтения старшего байта и latency memory port. На фронте `highSlot + readLatency` ответ пропускается. На следующем разрешённом фронте вместе с повторным start предъявляется точный байт из образа памяти. Replay проверяет удержание и отсутствие write/retirement, sticky fault при повторном start и восстановление reset. Профиль bus plan и Host reader используют существующие схемы T29, новые форматы не вводятся.
+## Профили шины T29
 
-SourceReviewed, Release CLI BuildConfirmed. Независимое исполнение EXT03 NotRun. Для сквозного результата нужны закреплённые CPU request и image, target latency/port profile, Host pins инструментов и независимый oracle ошибки. Это остаётся STA/NOP fault profile, не добавляет новый интерфейс памяти. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Host reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--late-high-response).
+Штатный вход — `pipeline preview-cpu-step --step-bus-plan <profile>`. Точные слоты, переходы и RTL readers описаны в [фазе 03](03-cpu-schedule.md#t29rw48--live-step-preview). Независимое исполнение NotRun.
 
-## FG-12/T29 · Повторный запуск
-
-Профиль `busy-start` проверяет одинаковые запросы и retirement при удержанном start во время активной инструкции. После завершения отключённые фронты сохраняют оставшееся время резервирования ресурсов. При исчерпании gap контроллер ждёт нового разрешённого запуска. Обычный Host reader реконструирует этот план по тем же полям v1. SourceReviewed, независимое исполнение NotRun. [Фаза 03](03-cpu-schedule.md#t29rw48--busy-start) · [Очередь](../../TEST_TODO.md#t29rw48--busy-start).
-
+<a id="fg-12t29--late-high-byte-response"></a>
+<a id="fg-12t29--повторный-запуск"></a>
 <a id="fg-12--ответ-после-записи-на-всех-разрешённых-фронтах"></a>
+<a id="fg-12t29--ответ-после-записи"></a>
+<a id="t29rw48--store-stall"></a>
+<a id="t29rw48--reset-with-stale-fetch"></a>
+<a id="fg-12t29--unsupported-opcode-domain"></a>
+<a id="fg-12t29--early-high-byte-response"></a>
 
-## FG-12/T29 · Ответ после записи
-
-`pipeline preview-cpu-step --step-bus-plan post-store-response` выбирает первую фактически исполненную STA. После принятой записи replay подаёт старший байт с `response_valid=1` на каждом оставшемся разрешённом фронте до retirement и сравнивает каждый переход с чистым переходом из того же состояния. Архитектурный образ и единственный retirement сверяются обычным replay. Схемы T29 bus plan и Host reader сохраняются. SourceReviewed, Release CLI BuildConfirmed, внешнее исполнение NotRun. Нужны независимые входы CPU, target timing и Host custody/tools. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Reader](../../../src/CircuitWeave.Cli/CpuLiveStepInspectCommand.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response).
-
-## T29/RW48 · Store stall
-
-Для `store-stall` холодный `inspect-cpu-step-circt` также требует независимые `--expected` и `--expected-sha256`. Replay удерживает запрос записи при изменении start и ответа на двух отключённых фронтах, затем проверяет состояние после принятой записи. `reopen-cpu-step-parity` связывает обе трассы с закреплёнными ожиданиями и Host profile. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-store-stall).
-
-## T29/RW48 · Reset with stale fetch
-
-`pipeline preview-cpu-step --step-bus-plan reset-stale-fetch` требует положительную latency памяти. Fetch остаётся в ожидании при stall. Enabled reset отменяет его на слоте ответа, затем replay проверяет запоздалый ответ и дальнейший запуск. Для cold inspect нужны независимые `--expected` и `--expected-sha256`. SourceReviewed, внешнее исполнение NotRun. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1).
-
-## FG-12/T29 · Unsupported opcode domain
-
-`pipeline preview-cpu-step --step-bus-plan unsupported-opcode` проверяет на копиях состояния все 254 байта кроме STA `0x32` и NOP `0x00`. Для каждого проверяются удержание при disabled edge, отказ без записи и retirement и сохранение отказа при повторном start. Внешняя трасса сохраняет прежний единственный probe `0xFF`. SourceReviewed, внешнее исполнение NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели закрепляет серийный календарь. [Replay](../../../src/CircuitWeave.Verification/IndependentLadder/LiveCpuStepReplay.cs) · [Очередь](../../TEST_TODO.md#fg-12t29--unsupported-opcode-domain).
-
-## FG-12/T29 · Early high-byte response
-
-`pipeline preview-cpu-step --step-bus-plan early-high-response` требует положительную latency. На фронте перед ожидаемым ответом старшего байта replay проверяет отсутствие другого ответа и записи, затем предъявляет фактический байт памяти. Проверяются удержание при disabled edge, sticky fault при повторном start и ответе на штатном слоте, reset и повторный fetch. Чистый переход отдельно сохраняет архитектурную сверку. SourceReviewed, приёмка NotRun. CPU/Host предоставляет закреплённые request, capture и независимые ожидания, владелец цели закрепляет серийный календарь с положительной latency, Host/Linux предоставляет tool pins и захват. [Очередь](../../TEST_TODO.md#fg-12t29--early-high-byte-response).
+| Профиль | Наблюдаемый эффект |
+|---|---|
+| `late-high-response` | Пропуск due slot и точный байт с повторным start оставляют sticky fault до reset. Запись и retirement отсутствуют. [Очередь](../../TEST_TODO.md#fg-12t29--late-high-response) |
+| `busy-start` | Удержание start сохраняет запросы и retirement активной инструкции. Disabled edges сохраняют остаток времени резервирования. [Фаза 03](03-cpu-schedule.md#t29rw48--busy-start) |
+| `post-store-response` | После единственной записи STA лишний ответ на каждом enabled edge даёт тот же переход, что и чистый вход, вплоть до retirement. [Очередь](../../TEST_TODO.md#fg-12t29--post-store-response) |
+| `store-stall` | Запрос записи держится на двух disabled edges при изменении start и ответа. Cold CIRCT reader требует независимо закреплённые expectations. [Очередь](../../TEST_TODO.md#t29rw48--live-step-store-stall) |
+| `reset-stale-fetch` | При положительной latency reset отменяет ожидающий fetch в слоте ответа. Поздний байт игнорируется, следующий штатный запуск сверяется отдельно. [Очередь](../../TEST_TODO.md#t29rw48--live-step-paired-replay-v1) |
+| `unsupported-opcode` | Модель проверяет отказ для всех 254 байтов вне STA и NOP. Во внешнем сценарии используется probe `0xFF`. [Очередь](../../TEST_TODO.md#fg-12t29--unsupported-opcode-domain) |
+| `early-high-response` | Ранний ответ при положительной latency проверяет disabled hold, sticky fault на штатном слоте и перезапуск после reset. [Очередь](../../TEST_TODO.md#fg-12t29--early-high-byte-response) |
 
 ## FG-12/T29 · Native edge expectations
 
@@ -60,7 +53,11 @@ SourceReviewed, Release CLI BuildConfirmed. Независимое исполн�
 
 Проверка ведёт image versions по независимым `input.Frames`: каждый принятый read должен совпасть с адресом и значением следующего чтения кадра, store — с единственной записью кадра, а retirement — с `NextPc`, ordinal и `ResultImageSha256`. Память принимает событие только при enable без reset; задержка ответа считается по enabled slots, disabled edges требуют полного hold. Базовые профили включают `sta-nop`, `busy-start`, `post-store-response`, `parity-reset`, `store-stall` и два reset/store сценария. Native принимает observation напрямую в `inspect-cpu-step-rtl`; CIRCT pair reopen требует независимо закреплённых expected pins и envelope, связанный с receipt, CIRCT RTL и invocation. Это не доказывает физический sampler RAM. [Очередь](../../TEST_TODO.md#t29rw48--ram-retirement-v1).
 
+Общий C554 reader дополнительно сверяет initial reset Q и захват `next_pc` на enabled phase Retire, затем retirement на Retire+1. `write_data` вне reset равен pre-edge A. Ошибка даёт `T29-LIVE-STEP-MEMORY`. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), CandidateOnly, acceptance и cold exchange NotRun. CPU/Host предоставляет STA-first SEM и 64 КиБ образ, target owner — serial calendar, RAM/Host — события и image pins, Host/Linux — независимые native/CIRCT captures. Исходники Actual8080 доступны как source candidate, но handoff отмечает отсутствие matching independent CPU-window inputs и paired retained capture. [Фаза 03](03-cpu-schedule.md#t29rw48--architectural-state-outside-retirement) · [Очередь](../../TEST_TODO.md#t29rw48--c554-next-pc-latch).
+
 ## T29/RW48 · RAM response probes v1
+
+Общий C554 reader сверяет address latch на каждом фронте. Launch fetch использует prior PC, Low/High — адреса соответствующих чтений, store address захватывается при завершении `sta.form-address` на `start + latency` (1…2). Остальные слоты удерживают адрес, reset проверяется отдельно. Отказ `T29-LIVE-STEP-MEMORY`, acceptance и cold exchange NotRun. [Address latch](../../TEST_TODO.md#t29rw48--c554-address-latch) · [Фаза 03](03-cpu-schedule.md#t29rw48--architectural-state-outside-retirement).
 
 В `reset-stale-fetch` при положительной задержке внешний потребитель принимает первый fetch. Reset в слоте ответа подавляет доставку в CPU. После удержания на disabled фронте тот же байт предъявляется ещё раз и игнорируется. Следующий fetch отменяется до принятия, затем начинается штатная последовательность кадров. В журнале RAM учитывается первое чтение и все последующие принятые операции штатных кадров.
 

@@ -152,19 +152,23 @@ For CFG jagged reads and direct row shape queries, `IndexProofRead` can restore 
 
 ### FG-16 · Correlated fresh mask read
 
-Для fresh zero-initialized SZ сохраняется профиль `(new int[(n & 3) + 1])[n & 3]`, где index mask является подмножеством extent mask. Расширенная форма с отдельными offsets описана в [FG-16/A05](#fg-16--correlated-offset-submask-index). Объём и порядок вычисления остаются теми же. SourceReviewed, CLI Release BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимый CLR/BIR oracle. [Proof](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Queue](../../TEST_TODO.md#fg-16--correlated-fresh-mask-read) · [Submask](../../TEST_TODO.md#fg-16--correlated-submask-index).
+Для fresh SZ допустим `(new int[(n & 3) + 1])[n & 3]`. Общие условия масок и offsets приведены в [FG-16/A05](#fg-16--correlated-offset-submask-index). [Очередь](../../TEST_TODO.md#fg-16--correlated-fresh-mask-read) · [Submask](../../TEST_TODO.md#fg-16--correlated-submask-index).
 
 <a id="fg-16m02--correlated-rectangular-zero-read"></a>
 
 ### FG-16/M02 · Correlated rectangular zero read
 
-Свежие прямоугольные zero-initialized reads допускают константные пары extent/index или отношение масок одного formal по каждой оси. Offset форма описана в [FG-16/A05](#fg-16--correlated-offset-submask-index). Произведение размеров остаётся не больше 256, безопасные sibling axes допускаются. Lowering вычисляет размеры перед текущими CFG indices и возвращает typed zero без RAM. SourceReviewed, acceptance NotRun. Kernel owner предоставляет независимые CLR/BIR vectors. [Proof](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Queue](../../TEST_TODO.md#fg-16m02--correlated-rectangular-zero-read) · [Submask](../../TEST_TODO.md#fg-16--correlated-submask-index).
+Свежие прямоугольные zero-initialized reads допускают константные пары extent/index или корреляцию масок одного formal по оси. Для остальных осей действуют те же ограничения объёма. [FG-16/A05](#fg-16--correlated-offset-submask-index) · [Очередь](../../TEST_TODO.md#fg-16m02--correlated-rectangular-zero-read).
 
 <a id="fg-16--correlated-offset-submask-index"></a>
 
 ### FG-16/A05 · Correlated offset submask index
 
-Fresh SZ и rectangular zero-array reads допускают на каждой оси extent `(n & D) + d` и index `(n & I) + i` для одного exact by-value Int32 formal. Встроенные Add/And допускают литерал с любой стороны. Если у index нет Add, `i=0`. Условия допуска: `I & D == I`, `0 ≤ i < d` и `D + d ≤ 256`. Сохраняются пределы произведения размеров и безопасные sibling constant axes. Lowering вычисляет фактические extents и coordinates в прежнем порядке и выдаёт typed zero без RAM. Неподдержанная форма получает штатный отказ `HWR0407`, если нет другого доказательства. SourceReviewed, Release CLI BuildConfirmed (2132 warnings, 0 errors), acceptance NotRun; HWIR/cold replay NotRun. Kernel owner предоставляет независимые CLR/BIR vectors; Core Roslyn/Verification сверяет текущие CFG values и порядок. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--correlated-offset-submask-index).
+Fresh SZ и rectangular zero-array reads допускают по оси extent `(n & D) + d` и index `(n & I) + i` для одного exact by-value Int32 formal. Встроенные Add/And допускают литерал с любой стороны. Если у index нет Add, `i=0`. Маски неотрицательны, `0 ≤ i < d` и `D + d ≤ 256`. Подмаска `I & D == I` остаётся частным случаем. Произведение максимальных размеров не превышает 256; безопасные константные оси допускаются. Lowering вычисляет фактические extents перед текущими CFG coordinates и выдаёт typed zero без RAM. [Доказательство](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.FreshBoundedArray.cs) · [Очередь](../../TEST_TODO.md#fg-16--correlated-offset-submask-index).
+
+<a id="fg-16--correlated-mask-offset-gap"></a>
+
+Общий допуск требует `(I & ~D) < d - i`. Общие биты сокращаются при сравнении index и extent. Например, `(new int[(n & 5) + 3])[n & 7]` проходит, при `d=2` значение `n=2` выходит за границу. Недоказанный индекс получает `HWR0407`, если нет другого доказательства. SourceReviewed, Release CLI BuildConfirmed (1172 предупреждения, 0 ошибок), acceptance и HWIR/cold replay NotRun. Kernel owner предоставляет независимые CLR/BIR vectors; Core Roslyn/Verification сверяет CFG values и порядок. [Очередь](../../TEST_TODO.md#fg-16--correlated-mask-offset-gap).
 
 <a id="fg-16m02--owned-initialized-table-shape-range"></a>
 

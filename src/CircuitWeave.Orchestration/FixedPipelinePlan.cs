@@ -72,10 +72,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     // Check the report against the frozen, admitted materialization. Canonical serialization
     // may reorder declarations, and CSE or conditional steering may share a physical node.
     internal void ValidateMaterialization(HwDesign design, FixedBindingReport report,
-        PreparedHardwareSchedule prepared, ScheduleCertificate certificate, HwSequentialClockIntent clock, CancellationToken token)
+        PreparedHardwareSchedule prepared, ScheduleCertificate certificate, HwSequentialClockIntent clock,
+        string semanticId, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.FixedPipeline ||
+        if (design.SchemaVersion != "hwir/v0.1" || design.Evidence.Count != 0 ||
+            design.Toolchain != (prepared.Design.Toolchain with { HardwareLanguageProfile = HwClockedProfiles.FixedPipeline }) ||
             design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked, Instances.Count: 0 } module])
             throw new InvalidDataException("Fixed bindings require one standalone clocked module.");
         if (module.Id != design.TopModule || module.Id != clock.ModuleId || module.Name != clock.ModuleId ||
@@ -88,6 +90,9 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         var expectedPorts = WithValidPorts(BoundaryPorts(source, clock));
         if (ports.Count != expectedPorts.Length ||
             expectedPorts.Any(port => !ports.TryGetValue(port.Name, out var actual) || actual != port) ||
+            module.Origin != source.Origin || module.Contract.SemanticId != semanticId ||
+            module.Contract.Memory is not null || module.Contract.Overflow != HwOverflowMode.Wrap ||
+            module.Contract.Faults != HwFaultSemantics.None ||
             report.Clock != clock.ClockPort || report.Reset != clock.Reset!.Signal || report.Enable != clock.EnablePort ||
             module.Contract.Reset != (clock.Reset with { Value = "" }) ||
             module.Contract.Timing.ClockDomain != clock.ClockPort ||
@@ -98,6 +103,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         // may alias a representative, and lowering may also introduce auxiliary nodes.
         Dictionary<string, HwNode> expectedLogic = Constants.Cast<HwNode>().Concat(Operations).Concat(RomReads).Concat(Multiplexers)
             .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        if (nodes.Count != expectedLogic.Count + Registers.Length + Outputs.Length + LatencyCycles + 1)
+            throw new InvalidDataException("Materialized fixed-pipeline node inventory differs from the admitted plan.");
         static bool SameLogic(HwNode expected, HwNode actual) => (expected, actual) switch
         {
             (HwConstantNode e, HwConstantNode a) => e == a,
@@ -166,7 +173,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 materialized.Type != reg.Type || materialized.Clock != reg.Clock || materialized.Clock != report.Clock ||
                 materialized.NextValue != reg.NextValue || materialized.Enable != reg.Enable || materialized.Enable != report.Enable ||
                 materialized.Reset != reg.Reset || materialized.Reset?.Signal != report.Reset ||
-                materialized.EnablePolicy != reg.EnablePolicy || materialized.InitialValue != reg.InitialValue)
+                materialized.EnablePolicy != reg.EnablePolicy || materialized.InitialValue != reg.InitialValue ||
+                materialized.Origin != reg.Origin)
                 throw new InvalidDataException("A materialized forwarding register differs from its fixed binding.");
         }
         if (report.OutputValues.Length != Outputs.Length || report.Roots.Length != Outputs.Length)
@@ -185,7 +193,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 root.OutputSignal != output.Value || report.OutputValues[i] != output.Value ||
                 !ports.TryGetValue(output.OutputPort, out HwPortContract? port) || port != root.Interface.Output ||
                 port.Direction != HwPortDirection.Output || !nodes.TryGetValue(output.Id, out HwNode? node) ||
-                node is not HwOutputDriveNode driver || driver.OutputPort != output.OutputPort || driver.Value != output.Value ||
+                node is not HwOutputDriveNode driver || driver != output ||
                 module.Nodes.OfType<HwOutputDriveNode>().Count(d => d.OutputPort == output.OutputPort) != 1)
                 throw new InvalidDataException("A materialized output differs from its admitted root binding.");
         }

@@ -345,10 +345,12 @@ internal static partial class OwnedConstantLookup
         if (!TryOffsetMask(extent, out var extentParameter, out int extentMask, out int extentOffset) ||
             !TryOffsetMask(index, out var indexParameter, out int indexMask, out int indexOffset) ||
             indexOffset < 0 || indexOffset >= extentOffset || extentOffset > 256 - extentMask ||
-            (indexMask & extentMask) != indexMask ||
+            (indexMask & ~extentMask) >= extentOffset - indexOffset ||
             !SymbolEqualityComparer.Default.Equals(extentParameter, indexParameter)) return false;
-        // The masked index is at most the masked extent, and its offset is
-        // strictly smaller. Both sums fit Int32 before any array operation.
+        // Common mask bits cancel in index minus extent. Only bits exclusive
+        // to the index can increase that difference, and their maximum
+        // contribution must be strictly less than the offset gap.
+        // Both sums are nonnegative and fit Int32 within the bounded extent.
         // Lowering still evaluates the current extent and index, in that order.
         return true;
 

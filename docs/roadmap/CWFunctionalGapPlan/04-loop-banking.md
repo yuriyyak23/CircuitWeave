@@ -12,6 +12,14 @@ Opt-in `circuitweave.ram-guarded-vectors/v3` (до 256 KiB) задаёт ordered
 
 Общий reader сверяет exact write step/phase и допускает максимум одного writer на объявленную lane за commit. Нарушение даёт `FG14-GUARDED-COVERAGE`. SourceReviewed, Release BuildConfirmed, acceptance NotRun. Kernel owner предоставляет независимые vectors, Host/Linux — pinned captures. [Очередь](../../TEST_TODO.md#t36rw54--guarded-lane-per-commit).
 
+<a id="fg-0711c618--integer-guard-thresholds"></a>
+
+### FG-07/11/C618 · Целочисленные условия общей полосы записи
+
+Между 7 и 8 нет целого числа, поэтому записи под условиями `x > 7` и `x < 8` могут делить порт. Для пары `(x >= 8) & (y <= 8)` и `x < y` первое условие гарантирует `x >= y`. В обоих случаях `RamGuardExclusion` использует точные SSA-значения в одной фазе. При нехватке портов в `v1-r1w1` планировщик группирует соседние записи одного банка только при попарно несовместимых условиях. Различие адресов может исключить локальную зависимость, но не даёт права на общий порт. Межитерационные зависимости сохраняются.
+
+Core RAM сверяет общий и раздельный варианты по одному BIR. Владелец ядра передаёт исходник и независимые CLR-векторы для границ сравнения. Host/Linux предоставляет отдельные RTL-захваты. SourceReviewed, Release CLI BuildConfirmed, исполнение NotRun. [Очередь C618](../../TEST_TODO.md#fg-0711c618--integer-guard-thresholds).
+
 <a id="fg-0703--bounded-loop-compilation-symbol"></a>
 
 ### FG-07/03 · Bounded loop compilation symbol
@@ -124,7 +132,7 @@ Independent post-edge Q observation producer и внешний обмен пок
 
 Opt-in inspection принимает `--probe-vcd true`, `--bank-waveform-map <json> --bank-waveform-map-sha256 <pin>` и отдельные `--shared-vcd`, `--separate-vcd`, `--shared-circt-vcd`, `--separate-circt-vcd` с отдельными pins. Map schema `circuitweave.ram-guarded-bank-vcd-map/v1` связывает plan SHA, bank и каждую сторону с RTL SHA и упорядоченными полными cell signal paths. Native paths сверяются с точной структурой wrapper. CIRCT paths задаются явно в map, но независимые CIRCT path map, intended pinned VCD set и acceptance пока отсутствуют.
 
-Reader связывает VCD pins с `waveformSha256` соответствующего Host capture и проверяет 1 ps timescale, planned top-level inputs, clock и framed outputs по каждому stimulus slot. Для mapped Q сохраняются rising-slot и falling-slot правила; public registered output falling-slot rule приведён ниже. Финальный post-edge bank snapshot сверяется с моделью записи. Сохраняются U0/same-level updates и полное совпадение top-level output transcript с capture. Scope — opt-in selected-bank VCD, связанная с pins Host capture, RTL и map; физический sampler и mapped sharing не подтверждаются. SourceReviewed, CLI Release BuildConfirmed, Host/Linux предоставляет четыре approved captures и CIRCT cell map; Core владеет cold reader. Следующий результат — intended pinned VCD и mutation checks map/path/waveform pin, лишние input transitions и transient output/Q updates. [Initial dump/reset](#t36rw54--initial-reset-vcd) · [Rising slot Q](../../TEST_TODO.md#t36rw54--rising-slot-bank-q) · [Falling slot Q](../../TEST_TODO.md#t36rw54--falling-slot-bank-q) · [Falling slot probe output](#t36rw54--falling-slot-probe-output) · [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [CLI](../../../src/CircuitWeave.Cli/GuardedRamCirctParityCommand.cs) · [Очередь](../../TEST_TODO.md#t36rw54--guarded-ram-vcd-port-reconciliation)
+Reader связывает VCD pins с `waveformSha256` соответствующего Host capture и проверяет 1 ps timescale, planned top-level inputs, clock и framed outputs по каждому stimulus slot. Post-edge bank snapshots сверяются с моделью записи, top-level transcript — с capture. Scope ограничен selected-bank VCD, pins Host capture, RTL и map. Физический sampler и mapped sharing требуют отдельных свидетельств. SourceReviewed, CLI Release BuildConfirmed, Host/Linux предоставляет четыре approved captures и CIRCT cell map, Core владеет cold reader. Acceptance NotRun. [Initial dump/reset](#t36rw54--initial-reset-vcd) · [Rising slot Q](../../TEST_TODO.md#t36rw54--rising-slot-bank-q) · [Falling slot Q](../../TEST_TODO.md#t36rw54--falling-slot-bank-q) · [Falling slot probe output](#t36rw54--falling-slot-probe-output) · [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [CLI](../../../src/CircuitWeave.Cli/GuardedRamCirctParityCommand.cs) · [Очередь](../../TEST_TODO.md#t36rw54--guarded-ram-vcd-port-reconciliation)
 
 <a id="t36rw54--falling-slot-probe-output"></a>
 
@@ -148,11 +156,17 @@ Reader связывает VCD pins с `waveformSha256` соответствую�
 
 VCD header reader принимает metadata directives `$date`, `$version`, `$comment` и один `$timescale`. Metadata может занимать несколько строк и не участвует в поиске signal declarations. Timescale должен быть ровно 1 ps в форме `1ps` или `1 ps`. Дубликат timescale, незакрытая metadata, посторонняя header directive или неверная шкала времени приводят к `FG14-GUARDED-BANK-VCD`.  [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [Очередь](../../TEST_TODO.md#t36rw54--vcd-header-directives).
 
+Объявленная ширина VCD должна быть положительной. Все объявления одного выбранного identifier, включая ненаблюдаемые aliases в любом порядке, должны иметь одинаковую ширину. Конфликт даёт `FG14-GUARDED-BANK-VCD` до чтения значений. SourceReviewed, Release CLI BuildConfirmed (960 warnings, 0 errors), acceptance NotRun. [Очередь](../../TEST_TODO.md#t36rw54--vcd-selected-alias-widths).
+
+<a id="t36rw54--vcd-internal-value-encoding"></a>
+
+Reader проверяет binary tokens и declared width также у объявленных, но ненаблюдаемых identifiers; значения `X/Z` допустимы. Некорректный binary token или UTF-8 получает `FG14-GUARDED-BANK-VCD`. SourceReviewed, acceptance NotRun. [Reader](../../../src/CircuitWeave.Cli/GuardedRamBankVcd.cs) · [Очередь](../../TEST_TODO.md#t36rw54--vcd-internal-value-encoding).
+
 ## T36/RW54 · FG-07/11/14 · public state probe v2
 
-`--result-format ram-guarded-pair-write-probe-plan-v2` выдаёт `circuitweave.ram-guarded-pair-write-probe-plan/v2` со scope `return-valid-write-state-probe`. Native и CIRCT используют существующие `cw_write_N` с 10 битами на ячейку. Биты [9:8] содержат зарегистрированные write-intent flags, [7:0] — фактический Q ячейки. Это сохраняет ширину probe и позволяет предъявить полный банк из 16 ячеек в пределах EXT03. План связывает reset image с исходными регистрами. Проверка сопоставляет независимые store events и полные bank snapshots на фронтах, включая удержание на low, reset и hold. Legacy v1 schema и bytes сохраняются.
+`--result-format ram-guarded-pair-write-probe-plan-v2` выдаёт `circuitweave.ram-guarded-pair-write-probe-plan/v2` со scope `return-valid-write-state-probe`. Native и CIRCT используют существующие `cw_write_N` с 10 битами на ячейку. Биты [9:8] содержат зарегистрированные write-intent flags, [7:0] — фактический Q ячейки. Это сохраняет ширину probe и позволяет предъявить полный банк из 16 ячеек в пределах EXT03. План связывает reset image с исходными регистрами. Проверка сопоставляет независимые store events и полные bank snapshots на фронтах, включая удержание на low, reset и hold. Формат v1 сохраняет схему и байтовое представление.
 
- Host/Linux предоставляет четыре независимых native/CIRCT captures и mapped netlist для проверки физического sharing. Следующий результат — сверка intent и Q на reset, hold и store с pinned captures. [Очередь](../../TEST_TODO.md#t36rw54--public-state-probe-v2)
+ Проверка независимых captures для v3 и физического sharing описана в [v3](#t36rw54--public-intent-and-state-probe-v3). V2 сохраняет прежнюю схему и bytes. [Очередь](../../TEST_TODO.md#t36rw54--public-state-probe-v2)
 
 <a id="t36rw54--public-state-capture-report-v2"></a>
 
@@ -164,7 +178,7 @@ VCD header reader принимает metadata directives `$date`, `$version`, `$
 
 `--result-format ram-guarded-pair-write-probe-plan-v3` выдаёт scope `return-valid-write-intent-state-probe`. Вместе с Q и flags из v2 выводится `cw_write_intent[13:0]`. Биты [7:0] содержат выбранные pre-edge write data, [11:8] — cell, [12] — valid, [13] — collision. Зарегистрированная выборка очищается при reset или disabled edge. Collision при нескольких активных ячейках или двойной записи одной ячейки отклоняется. Для 16 ячеек probe занимает 174 бита, общий выход — до 239 бит. V1/v2 сохраняют прежние bytes и schemas.
 
-Native и CIRCT prepare/inspect и timing receipt связывают v3 с закреплёнными планами. `capturedBankState` проецирует проверенные capture samples с `preEdgeData` и `postEdgeData` для write events и полными post-edge Q snapshots. Reader сверяет intent, независимые store events и состояние банка при reset, hold и записи.  Host/Linux предоставляет четыре captures и mapped netlist для проверки физического sharing. [План](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.GuardedRamPair.cs) · [Проекция](../../../src/CircuitWeave.Cli/GuardedRamCapturedState.cs) · [Очередь](../../TEST_TODO.md#t36rw54--public-intent-and-state-probe-v3)
+Native и CIRCT prepare/inspect и timing receipt связывают v3 с закреплённым планом. `capturedBankState` проецирует проверенные samples с `preEdgeData`, `postEdgeData`, write events и полными post-edge Q snapshots выбранного банка. Reader сверяет intent, независимые store events, reset, hold и запись. Host/Linux предоставляет четыре отдельные capture с независимыми pins: shared/separate × native/CIRCT. Их parity не доказывает физический sharing. Для такого вывода нужны mapped netlist и отчёты той же попытки с одинаковыми constraints и tool pins. [PPA](08-ppa-backends.md) · [План](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.GuardedRamPair.cs) · [Проекция](../../../src/CircuitWeave.Cli/GuardedRamCapturedState.cs) · [Очередь](../../TEST_TODO.md#t36rw54--public-intent-and-state-probe-v3)
 
 ### FG-11 · Masked XOR ROM
 

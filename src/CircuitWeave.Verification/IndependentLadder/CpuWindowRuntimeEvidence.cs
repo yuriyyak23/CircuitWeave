@@ -49,6 +49,9 @@ public static class CpuWindowRuntimeEvidence
             throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-ARTIFACTS",
                 "Expected one independent artifact pin per observed instruction and the same Step source.");
 
+        // Use the same owned images for preparation and verification. The
+        // caller still supplies the independently authenticated input pins.
+        (initial, trace) = FreezeImages(initial, trace);
         var frames = ImmutableArray.CreateBuilder<CpuWindowFrame>(trace.Steps.Length);
         for (int i = 0; i < trace.Steps.Length; i++)
         {
@@ -72,7 +75,7 @@ public static class CpuWindowRuntimeEvidence
         // reported image versions. Compare then checks the exact read/write bytes.
         var window = frames.MoveToImmutable();
         string digest = CpuWindowPlan.ExpectationDigest(artifacts.AttemptId, window);
-        int cycles = Compare(artifacts.AttemptId, artifacts.RequestSha256, artifacts.SnapshotSha256,
+        int cycles = CompareFrozen(artifacts.AttemptId, artifacts.RequestSha256, artifacts.SnapshotSha256,
             ImmutableArray.CreateRange(initial.Image), window, initial, stateDigest, trace, token);
         ClockedStaReplay.RequireSemVector(window[0].AsSta(), window[0].InitialImageSha256);
         return new(window, digest, cycles);
@@ -83,14 +86,28 @@ public static class CpuWindowRuntimeEvidence
         CpuWindowRuntimeTraceInput trace, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(initial);
+        ArgumentNullException.ThrowIfNull(trace);
+        (initial, trace) = FreezeImages(initial, trace);
+        return CompareFrozen(attempt, request, snapshot, image, observations, initial, stateDigest, trace, token);
+    }
+
+    private static (CpuWindowRuntimeStateInput Initial, CpuWindowRuntimeTraceInput Trace) FreezeImages(
+        CpuWindowRuntimeStateInput initial, CpuWindowRuntimeTraceInput trace) =>
+        (initial.Image is { Length: 65_536 } ? initial with { Image = initial.Image.ToArray() } : initial,
+         trace.FinalImage is { Length: 65_536 } ? trace with { FinalImage = trace.FinalImage.ToArray() } : trace);
+
+    private static int CompareFrozen(Guid attempt, string request, string snapshot, ImmutableArray<byte> image,
+        ImmutableArray<CpuWindowFrame> observations, CpuWindowRuntimeStateInput initial, string stateDigest,
+        CpuWindowRuntimeTraceInput trace, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
         static void Require(bool accepted, string code, string reason)
         {
             if (!accepted) throw new VerificationRefusal("FG-CPU-WINDOW-RUNTIME-" + code, reason);
         }
 
-        ArgumentNullException.ThrowIfNull(initial);
-        ArgumentNullException.ThrowIfNull(trace);
         Require(attempt != Guid.Empty && Digest(request) && Digest(snapshot) && Digest(stateDigest) &&
             initial.SchemaVersion == "cw.cpu-window-state/v1" && trace.SchemaVersion == "cw.cpu-window-step-trace/v1" &&
             initial.AttemptId == attempt && trace.AttemptId == attempt && trace.StateSha256 == stateDigest &&
