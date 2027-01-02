@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -81,7 +82,7 @@ internal static partial class CpuWindowInspectCommand
                     byte[] candidateRequest = ReadPinnedJson(options["--request"], expected.RequestSha256,
                         CSharpHlsRequestReaderV2.MaxRequestBytes, token);
                     CpuWindowPhysicalAxes.RequireSameTarget(previous, snapshot, token);
-                    RequireSameRetirements(previous, snapshot, token);
+                    RequireSameRetirements(previous, snapshot, "FG-CPU-WINDOW-COMPILATION", token);
                     axisEvidence = CpuWindowCompilationAxes.Compare(change!, baselineRequest, candidateRequest, pins, expected, token);
                 }
                 else if (physicalAxis)
@@ -230,7 +231,6 @@ internal static partial class CpuWindowInspectCommand
                 a.AttemptId != b.AttemptId || a.SnapshotSha256 != b.SnapshotSha256 ||
                 a.BindingSha256 != b.BindingSha256 || a.ExpectationSha256 != b.ExpectationSha256 ||
                 changed is not [CompilerStep.Architecture, CompilerStep.Schedule, CompilerStep.Hwir, CompilerStep.Rtl] ||
-                !before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()) ||
                 !before.StepSource.AsSpan().SequenceEqual(after.StepSource.AsSpan()) ||
                 before.Frames.Length != after.Frames.Length)
                 throw new VerificationRefusal("FG-CPU-WINDOW-TARGET", "Expected one captured trace and changed physical stages.");
@@ -241,6 +241,7 @@ internal static partial class CpuWindowInspectCommand
                     !before.Frames[i].EffectMap.AsSpan().SequenceEqual(after.Frames[i].EffectMap.AsSpan()))
                     throw new VerificationRefusal("FG-CPU-WINDOW-TARGET", $"BIR or effects changed at retirement {i}.");
             }
+            RequireSameRetirements(before, after, "FG-CPU-WINDOW-TARGET", token);
         }
         else if (a.SnapshotSha256 == b.SnapshotSha256 || a.BindingSha256 == b.BindingSha256 ||
             !changed.Contains(CompilerStep.Semantic) || !changed.Contains(CompilerStep.Bir))
@@ -282,22 +283,29 @@ internal static partial class CpuWindowInspectCommand
     }
 
     private static void RequireSameRetirements(CpuWindowCheckpointSnapshot before, CpuWindowCheckpointSnapshot after,
-        CancellationToken token)
+        string diagnostic, CancellationToken token)
     {
-        if (!before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()) ||
-            before.Observations.Length != after.Observations.Length)
-            throw new VerificationRefusal("FG-CPU-WINDOW-COMPILATION", "Expected the same initial image and retirement count.");
+        if (!before.InitialImage.AsSpan().SequenceEqual(after.InitialImage.AsSpan()))
+            throw new VerificationRefusal(diagnostic, "Expected the same initial memory image.");
 
-        for (int i = 0; i < before.Observations.Length; i++)
+        CheckSide("dedicated", before.Observations, after.Observations);
+        CheckSide("shared", before.SharedObservations, after.SharedObservations);
+
+        void CheckSide(string side, ImmutableArray<CpuWindowFrame> previous, ImmutableArray<CpuWindowFrame> current)
         {
-            token.ThrowIfCancellationRequested();
-            var previous = before.Observations[i];
-            var current = after.Observations[i];
-            if (previous.ProgramCounter != current.ProgramCounter || previous.NextPc != current.NextPc ||
-                previous.Accumulator != current.Accumulator || previous.NextAccumulator != current.NextAccumulator ||
-                previous.Cycles != current.Cycles || previous.Write != current.Write ||
-                previous.ResultImageSha256 != current.ResultImageSha256 || !previous.Reads.SequenceEqual(current.Reads))
-                throw new VerificationRefusal("FG-CPU-WINDOW-COMPILATION", $"Architectural effects differ at retirement {i}.");
+            if (previous.IsDefaultOrEmpty || current.IsDefault || previous.Length != current.Length)
+                throw new VerificationRefusal(diagnostic, $"Expected the same {side} retirement count.");
+            for (int i = 0; i < previous.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var a = previous[i];
+                var b = current[i];
+                if (a.Ordinal != b.Ordinal || a.ProgramCounter != b.ProgramCounter || a.NextPc != b.NextPc ||
+                    a.Accumulator != b.Accumulator || a.NextAccumulator != b.NextAccumulator ||
+                    a.Cycles != b.Cycles || a.Write != b.Write || !a.Reads.SequenceEqual(b.Reads) ||
+                    a.InitialImageSha256 != b.InitialImageSha256 || a.ResultImageSha256 != b.ResultImageSha256)
+                    throw new VerificationRefusal(diagnostic, $"Architectural effects differ in {side} at retirement {i}.");
+            }
         }
     }
 

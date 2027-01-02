@@ -26,7 +26,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     bool sourceScalarBody = false,
     IReadOnlyDictionary<ILocalSymbol, (string Extent, int MinimumLength)>? boundedZeroArrays = null,
     SemanticModel? sourceModel = null,
-    IReadOnlyDictionary<ILocalSymbol, ImmutableArray<string>>? boundedRectangularArrays = null)
+    IReadOnlyDictionary<ILocalSymbol, ImmutableArray<string>>? boundedRectangularArrays = null,
+    IReadOnlyDictionary<CaptureId, ImmediateStaticDelegate.CapturedReceiver>? delegateReceivers = null)
 {
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
@@ -76,13 +77,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         switch (operation)
         {
             case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
-                OwnedConstantLookup.TryEmptyArrayQuery(operation, out var emptyQuery):
-                int emptyValue = emptyQuery switch
-                {
-                    OwnedConstantLookup.BoundedArrayQuery.Rank => 1,
-                    OwnedConstantLookup.BoundedArrayQuery.UpperBound => -1,
-                    _ => 0
-                };
+                OwnedConstantLookup.TryEmptyArrayQuery(operation, out int emptyValue):
                 return emit(BehavioralOpcode.Constant, [], type, operation, emptyValue, null, null);
             case IPropertyReferenceOperation or IInvocationOperation
                 when loadMemory is null &&
@@ -102,13 +97,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IPropertyReferenceOperation or IInvocationOperation
                 when loadMemory is null &&
                     OwnedConstantLookup.TryFreshBoundedQuery(operation, cancellationToken,
-                        out IOperation freshZeroShapeExtent, out var freshZeroShapeQuery):
+                        out IOperation freshZeroShapeExtent, out var freshZeroShapeQuery, sourceModel):
                 string freshZeroShapeValue = Lower(freshZeroShapeExtent);
                 return LowerBoundedArrayQuery(freshZeroShapeQuery, freshZeroShapeValue, operation, type);
             case IPropertyReferenceOperation or IInvocationOperation
                 when loadMemory is null &&
                     OwnedConstantLookup.TryFreshBoundedRectangularQuery(operation, cancellationToken,
-                        out var rectangularExtents, out var rectangularQuery, out int rectangularAxis):
+                        out var rectangularExtents, out var rectangularQuery, out int rectangularAxis, sourceModel):
                 return LowerRectangularQuery(LowerRectangularExtents(rectangularExtents), rectangularQuery,
                     rectangularAxis, operation, type);
             case IArrayElementReferenceOperation localZeroRead when loadMemory is null &&
@@ -126,20 +121,20 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 foreach (IOperation index in localRectangularRead.Indices) _ = Lower(index);
                 return emit(BehavioralOpcode.Constant, [], type, localRectangularRead, BigInteger.Zero, null, null);
             case IArrayElementReferenceOperation freshRead when loadMemory is null &&
-                OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken, out IOperation freshExtent):
+                OwnedConstantLookup.TryFreshBoundedRead(freshRead, cancellationToken, out IOperation freshExtent, sourceModel):
                 _ = Lower(freshExtent);
                 _ = Lower(freshRead.Indices[0]);
                 return emit(BehavioralOpcode.Constant, [], type, freshRead, BigInteger.Zero, null, null);
             case IArrayElementReferenceOperation rectangularRead when loadMemory is null &&
                 OwnedConstantLookup.TryFreshBoundedRectangularRead(rectangularRead, cancellationToken,
-                    out var readExtents):
+                    out var readExtents, sourceModel):
                 foreach (IOperation extent in readExtents) _ = Lower(extent);
                 foreach (IOperation index in rectangularRead.Indices) _ = Lower(index);
                 return emit(BehavioralOpcode.Constant, [], type, rectangularRead, BigInteger.Zero, null, null);
             case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, Tables, out int size):
                 return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
             case IPropertyReferenceOperation or IInvocationOperation when loadMemory is null &&
-                OwnedConstantLookup.TryRowQuery(operation, Tables, cancellationToken, out var selectedRows):
+                OwnedConstantLookup.TryRowQuery(operation, Tables, cancellationToken, out var selectedRows, sourceModel):
                 return LowerRowProperty(operation, selectedRows, type);
             case IInvocationOperation dimension when OwnedConstantLookup.TryBindDimension(dimension, Tables, out int extent):
                 return emit(BehavioralOpcode.Constant, [], type, dimension, extent, null, null);
@@ -1582,14 +1577,14 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
     {
         if (OwnedConstantLookup.TryJaggedRead(read, Tables, cancellationToken, out var rows,
-                out int firstAddress, out int lastAddress))
+                out int firstAddress, out int lastAddress, sourceModel))
             return LowerJagged(read, type, rows, firstAddress, lastAddress);
         if (OwnedConstantLookup.Unwrap(read.ArrayReference) is IArrayElementReferenceOperation)
             throw new BehavioralExpressionRefusalException(
                 "A jagged lookup needs fresh nonempty scalar rows, at most 256 words and a safe column for every selected row.");
         if (!OwnedConstantLookup.TryBind(read, Tables, out var dimensions, out var entries,
                 out int minimumIndex, out int maximumIndex,
-                cancellationToken))
+                cancellationToken, sourceModel))
             throw new BehavioralExpressionRefusalException(
                 "A constant lookup requires an immutable scalar array of rank 1 to 4, at most 256 elements and an in-range index on every axis.");
 
@@ -1728,7 +1723,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         // A newly created static method group can be invoked in the same expression
         // without storing a delegate or extending its lifetime. Resolve the exact
         // method symbol, then lower its scalar body through the ordinary helper path.
-        if (ImmediateStaticDelegate.TryResolve(invocation, out IMethodSymbol target, sourceModel))
+        if (ImmediateStaticDelegate.TryResolve(invocation, out IMethodSymbol target, sourceModel) ||
+            ImmediateStaticDelegate.TryResolveCaptured(invocation, delegateReceivers, out target))
             return LowerOwnedCall(target, invocation.Arguments, invocation.Type, sameStateReceiver: false,
                 delegateInvoke: invocation.TargetMethod);
 
@@ -1759,7 +1755,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
         chargeExpansion();
 
         IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
-        foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
+        var orderedArguments = actuals.OrderBy(argument => argument.ArgumentKind != ArgumentKind.Explicit)
+            .ThenBy(argument => argument.Syntax.SpanStart).ToArray();
+        foreach (IArgumentOperation argument in orderedArguments)
         {
             int ordinal = argument.Parameter?.Ordinal ?? -1;
             IParameterSymbol? invocationParameter = delegateInvoke is null ||
@@ -1773,7 +1771,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 : invocationParameter is not null && expectedParameter is not null &&
                   SymbolEqualityComparer.Default.Equals(argument.Parameter, invocationParameter) &&
                   SymbolEqualityComparer.Default.Equals(invocationParameter.Type, expectedParameter.Type);
-            if (argument.ArgumentKind != ArgumentKind.Explicit || !exactParameter ||
+            if ((argument.ArgumentKind != ArgumentKind.Explicit &&
+                 (delegateInvoke is null || !ImmediateStaticDelegate.IsLiteralDefaultArgument(argument))) ||
+                !exactParameter ||
                 argumentValues[ordinal] is not null || argument.Parameter!.RefKind != RefKind.None)
                 throw new BehavioralExpressionRefusalException("Helper arguments must bind exactly once to ordinary value parameters.");
             argumentValues[ordinal] = argument.Value;
@@ -1783,7 +1783,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
         // Evaluate in source argument order, then bind the converted values by exact parameter ordinal.
         Dictionary<IParameterSymbol, string> bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-        foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
+        foreach (IArgumentOperation argument in orderedArguments)
         {
             IParameterSymbol parameter = method.Parameters[argument.Parameter!.Ordinal];
             string value = Lower(argument.Value);

@@ -783,8 +783,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 if (TryMaskedAddress(index, (ulong)depth, out address, out mask) &&
                     integers.Contains(address, SymbolEqualityComparer.Default)) return true;
                 // Preserve the inner mask before applying the signed offset.
-                // The intermediate range [0, inner] must fit after the offset,
-                // even when the source explicitly enables overflow checks.
+                // OR forces literal bits to one. Remove them from the input
+                // mask before lowering to addition. XOR still requires disjoint bits.
                 IOperation expression = index;
                 IParameterSymbol? callerInput = null;
                 IParameterSymbol? helperInput = null;
@@ -806,12 +806,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 }
                 IOperation core = expression;
                 if (TryStripAddressMasks(ref core, out int outer) && outer >= 0 && outer < depth &&
-                    core is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract,
+                    core is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                            BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
                         OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } arithmetic)
                 {
                     IOperation value = arithmetic.LeftOperand;
                     IOperation constant = arithmetic.RightOperand;
                     bool subtract = arithmetic.OperatorKind == BinaryOperatorKind.Subtract;
+                    bool or = arithmetic.OperatorKind == BinaryOperatorKind.Or;
+                    bool xor = arithmetic.OperatorKind == BinaryOperatorKind.ExclusiveOr;
                     if (!subtract && value.ConstantValue.HasValue) (value, constant) = (constant, value);
                     if (constant.ConstantValue is { HasValue: true, Value: int literal } && IsLiteralMask(constant) &&
                         TryMaskedAddress(value, (ulong)depth, out var input, out int inner) &&
@@ -819,12 +822,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                             SymbolEqualityComparer.Default.Equals(input, helperInput)))
                     {
                         long signedOffset = subtract ? -(long)literal : literal;
-                        if (signedOffset != 0 && signedOffset >= int.MinValue && signedOffset <= int.MaxValue - inner)
+                        int retainedMask = or ? inner & ~literal : inner;
+                        if (signedOffset != 0 && signedOffset >= int.MinValue && signedOffset <= int.MaxValue - retainedMask &&
+                            (!(or || xor) || (literal > 0 && literal < depth && (retainedMask & literal) == 0)))
                         {
                             address = callerInput ?? input;
                             mask = outer;
                             offset = (int)signedOffset;
-                            innerMask = inner;
+                            innerMask = retainedMask;
                             if (!subtract && signedOffset > 0) return true;
                         }
                     }

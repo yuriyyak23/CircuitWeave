@@ -309,6 +309,9 @@ public sealed partial class HardwareSchedulingStages
         }
         string prefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
             projection.TypedBodyDigest, projection.BehavioralDigest);
+        var inputLiterals = ImmutableDictionary.CreateBuilder<string, BehavioralScheduleLiteral>(StringComparer.Ordinal);
+        var inputArgumentTypes = ImmutableDictionary.CreateBuilder<string, HwBitVectorType>(StringComparer.Ordinal);
+        var returnTypes = ImmutableArray.CreateBuilder<HwBitVectorType>(sources.Count);
         for (int i = 0; i < sources.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -335,7 +338,12 @@ public sealed partial class HardwareSchedulingStages
             Dictionary<string, string> inputBindings = rootInputs[i].ToDictionary(p => p.Name, p => shared[p.Name].Name, StringComparer.Ordinal);
             string Signal(string id) => inputBindings.TryGetValue(id, out string? portName) ? portName : Ssa(id);
             inputs.AddRange(bir.InputValueIds.Select(Ssa));
+            foreach (var (value, literal) in bir.InputLiterals)
+                inputLiterals.Add(Ssa(value), literal);
             returns.Add(Ssa(bir.ReturnValueId));
+            if (bir.ReturnTypes is not [var returnType])
+                throw new InvalidDataException("A scheduled scalar root requires one admitted BIR return type.");
+            returnTypes.Add(returnType);
             foreach (BehavioralScheduleOperationV1 op in bir.Operations)
                 operations.Add(op with { OperationId = prefix + operations.Count.ToString("D4", System.Globalization.CultureInfo.InvariantCulture),
                     ResultValueId = Ssa(op.ResultValueId), OperandValueIds = op.OperandValueIds.Select(Ssa).ToArray() });
@@ -368,18 +376,27 @@ public sealed partial class HardwareSchedulingStages
                 string scope = Scope(sources.Count, i);
                 foreach ((string argumentId, int ordinal) in sources[i].Projection!.InputArgumentOrdinals)
                 {
-                    if (ordinal < 0 || ordinal >= rootInputs[i].Length)
-                        throw new InvalidDataException("Root argument ordinal is outside its formal input list.");
+                    if (ordinal < 0 || ordinal >= rootInputs[i].Length ||
+                        !sources[i].Projection!.InputArgumentTypes.TryGetValue(argumentId, out var type))
+                        throw new InvalidDataException("Root argument lacks an admitted type or maps outside its formal input list.");
                     string portName = shared[rootInputs[i][ordinal].Name].Name;
                     inputOrdinals.Add(scope + argumentId, portOrdinals[portName]);
+                    inputArgumentTypes.Add(scope + argumentId, type);
                 }
             }
             projection = projection with { Operations = operations.ToArray(), InputValueIds = inputs.ToArray(),
-                InputArgumentOrdinals = inputOrdinals.ToImmutableDictionary(StringComparer.Ordinal) };
+                InputArgumentOrdinals = inputOrdinals.ToImmutableDictionary(StringComparer.Ordinal),
+                InputArgumentTypes = inputArgumentTypes.ToImmutable(),
+                InputLiterals = inputLiterals.ToImmutable() };
             design = design with { Modules = [primary with { Nodes = nodes.ToArray(), Ports = ports.ToArray(),
                 Contract = primary.Contract! with { Ports = ports.ToArray() } }] };
         }
-        projection = projection with { ReturnValueId = returns[0], ReturnValueIds = returns.ToArray() };
+        projection = projection with
+        {
+            ReturnValueId = returns[0],
+            ReturnValueIds = returns.ToArray(),
+            ReturnTypes = returnTypes.MoveToImmutable()
+        };
         ScheduleProblemBuildResult built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
             schedule.PeriodPicoseconds, schedule.Timing, schedule.Resources);
         PreparedHardwareSchedule prepared = new PreparedHardwareSchedule(design, projection,

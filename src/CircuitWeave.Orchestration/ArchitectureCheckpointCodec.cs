@@ -108,7 +108,8 @@ internal static class ArchitectureCheckpointCodec
         // A reference-keyed batch entry can predate mutations of nested plan
         // collections. Re-encode the current composition for every reopen.
         byte[] retained = SemanticCheckpointCodec.SnapshotBytes(bytes, token);
-        byte[] current = Encode(admitted, token);
+        BehavioralScheduleProjectionV1 projection = SemanticCheckpointCodec.FreezeForWire(admitted.Projection, token);
+        byte[] current = Encode(admitted with { Projection = projection }, token);
         token.ThrowIfCancellationRequested();
         if (!BytesEqual(retained, current, token))
             throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
@@ -135,14 +136,7 @@ internal static class ArchitectureCheckpointCodec
             payload.Roots.Any(root => root is null || root.Inputs is null))
             throw new InvalidDataException("Invalid architecture checkpoint contents.");
 
-        BehavioralScheduleProjectionV1 projection = payload.Projection with
-        {
-            InputValueIds = payload.Projection.InputValueIds.ToImmutableArray(),
-            Operations = payload.Projection.Operations.Select(operation => operation with
-                { OperandValueIds = operation.OperandValueIds.ToImmutableArray() }).ToImmutableArray(),
-            ReturnValueIds = payload.Projection.ReturnValueIds.ToImmutableArray(),
-            InputArgumentOrdinals = payload.Projection.InputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
-        };
+        // Use the matching admission snapshot so the reopened plan retains ROM evidence.
         PreparedHardwareSchedule reopened = new PreparedHardwareSchedule(payload.Design.Open(),
             projection, payload.Problem, payload.Names.ToImmutableHashSet(StringComparer.Ordinal),
             payload.Resets.ToImmutableDictionary(StringComparer.Ordinal),

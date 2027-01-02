@@ -37,9 +37,11 @@ public static class FixedPointPipelineReplay
         bool signed = profile == FixedPointMultiplyProfiles.SignedNearestTiesEvenWrap ||
             profile is FixedPointMultiplyProfiles.SignedFloorWrap or
             FixedPointMultiplyProfiles.SignedTowardZeroWrap or FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap or
-            FixedPointMultiplyProfiles.SignedCeilingWrap || FixedPointMultiplyProfiles.IsSaturating(profile);
+            FixedPointMultiplyProfiles.SignedCeilingWrap ||
+            profile is FixedPointMultiplyProfiles.SignedQ15FloorSaturate or FixedPointMultiplyProfiles.SignedFloorSaturate;
+        bool unsignedSaturate = profile == FixedPointMultiplyProfiles.UnsignedFloorSaturate;
         bool saturate = FixedPointMultiplyProfiles.IsSaturating(profile);
-        bool ceiling = profile == FixedPointMultiplyProfiles.SignedCeilingWrap;
+        bool ceiling = FixedPointMultiplyProfiles.IsCeiling(profile);
         bool towardZero = profile == FixedPointMultiplyProfiles.SignedTowardZeroWrap;
         bool nearest = profile is FixedPointMultiplyProfiles.UnsignedNearestHalfUpWrap or
             FixedPointMultiplyProfiles.SignedNearestTiesPositiveWrap;
@@ -97,7 +99,8 @@ public static class FixedPointPipelineReplay
                     !((towardZero || nearestEven) && (op.Opcode is "add" or "and")) &&
                     !((nearest || ceiling) && op.Opcode == "add") &&
                     !(saturate && (op.Opcode is "eq" or "mux" ||
-                        profile == FixedPointMultiplyProfiles.SignedFloorSaturate && op.Opcode == "lt_signed"))) ||
+                        profile == FixedPointMultiplyProfiles.SignedFloorSaturate && op.Opcode == "lt_signed" ||
+                        unsignedSaturate && op.Opcode == "lt_unsigned"))) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None || op.ResultType.FourState ||
                 op.ResultType.Width is < 1 or > 64))
             throw Refuse("Unsupported register, output or scalar operation.");
@@ -110,6 +113,23 @@ public static class FixedPointPipelineReplay
             return new HwScalarValue(c.Type, Bits(c.BitPattern, c.Type.Width));
         }, StringComparer.Ordinal);
         var ops = module.Nodes.OfType<HwOperationNode>().ToDictionary(op => op.Id, StringComparer.Ordinal);
+        var registerInputs = registers.ToDictionary(r => r.Id, r => r.NextValue, StringComparer.Ordinal);
+        var resultCone = new HashSet<string>(StringComparer.Ordinal);
+        var pendingSignals = new Stack<string>();
+        pendingSignals.Push(resultReg);
+        while (pendingSignals.TryPop(out string? signal))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!resultCone.Add(signal))
+                continue;
+            if (registerInputs.TryGetValue(signal, out var next))
+                pendingSignals.Push(next);
+            else if (ops.TryGetValue(signal, out var operation))
+                foreach (string operand in operation.Operands)
+                    pendingSignals.Push(operand);
+        }
+        if (ops.Keys.Any(id => !resultCone.Contains(id)))
+            throw Refuse("Scalar operation is disconnected from the fixed-point result.");
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (var r in registers) types.Add(r.Id, r.Type);
         foreach (var c in constants) types.Add(c.Key, c.Value.Type);
@@ -159,7 +179,8 @@ public static class FixedPointPipelineReplay
             {
                 quotient--;
             }
-            if (saturate) quotient = Math.Clamp(quotient, short.MinValue, short.MaxValue);
+            if (unsignedSaturate) quotient = Math.Clamp(quotient, 0L, (long)ushort.MaxValue);
+            else if (saturate) quotient = Math.Clamp(quotient, short.MinValue, short.MaxValue);
             return unchecked((ushort)quotient);
         }
 
@@ -193,10 +214,20 @@ public static class FixedPointPipelineReplay
                 if (row.InValid) accepted++;
                 if (expected[^1].HasValue) retired++;
             }
+            // The final valid slot has already retired on its entry edge.
+            int inFlight = 0;
+            for (int stage = 0; stage < pipeline.ValidStages.Length; stage++)
+            {
+                bool occupied = state[pipeline.ValidStages[stage]] != BigInteger.Zero;
+                if (occupied != expected[stage].HasValue)
+                    throw Refuse($"Post-edge valid differs from the transaction model at edge {edge}, stage {stage}.");
+                if (occupied && stage < pipeline.ValidStages.Length - 1)
+                    inFlight++;
+            }
+            if (accepted != retired + dropped + inFlight)
+                throw Refuse($"Transaction conservation differs at edge {edge}.");
             bool actualValid = state[validReg] != BigInteger.Zero;
             ushort actualResult = checked((ushort)state[resultReg]);
-            if (actualValid != expected[^1].HasValue)
-                throw Refuse($"Post-edge valid differs from the transaction model at edge {edge}.");
             if (expected[^1] is ushort expectedResult && actualResult != expectedResult)
                 throw Refuse($"Post-edge result differs from the independent Q model at edge {edge}.");
             if (actualValid != row.ExpectedValid || actualResult != row.ExpectedResult)

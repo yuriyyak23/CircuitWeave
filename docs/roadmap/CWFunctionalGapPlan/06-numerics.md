@@ -102,3 +102,27 @@ SourceReviewed, адресная проверка NotRun. Владелец kerne
 `unsigned16-nearest-ties-even-wrap` принимает два `ushort` и F=1…16. Девять typed операций в порядке SSA включают два расширения до `uint`, multiply, логический сдвиг произведения на F, выделение чётности частного через `& 1u`, прибавление к произведению bias `2^(F−1)−1`, прибавление чётности, логический сдвиг суммы на F и unchecked сужение до `ushort`. Максимальная сумма `65535² + 32768` помещается в UInt32. Admission сверяет точные типы, связи, обе константы сдвига, маску и bias в BIR и HWIR. Физическая проверка учитывает только подтверждённое forwarding. Другие формы и масштабы вне диапазона отклоняются.
 
 Независимый Int64 replay использует DivRem, сравнивает удвоенный остаток с делителем и увеличивает частное при превышении половины или нечётном частном на точной половине. Результат сужается с wrap. Проверяются post-edge valid и данные, reset, enable, stall и завершение транзакций. SourceReviewed, acceptance NotRun. Kernel owner предоставляет pinned request и независимые CLR-векторы, target owner — расписание, Host/Linux — RTL captures. Проверить F=1 и F=16, точную половину с чётным и нечётным частным, соседние остатки и максимальные операнды. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--unsigned16-nearest-ties-even-wrap)
+
+<a id="fg-10--unsigned16-floor-saturate"></a>
+
+## FG-10/T06 · unsigned16 floor saturate
+
+`unsigned16-floor-saturate` допускает F=1…16. Семь typed операций выполняют два zext UInt16 до UInt32, точное произведение, логический сдвиг на F, unsigned comparison, select и truncate до UInt16. В HWIR сравнение с максимумом использует `lt_unsigned` с обратным порядком операндов, затем `mux` выбирает 65535 или сдвинутое значение. Проверяются точные типы, константы, связи и размещение FU. CLI сообщает `Saturate`.
+
+Независимый Int64 oracle вычисляет произведение и частное через DivRem, ограничивает частное пределами UInt16 и только затем сужает его. SourceReviewed, Release CLI BuildConfirmed (6177 предупреждений, 0 ошибок), acceptance NotRun. Kernel owner передаёт pinned request и независимые CLR-векторы, владелец цели — schedule, Host/Linux — захваты и pins. Проверить границу 65535, насыщение, F=1 и F=16, stall и reset. Подмена порядка сравнения, signedness или входа mux должна отказать. [Профиль](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Очередь](../../TEST_TODO.md#fg-10--unsigned16-floor-saturate)
+
+<a id="fg-10--unsigned16-ceiling-wrap"></a>
+
+## FG-10/T06 · unsigned16 ceiling wrap
+
+`unsigned16-ceiling-wrap` допускает F=1…16 и exact source `unchecked((ushort)((((uint)a * (uint)b) + U32BiasLiteral) >> FInt32Literal))`, где bias равен `2^F−1`. В худшем случае при F=16 `65535² + 65535 = 4,294,901,760`, что ниже `UInt32.MaxValue`; UInt32 product и biased sum не переполняются. Профиль использует существующий exact six-operation matcher и physical check: zext, zext, mul, add, lshr, trunc с заданными типами, constants, SSA edges и FU reservations. CLI сообщает `Ceiling`/`Wrap`.
+
+Независимый DivRem oracle увеличивает quotient только при положительном remainder, затем применяет UInt16 wrap. SourceReviewed, CLI Release BuildConfirmed (6192 warnings, 0 errors), acceptance NotRun. Kernel owner предоставляет pinned request и CLR vectors, target owner — pinned schedule, Host/Linux — точные RTL captures и tool pins. Следующий результат — F=1…16, точная кратность и ненулевой остаток, максимум biased sum, wrap boundary, stall/reset/drain. [Profile](../../../src/CircuitWeave.Orchestration/FixedPointMultiplyProfile.cs) · [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [Queue](../../TEST_TODO.md#fg-10--unsigned16-ceiling-wrap).
+
+<a id="fg-10--fixed-replay-stage-conservation"></a>
+
+## FG-10/T06 · fixed replay stage conservation
+
+`FixedPointPipelineReplay` сверяет каждую post-edge valid-стадию с независимой моделью транзакций на каждом такте. Инвариант conservation — `accepted = retired + dropped + inFlight`; конечная valid-стадия на входном edge уже считается retired и в `inFlight` не входит. Replay также отклоняет scalar operations, не связанные с результатом fixed-point через регистры, и проверяет каждый операционный stage против независимой Q-модели. Штатный CLI выполняет `CheckPhysical` до replay, так что replay получает свежепроверенные physical bindings. Схемы и pins не менялись.
+
+SourceReviewed, Release CLI BuildConfirmed (3947 предупреждений, 0 ошибок), acceptance NotRun. Kernel owner предоставляет pinned request и vectors, target owner — расписание и captures; следующий результат — независимый replay на этих входах с проверкой conservation, reset, stall, drop и drain. [Replay](../../../src/CircuitWeave.Verification/FixedPointPipelineReplay.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.FixedPoint.cs) · [Очередь](../../TEST_TODO.md#fg-10--fixed-replay-stage-conservation)

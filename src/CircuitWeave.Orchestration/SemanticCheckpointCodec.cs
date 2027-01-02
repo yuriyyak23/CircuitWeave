@@ -104,7 +104,9 @@ internal static class SemanticCheckpointCodec
                 !EqualBytes(stored.Candidate.Bytes, canonicalCandidate, token))
                 throw new InvalidDataException("Semantic checkpoint candidate failed current HWIR admission.");
             HardwareSchedulingStages.ValidateRoot(stored.Projection, candidate, token);
-            BehavioralScheduleProjectionV1 projection = Freeze(stored.Projection, token);
+            // The wire projection has already matched fresh admission byte for byte.
+            // Carry forward admission-only evidence from that fresh projection.
+            BehavioralScheduleProjectionV1 projection = Freeze(reprojected.Sources[i].Projection!, token);
             results.Add(new BehavioralScheduleProjectionResult(projection, null) { Candidate = candidate });
         }
 

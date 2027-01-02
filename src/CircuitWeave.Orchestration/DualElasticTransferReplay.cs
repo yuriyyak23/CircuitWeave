@@ -25,6 +25,9 @@ public sealed record DualElasticReplayResult(ImmutableArray<int> Accepted, Immut
 
     [System.Text.Json.Serialization.JsonIgnore]
     public int ConsecutiveContendedAlternations { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<int> SharedSlotReplacementsByWorker { get; init; }
 }
 
 /// <summary>Replay independent worker pipelines and the shared registered round-robin slot.</summary>
@@ -124,6 +127,7 @@ public static class DualElasticTransferReplay
         int preferred = 0;
         int contendedGrants = 0, sharedStallEdges = 0, resetEdges = 0;
         int[] contendedGrantsByWorker = [0, 0];
+        int[] sharedSlotReplacementsByWorker = [0, 0];
         int previousContendedGrant = -1;
         int consecutiveContendedAlternations = 0;
         // Walk from oldest to newest, including the shared slot. Equal payloads
@@ -209,6 +213,9 @@ public static class DualElasticTransferReplay
             int grant = Grant(shared, row.OutReady, preferred, tail);
             if (grant >= 0)
             {
+                if (row.OutReady && shared is { } retiring && retiring.Worker != grant)
+                    sharedSlotReplacementsByWorker[grant]++;
+
                 if (tail[0].HasValue && tail[1].HasValue)
                 {
                     contendedGrants++;
@@ -286,7 +293,8 @@ public static class DualElasticTransferReplay
         return new([.. accepted], [.. retired], [.. dropped], edges.Length, contendedGrants, sharedStallEdges, resetEdges)
         {
             ContendedGrantsByWorker = [.. contendedGrantsByWorker],
-            ConsecutiveContendedAlternations = consecutiveContendedAlternations
+            ConsecutiveContendedAlternations = consecutiveContendedAlternations,
+            SharedSlotReplacementsByWorker = [.. sharedSlotReplacementsByWorker]
         };
     }
 }

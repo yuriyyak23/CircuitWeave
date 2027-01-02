@@ -148,7 +148,7 @@ internal static partial class OwnedConstantLookup
     internal static bool TryBind(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables,
         out int[] dimensions, out IReadOnlyList<IOperation> elements, out int minimumIndex, out int maximumIndex,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, SemanticModel? sourceModel = null)
     {
         dimensions = [];
         elements = [];
@@ -166,6 +166,7 @@ internal static partial class OwnedConstantLookup
             return false;
         // Check each coordinate before flattening. A column overflow must
         // not alias the next row even if the linear index is in range.
+        var indices = IndexProofOperands(read, sourceModel, cancellationToken);
         int budget = 2048;
         if (!TryBounds(true, out int low, out int high))
         {
@@ -185,7 +186,7 @@ internal static partial class OwnedConstantLookup
             min = max = 0;
             for (int axis = 0; axis < shape.Length; axis++)
             {
-                if (!TryIndexRange(read.Indices[axis], tables, ref budget, cancellationToken, out var range,
+                if (!TryIndexRange(indices[axis], tables, ref budget, cancellationToken, out var range,
                         correlate: correlate) ||
                     range.Min < 0 || range.Min > range.Max || range.Max >= shape[axis]) return false;
                 min = min * shape[axis] + (int)range.Min;
@@ -302,6 +303,11 @@ internal static partial class OwnedConstantLookup
         if (operation is IInvocationOperation call && TryBindDimension(call, tables, out int dimension))
         {
             range = (dimension, dimension);
+            return true;
+        }
+        if (TryEmptyArrayQuery(operation, out int emptyShapeValue))
+        {
+            range = (emptyShapeValue, emptyShapeValue);
             return true;
         }
         if (TryBoundedShapeRange(operation, ref budget, token, out range, depth, correlate))

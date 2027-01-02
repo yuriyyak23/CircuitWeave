@@ -104,6 +104,12 @@ internal static class GuardedRamBankVcd
                     throw Refuse($"Invalid signal declaration for {side}.");
                 string path = string.Join('/', scopes) + "/" + fields[4];
                 if (!wanted.TryGetValue(path, out int index)) continue;
+                // The map identifies a whole cell, with data bit zero at the
+                // least significant position. Width alone cannot prove this.
+                if (index < paths.Length &&
+                    (fields[1] is not ("reg" or "wire" or "logic") ||
+                     fields.Length == 7 && fields[5] != "[7:0]"))
+                    throw Refuse($"Expected an eight-bit bank vector in descending bit order for {side}, {path}.");
                 if (fields[2] != widths[index].ToString(CultureInfo.InvariantCulture) || !found.Add(path))
                     throw Refuse($"Signal width or alias differs for {side}, {path}.");
                 if (!symbols.TryGetValue(fields[3], out var aliases))
@@ -130,9 +136,10 @@ internal static class GuardedRamBankVcd
     {
         var snapshots = new byte[(scenario.Vectors.Count + 1) / 2][];
         var values = new ulong?[widths.Length];
+        var cellChanged = new bool[cells];
         var outputBits = new Dictionary<string, string>(outputs.Length, StringComparer.Ordinal);
         int index = -1;
-        bool dump = false;
+        bool dump = false, inDump = false;
 
         // The next input assignment shares the display timestamp. Use settled Q
         // in each stimulus slot before that next assignment changes the clock.
@@ -158,16 +165,14 @@ internal static class GuardedRamBankVcd
             }
             if (ExternalSimulationDigests.PackOutputs(outputs, outputBits) != captured[index].ActualHex)
                 throw Refuse($"Top-level outputs differ from the capture transcript for {side} at stimulus {index}.");
-            var state = high ? new byte[cells] : snapshots[index / 2];
+            if (!high) return;
+            var state = new byte[cells];
             for (int cell = 0; cell < cells; cell++)
             {
-                byte data = (byte)(values[cell] ??
+                state[cell] = (byte)(values[cell] ??
                     throw Refuse($"Unknown Q for {side} at stimulus {index}, cell {cell}."));
-                if (high) state[cell] = data;
-                else if (data != state[cell])
-                    throw Refuse($"Q changed on a falling edge for {side} at stimulus {index}, cell {cell}.");
             }
-            if (high) snapshots[index / 2] = state;
+            snapshots[index / 2] = state;
         }
 
         using var lines = new StringReader(body);
@@ -179,23 +184,27 @@ internal static class GuardedRamBankVcd
             switch (row[0])
             {
                 case '#':
-                    if (!ulong.TryParse(row[1..], NumberStyles.None, CultureInfo.InvariantCulture, out ulong tick) ||
+                    if (inDump || !ulong.TryParse(row[1..], NumberStyles.None, CultureInfo.InvariantCulture, out ulong tick) ||
                         tick != (ulong)(index + 1) * 1000 || index >= scenario.Vectors.Count - 1 &&
                         tick != (ulong)scenario.Vectors.Count * 1000)
                         throw Refuse($"Unexpected VCD timestamp for {side}.");
                     CompleteSlot();
                     index++;
+                    Array.Clear(cellChanged);
                     break;
                 case '$':
-                    if (row.SequenceEqual("$dumpvars") && index == 0 && !dump) dump = true;
-                    else if (!row.SequenceEqual("$end"))
+                    if (row.SequenceEqual("$dumpvars") && index == 0 && !dump)
+                        dump = inDump = true;
+                    else if (row.SequenceEqual("$end") && inDump)
+                        inDump = false;
+                    else
                         throw Refuse($"Unsupported VCD body directive for {side}.");
                     break;
                 case 'b':
                 case 'B':
                     int split = row.IndexOfAny(' ', '\t');
                     if (split < 2) throw Refuse($"Malformed VCD vector for {side}.");
-                    Update(row[split..].Trim(), row[1..split]);
+                    Update(row[split..].Trim(), row[1..split], scalar: false);
                     break;
                 case '0':
                 case '1':
@@ -203,21 +212,24 @@ internal static class GuardedRamBankVcd
                 case 'X':
                 case 'z':
                 case 'Z':
-                    Update(row[1..], row[..1]);
+                    Update(row[1..], row[..1], scalar: true);
                     break;
                 default:
                     throw Refuse($"Unsupported VCD value change for {side}.");
             }
         }
-        if (!dump || index < scenario.Vectors.Count - 1)
+        if (!dump || inDump || index < scenario.Vectors.Count - 1)
             throw Refuse($"Incomplete VCD trace for {side}.");
         CompleteSlot();
         return snapshots;
 
-        void Update(ReadOnlySpan<char> symbol, ReadOnlySpan<char> bits)
+        void Update(ReadOnlySpan<char> symbol, ReadOnlySpan<char> bits, bool scalar)
         {
             if (!symbols.TryGetValue(symbol.ToString(), out var slots)) return;
-            if (index < 0 || index >= scenario.Vectors.Count || bits.IsEmpty || bits.Length > widths[slots[0]])
+            // A shortened binary vector (b1) is legal. A scalar change (1)
+            // cannot be used to overwrite a multi-bit observation.
+            if (index < 0 || index >= scenario.Vectors.Count || bits.IsEmpty || bits.Length > widths[slots[0]] ||
+                scalar && widths[slots[0]] != 1)
                 throw Refuse($"Invalid selected signal update for {side}.");
             ulong value = 0;
             bool unknown = false;
@@ -227,7 +239,31 @@ internal static class GuardedRamBankVcd
                 else if (bit is 'x' or 'X' or 'z' or 'Z') unknown = true;
                 else throw Refuse($"Malformed selected signal update for {side}.");
             }
-            foreach (int slot in slots) values[slot] = unknown ? null : value;
+            ulong? next = unknown ? null : value;
+            foreach (int slot in slots)
+            {
+                if (slot < cells && index > 0 && values[slot] != next)
+                {
+                    if (index % 2 != 0)
+                        throw Refuse($"Q changed on a falling edge for {side} at stimulus {index}, cell {slot}.");
+                    // A synchronous cell may settle once at a rising edge.
+                    // The settled value is later checked against the bank model.
+                    if (next is null || cellChanged[slot])
+                        throw Refuse($"Unexpected Q transition for {side} at stimulus {index}, cell {slot}.");
+                    cellChanged[slot] = true;
+                }
+
+                // The harness drives each input once at the start of the slot.
+                // A later restore must not hide an extra clock or input change.
+                if ((slot == cells || slot >= cells + 1 + outputs.Length) && values[slot] != next)
+                {
+                    string port = slot == cells ? scenario.ClockedPair!.ClockPort : inputs[slot - cells - 1 - outputs.Length].Name;
+                    ulong expected = Convert.ToUInt64(scenario.Vectors[index].Inputs[port], 16);
+                    if (next != expected)
+                        throw Refuse($"Unexpected transition on {port} for {side} at stimulus {index}.");
+                }
+                values[slot] = next;
+            }
         }
     }
 

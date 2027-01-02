@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace CircuitWeave.Orchestration.External;
 
@@ -169,27 +168,48 @@ public static class ExternalTargetReportImporter
     // A deliberately narrow machine-readable output grammar. Real tool adapters
     // must produce independently captured raw reports conforming to this grammar.
     // A synthetic fixture cannot make the output verified.
+    private static bool TryReadField(string report, string name, out ReadOnlySpan<char> field)
+    {
+        field = default;
+        // A malformed second occurrence cannot be ignored in favour of a valid one.
+        foreach (var range in report.AsSpan().Split('\n'))
+        {
+            var line = report.AsSpan(range).Trim(" \t");
+            int colon = line.IndexOf(':');
+            if (colon < 0 || !line[..colon].TrimEnd(" \t").SequenceEqual(name)) continue;
+            if (!field.IsEmpty) return false;
+            field = line[(colon + 1)..].TrimStart(" \t");
+            if (field.IsEmpty) return false;
+        }
+        return !field.IsEmpty;
+    }
+
     private static bool TryReadDecimal(string report, string name, out decimal value)
     {
         value = 0m;
-        MatchCollection matches = Regex.Matches(report,
-            @"(?m)^" + Regex.Escape(name) +
-            @"[ \t]*:[ \t]*([-+]?[0-9]+(?:\.[0-9]+)?)[ \t]*$",
-            RegexOptions.CultureInvariant);
-        return matches.Count == 1 &&
-            decimal.TryParse(matches[0].Groups[1].Value, NumberStyles.AllowLeadingSign |
-                NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+        if (!TryReadField(report, name, out var field)) return false;
+        var magnitude = field[0] is '-' or '+' ? field[1..] : field;
+        int point = magnitude.IndexOf('.');
+        var whole = point < 0 ? magnitude : magnitude[..point];
+        var fraction = point < 0 ? default : magnitude[(point + 1)..];
+        if (whole.IsEmpty || whole.ContainsAnyExceptInRange('0', '9') ||
+            point >= 0 && (fraction.IsEmpty || fraction.ContainsAnyExceptInRange('0', '9')))
+            return false;
+
+        // Decimal.TryParse may round a tiny timing violation to zero. Strip
+        // redundant zeros first, then require the exact scale of the source.
+        int scale = fraction.TrimEnd('0').Length;
+        if (scale > 28) return false;
+        if (point >= 0) field = field[..(field.Length - fraction.Length + scale)];
+        return decimal.TryParse(field, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out value) && value.Scale == scale;
     }
 
     private static bool TryReadInt(string report, string name, out int value)
     {
         value = 0;
-        MatchCollection matches = Regex.Matches(report,
-            @"(?m)^" + Regex.Escape(name) + @"[ \t]*:[ \t]*([0-9]+)[ \t]*$",
-            RegexOptions.CultureInvariant);
-        return matches.Count == 1 &&
-            int.TryParse(matches[0].Groups[1].Value,
-                NumberStyles.None, CultureInfo.InvariantCulture, out value);
+        return TryReadField(report, name, out var field) && !field.ContainsAnyExceptInRange('0', '9') &&
+            int.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
 
     public static ExternalTargetImplementationObservation Inspect(

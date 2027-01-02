@@ -100,3 +100,27 @@ For self-overwrite, expect fetch `(0100,32)`, low read `(0101,01)`, high read
 T-states. Both reads observe v0 before the write advances to v1. The input image
 is independently retained for comparison. Each output differs only at its store
 address.
+
+<a id="c624-mixed-proposed-vectors"></a>
+
+## C624 · Proposed mixed STA → CMA → STA → NOP vectors
+
+**Proposed · SourceReviewed · Execution NotRun.** The five raw Actual8080 source files match the pins above at Studio `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, tree `aa4bac7003e4d3c6e14aa0531b6f83c4ab65c5df`. The sample path has no local diff. The additional exact methods are `M:emu8080.Core.Ops.CMA(emu8080.Core.Memory,emu8080.Core.Cpu)` and `M:emu8080.Core.Ops.NOP(emu8080.Core.Memory,emu8080.Core.Cpu)`. Dispatch is the literal `0x32`, `0x2F`, `0x32`, `0x00` sequence through the same Step and ProcessOp. CMA complements A and increments PC once, NOP only increments PC, and both return 4. STA reads low before high, writes A once, advances PC by three and returns 13.
+
+For both vectors use A=5A, a non-halted CPU, disabled interrupts, an empty queue, interrupt-enable delay zero and unchanged remaining architectural state. Use the same CPU, Registers and Memory instances throughout. The wrap vector requires unchecked UInt16 increment semantics in the approved compiler inputs. Lay out the eight bytes `32 10 20 2F 32 11 20 00` at successive UInt16 addresses starting at the indicated PC. Every other byte is zero. SHA-256 covers all 65,536 bytes in ascending address order.
+
+| Start PC | Initial v0 SHA-256 | v1 after W[2010]=5A | v2 after W[2011]=A5 |
+|---|---|---|---|
+| 0100 | `a0f283cdff780550c935fe436523c146ae325f98fb63f199a400bed93d9067f3` | `6da089c088eb23c3301f28c190f1c447eb8e23beac06fd77c497a650c5a5d1d8` | `af2044ae15e7915e321c7a108163d93f3d6b8a06d7a9c86dfe7bc1775289e1b9` |
+| FFFC | `8f80c7932f066bba9e52c34f69e9b0705b237725239427ffc15aebc1ce8c1234` | `f3dbc34b42756d1322f5fece9acddcd803cd05c66ef333472ac0ab09d9e57e50` | `fc8a53179ca0eafca455d5f6ecccd79275fa5283fb089fc1b22afbb7b4140f59` |
+
+All addresses and values below are hexadecimal. T-states are architectural.
+
+| Ordinal | PC → next PC, normal / wrap | A → next A | Ordered reads, normal / wrap | Write and image version | T-states |
+|---|---|---|---|---|---|
+| 0 | 0100→0103 / FFFC→FFFF | 5A→5A | 0100:32, 0101:10, 0102:20 / FFFC:32, FFFD:10, FFFE:20 | 2010:5A, v0→v1 | 13 |
+| 1 | 0103→0104 / FFFF→0000 | 5A→A5 | 0103:2F / FFFF:2F | None, v1→v1 | 4 |
+| 2 | 0104→0107 / 0000→0003 | A5→A5 | 0104:32, 0105:11, 0106:20 / 0000:32, 0001:11, 0002:20 | 2011:A5, v1→v2 | 13 |
+| 3 | 0107→0108 / 0003→0004 | A5→A5 | 0107:00 / 0003:00 | None, v2→v2 | 4 |
+
+CPU/sample owner approves these proposed images, precise source locations, compiler configuration and reference closure. Host/HB binds the approved SEM2 bytes, invocation, capture and independent pins for one attempt. Core admission, preview, retain/cold-open, the two HWIR variants and EXT03 remain pending their own inputs and observations. [Acceptance queue](../../TEST_TODO.md#c624--mixed-proposed-sem-vectors).

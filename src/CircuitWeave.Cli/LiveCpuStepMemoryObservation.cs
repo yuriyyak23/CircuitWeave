@@ -74,6 +74,8 @@ internal static class LiveCpuStepMemoryObservation
         bool storeReset = host.Profile is "reset-before-store" or "reset-after-store";
         bool fetchReset = host.Profile is "parity-reset" or "store-stall";
         bool staleFetch = host.Profile == "reset-stale-fetch";
+        bool storeStall = host.Profile == "store-stall";
+        bool busyStart = host.Profile == "busy-start";
         bool faultProbe = host.Profile is "missing-fetch-response" or "unsupported-opcode" or
             "unsolicited-response" or "early-high-response" or "late-high-response";
         Require(storeReset || fetchReset || staleFetch || faultProbe ||
@@ -126,14 +128,20 @@ internal static class LiveCpuStepMemoryObservation
 
         int latency = input.Target.Memory.ReadLatencyCycles;
         Require(latency is >= 0 and <= 30 && plan.EdgeCount is >= 2 and <= 4096 &&
-            plan.Scenario.Vectors.Count == 2 * plan.EdgeCount - 1, "Unsupported memory calendar.");
+            plan.Scenario.Vectors.Count == 2 * plan.EdgeCount - 1 &&
+            !input.Frames.IsDefault && input.Frames.Length is >= 2 and <= 64,
+            "Unsupported memory calendar.");
+        var initialFrame = input.Frames[0] ??
+            throw new InvalidDataException("T29-LIVE-STEP-MEMORY: Missing initial frame.");
         var contract = plan.Scenario.ClockedPair ?? throw new InvalidDataException("Missing clock contract.");
         byte[] image = input.InitialImage.ToArray();
         var pending = new Dictionary<int, byte>();
         int eventIndex = 0, reads = 0, writes = 0, resets = 0;
-        int slot = 0, retired = 0, frameReads = 0, heldStores = 0;
+        int slot = 0, retired = 0, frameReads = 0, heldStores = 0, idleAfterBusy = 0;
+        bool heldAfterStore = false;
         bool committed = false;
         bool faultSeen = false, retried = false, staleIgnored = false;
+        int staleResetEdge = -1;
         string version = observed.InitialImageSha256;
         string Bit(IReadOnlyDictionary<string, string> map, string port) =>
             map.TryGetValue(port, out string? value) ? value : throw new InvalidDataException("Missing bus port " + port);
@@ -155,9 +163,15 @@ internal static class LiveCpuStepMemoryObservation
             var high = plan.Scenario.Vectors[2 * edge];
             bool reset = Bit(high.Inputs, contract.ResetPort) == "1";
             bool enable = Bit(high.Inputs, "enable") == "1";
+            bool start = Bit(high.Inputs, "start") == "1";
             if (edge == 0)
             {
-                Require(reset, "First edge must reset.");
+                var q = high.ExpectedOutputs;
+                Require(reset && Number(q, "pc") == initialFrame.ProgramCounter &&
+                    Number(q, "accumulator") == initialFrame.Accumulator &&
+                    Number(q, "ordinal") == 0 && Bit(q, "retired") == "0" &&
+                    Bit(q, "request") == "0" && Bit(q, "write") == "0",
+                    "Initial reset differs from the independent CPU frame.");
                 continue;
             }
             var prior = plan.Scenario.Vectors[2 * edge - 2].ExpectedOutputs;
@@ -171,6 +185,9 @@ internal static class LiveCpuStepMemoryObservation
             if (reset)
             {
                 resets++;
+                Require(high.ExpectedOutputs.Count == plan.Scenario.Vectors[0].ExpectedOutputs.Count &&
+                    high.ExpectedOutputs.All(p => plan.Scenario.Vectors[0].ExpectedOutputs.TryGetValue(p.Key, out string? value) &&
+                        value == p.Value), "Controller did not return to its reset state.");
                 if (faultProbe)
                 {
                     Require(edge == plan.EdgeCount - 2 && retried && !enable && !request &&
@@ -182,22 +199,27 @@ internal static class LiveCpuStepMemoryObservation
                 }
                 if (staleFetch)
                 {
-                    Require(retired == 0 && reads == 1 && writes == 0 && !write &&
+                    Require(retired == 0 && reads == 1 && writes == 0 && !write && !start &&
+                        Bit(high.Inputs, "response_valid") == "0" && Number(high.Inputs, "read_data") == 0 &&
                         (resets == 1
                             ? enable && !request && latency > 0 && pending.Count == 1 && pending.ContainsKey(slot)
-                            : !enable && request && staleIgnored && pending.Count == 0),
+                            : resets == 2 && edge == staleResetEdge + 5 && !enable && request &&
+                                staleIgnored && pending.Count == 0),
                         "Fetch cancellation or retry differs from the memory calendar.");
+                    if (resets == 1) staleResetEdge = edge;
                     // Reset suppresses CPU delivery. Keep the external byte until the next enabled slot.
                     frameReads = 0;
                     continue;
                 }
                 Require(pending.Count == 0 && retired == 0, "Reset interrupted an unexpected memory transaction.");
                 if (fetchReset)
-                    Require(eventIndex == 0 && !write && (resets == 1 ? enable && !request : !enable && request),
+                    Require(eventIndex == 0 && !write && (resets == 1 ? enable && !request && start : !enable && request && !start),
                         "Reset must cancel the initial fetch before acceptance.");
                 else
                 {
-                    Require(storeReset && enable && reads == 3 && !input.Frames.IsDefaultOrEmpty,
+                    Require(storeReset && edge == plan.EdgeCount - 2 && enable && start &&
+                        Bit(high.Inputs, "response_valid") == "1" &&
+                        Number(high.Inputs, "read_data") == byte.MaxValue && reads == 3 && !input.Frames.IsDefaultOrEmpty,
                         "Reset does not match the selected store boundary.");
                     var first = input.Frames[0];
                     bool beforeStore = host.Profile == "reset-before-store";
@@ -209,23 +231,86 @@ internal static class LiveCpuStepMemoryObservation
                 }
                 continue;
             }
+            if (storeReset && resets == 1)
+            {
+                var first = input.Frames[0];
+                var restarted = high.ExpectedOutputs;
+                // This edge launches the fetch. RAM cannot accept it until a
+                // subsequent enabled edge, which is outside the probe.
+                Require(enable && start && !request && pending.Count == 0 &&
+                    Bit(high.Inputs, "response_valid") == "0" && Number(high.Inputs, "read_data") == 0 &&
+                    Bit(restarted, "request") == "1" && Bit(restarted, "write") == "0" &&
+                    Bit(restarted, "retired") == "0" && Bit(restarted, "fault") == "0" &&
+                    Number(restarted, "address") == first.ProgramCounter &&
+                    Number(restarted, "pc") == first.ProgramCounter &&
+                    Number(restarted, "accumulator") == first.Accumulator &&
+                    Number(restarted, "ordinal") == 0,
+                    "Expected one unaccepted fetch from the initial PC after store reset.");
+                continue;
+            }
+            if (storeStall && writes == 1 && !heldAfterStore)
+            {
+                Require(!enable && !request && start && Bit(high.Inputs, "response_valid") == "1" &&
+                    Number(high.Inputs, "read_data") == (ulong)(input.Frames[0].Write!.Value ^ byte.MaxValue),
+                    "Expected the disabled response probe immediately after the first store.");
+                heldAfterStore = true;
+            }
+            if (staleFetch && resets == 1)
+            {
+                bool responseValid = Bit(high.Inputs, "response_valid") == "1";
+                ulong data = Number(high.Inputs, "read_data");
+                Require((edge - staleResetEdge) switch
+                {
+                    1 or 2 => enable == (edge == staleResetEdge + 2) && !start && !request &&
+                        responseValid && pending.TryGetValue(slot, out byte stale) && data == stale,
+                    3 => enable && start && !request && !responseValid && data == 0 && staleIgnored,
+                    4 => !enable && !start && request && !responseValid && data == 0,
+                    _ => false
+                }, $"Stale fetch stimulus differs at edge {edge}.");
+            }
             if (!enable)
             {
                 Require(prior.Count == high.ExpectedOutputs.Count &&
                     prior.All(p => high.ExpectedOutputs.TryGetValue(p.Key, out string? value) && value == p.Value),
                     "Controller changed while memory acceptance was disabled.");
-                if (write && writes == 0) heldStores++;
+                if (storeStall && write && writes == 0)
+                {
+                    ulong data = Number(prior, "write_data");
+                    Require(heldStores < 3 && start == (heldStores == 0) &&
+                        Bit(high.Inputs, "response_valid") == (heldStores < 2 ? "1" : "0") &&
+                        Number(high.Inputs, "read_data") == (heldStores == 0 ? data ^ byte.MaxValue : heldStores == 1 ? data : 0),
+                        "Store hold stimulus differs from the selected profile.");
+                    heldStores++;
+                }
                 continue;
             }
             // Events name physical edges. The memory schedule advances only on enabled slots.
             Require(retired < input.Frames.Length, "Extra enabled edge after the last retirement.");
             var frame = input.Frames[retired];
+            if (busyStart)
+            {
+                bool idle = Number(prior, "phase") == 0 && Number(prior, "gap") == 0 && !request;
+                if (!start)
+                {
+                    Require(idle && retired > 0 && idleAfterBusy == retired - 1 &&
+                        prior.Count == high.ExpectedOutputs.Count &&
+                        prior.All(p => high.ExpectedOutputs.TryGetValue(p.Key, out string? value) && value == p.Value),
+                        "Busy start did not leave an idle edge after cooldown.");
+                    idleAfterBusy++;
+                }
+                else if (idle)
+                    Require(idleAfterBusy == retired && Bit(high.ExpectedOutputs, "request") == "1" &&
+                        Bit(high.ExpectedOutputs, "write") == "0" &&
+                        Number(high.ExpectedOutputs, "address") == frame.ProgramCounter,
+                        "A fresh start must launch exactly one fetch after the idle edge.");
+            }
             bool afterStore = host.Profile == "post-store-response" && retired == 0 && committed;
             if (request)
             {
                 ushort address = checked((ushort)Number(prior, "address"));
                 if (write)
                 {
+                    Require(!storeStall || writes > 0 || heldStores == 3, "Missing hold sequence before the first store.");
                     byte data = checked((byte)Number(prior, "write_data"));
                     Require(!committed && frameReads == frame.Reads.Length && pending.Count == 0 &&
                         frame.Write is { } store && store.Address == address && store.Value == data,
@@ -253,20 +338,24 @@ internal static class LiveCpuStepMemoryObservation
             if (faultProbe && edge >= plan.EdgeCount - 4)
             {
                 var q = high.ExpectedOutputs;
-                bool start = Bit(high.Inputs, "start") == "1";
                 Require(!write && !committed && Bit(q, "write") == "0" && Bit(q, "retired") == "0",
                     "A response probe wrote memory or retired.");
                 if (edge == plan.EdgeCount - 1)
                 {
                     Require(retried && resets == 1 && !request && start && !valid && !due &&
                         Bit(q, "fault") == "0" && Bit(q, "request") == "1" &&
-                        Number(q, "address") == input.Frames[0].ProgramCounter && Number(q, "ordinal") == 0,
+                        Number(q, "address") == initialFrame.ProgramCounter &&
+                        Number(q, "pc") == initialFrame.ProgramCounter &&
+                        Number(q, "accumulator") == initialFrame.Accumulator && Number(q, "ordinal") == 0,
                         "Expected an unaccepted fetch at the reset PC.");
                     continue;
                 }
                 Require(Bit(q, "fault") == "1" && Bit(q, "request") == "0" &&
-                    Number(q, "pc") == frame.ProgramCounter && Number(q, "ordinal") == (ulong)retired,
-                    "Response fault changed architectural state.");
+                    Number(q, "phase") == 0 && Number(q, "pc") == frame.ProgramCounter &&
+                    Number(q, "accumulator") == frame.Accumulator && Number(q, "ordinal") == (ulong)retired &&
+                    Bit(q, "cycles") == Bit(prior, "cycles") && Bit(q, "opcode") == Bit(prior, "opcode") &&
+                    Bit(q, "low") == Bit(prior, "low") && Bit(q, "high") == Bit(prior, "high"),
+                    $"Response fault or retry changed architectural state at edge {edge}.");
                 if (!faultSeen)
                 {
                     Require(edge == plan.EdgeCount - 4 && !start && frameReads > 0 && (host.Profile switch
@@ -297,8 +386,22 @@ internal static class LiveCpuStepMemoryObservation
             {
                 Require(!request && due && valid && busData == response &&
                     Bit(high.ExpectedOutputs, "request") == "0" && Bit(high.ExpectedOutputs, "fault") == "0" &&
-                    Bit(high.ExpectedOutputs, "retired") == "0", "Stale fetch was not ignored after reset.");
+                    Bit(high.ExpectedOutputs, "retired") == "0" && Bit(high.ExpectedOutputs, "write") == "0" &&
+                    Number(high.ExpectedOutputs, "phase") == 0 && Number(high.ExpectedOutputs, "ordinal") == 0 &&
+                    Number(high.ExpectedOutputs, "pc") == initialFrame.ProgramCounter &&
+                    Number(high.ExpectedOutputs, "accumulator") == initialFrame.Accumulator,
+                    "Stale fetch was not ignored after reset.");
                 staleIgnored = true;
+            }
+            else if (staleFetch && resets == 1)
+            {
+                var restarted = high.ExpectedOutputs;
+                Require(!due && Bit(restarted, "request") == "1" && Bit(restarted, "write") == "0" &&
+                    Bit(restarted, "retired") == "0" && Bit(restarted, "fault") == "0" &&
+                    Number(restarted, "address") == initialFrame.ProgramCounter &&
+                    Number(restarted, "pc") == initialFrame.ProgramCounter &&
+                    Number(restarted, "accumulator") == initialFrame.Accumulator && Number(restarted, "ordinal") == 0,
+                    "Expected an unaccepted fetch after ignoring the stale response.");
             }
             else if (afterStore)
                 Require(!due && frameReads == 3 && Bit(high.Inputs, "response_valid") == "1" &&
@@ -314,7 +417,11 @@ internal static class LiveCpuStepMemoryObservation
                     Bit(high.ExpectedOutputs, "request") == "0" && Bit(high.ExpectedOutputs, "write") == "0" &&
                     Bit(high.ExpectedOutputs, "fault") == "0" && Number(high.ExpectedOutputs, "phase") == 0 &&
                     Number(high.ExpectedOutputs, "ordinal") == (ulong)retired + 1 &&
-                    Number(high.ExpectedOutputs, "pc") == frame.NextPc, "Retirement differs from the memory frame.");
+                    Number(high.ExpectedOutputs, "pc") == frame.NextPc,
+                    $"Retirement {retired} differs from the memory frame.");
+                Require(Number(high.ExpectedOutputs, "accumulator") == frame.Accumulator &&
+                    Number(high.ExpectedOutputs, "cycles") == (ulong)frame.Cycles,
+                    $"Retirement {retired} accumulator or cycles differ from the independent CPU frame.");
                 if (committed) version = Hash(image);
                 Require(version == frame.ResultImageSha256, "Memory version differs at retirement.");
                 retired++;
@@ -328,7 +435,8 @@ internal static class LiveCpuStepMemoryObservation
                 storeReset ? writes == (host.Profile == "reset-after-store" ? 1 : 0) &&
                     !input.Frames.IsDefaultOrEmpty && finalImage == (host.Profile == "reset-after-store"
                         ? input.Frames[0].ResultImageSha256 : input.Frames[0].InitialImageSha256) : retired == input.Frames.Length) &&
-            (host.Profile != "store-stall" || heldStores >= 3) &&
+            (!storeStall || heldStores == 3 && heldAfterStore) &&
+            (!busyStart || idleAfterBusy == input.Frames.Length - 1) &&
             pending.Count == 0 && eventIndex == observed.Events.Length && finalImage == observed.FinalImageSha256,
             "Memory event count, reset boundary or final image differs.");
         token.ThrowIfCancellationRequested();

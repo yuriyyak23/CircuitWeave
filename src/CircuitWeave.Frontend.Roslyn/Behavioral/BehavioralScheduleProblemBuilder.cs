@@ -57,6 +57,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             behavioralDigest);
         HashSet<string> inputValues = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, int> inputArgumentOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+        var inputArgumentTypes = ImmutableDictionary.CreateBuilder<string, HwBitVectorType>(StringComparer.Ordinal);
+        var inputLiterals = ImmutableDictionary.CreateBuilder<string, BehavioralScheduleLiteral>(StringComparer.Ordinal);
         Dictionary<string, string> valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         Dictionary<string, BehavioralScalarType> valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         List<BehavioralScheduleOperationV1> operationNodes = new List<BehavioralScheduleOperationV1>();
@@ -97,12 +99,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         return BehavioralScheduleProjectionResult.Reject("BIR argument does not match the ordered parameter boundary.");
                     inputValues.Add(instruction.Result);
                     inputArgumentOrdinals.Add(instruction.Result, argumentOrdinal);
+                    inputArgumentTypes.Add(instruction.Result, BehavioralFunctionHwirMaterializer.ToHwirType(instruction.Type));
                     break;
 
                 case BehavioralOpcode.Constant:
                     if (instruction.Operands.Count != 0 || instruction.ConstantBits is null)
                         return BehavioralScheduleProjectionResult.Reject("Malformed BIR constants are refused.");
                     inputValues.Add(instruction.Result);
+                    inputLiterals.Add(instruction.Result, BehavioralFunctionHwirMaterializer.CreateLiteral(instruction));
                     break;
 
                 case BehavioralOpcode.Copy:
@@ -121,7 +125,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         scheduledOrdinal.ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
                     string[] operands = instruction.Operands.Select(ResolveAlias).ToArray();
                     operationNodes.Add(new BehavioralScheduleOperationV1(operationId, signature, instruction.Result,
-                        Array.AsReadOnly(operands)));
+                        Array.AsReadOnly(operands))
+                    {
+                        ResultType = BehavioralFunctionHwirMaterializer.ToHwirType(instruction.Type),
+                        RomImage = instruction.Opcode == BehavioralOpcode.RomRead
+                            ? BehavioralFunctionHwirMaterializer.CreateRomImage(instruction)
+                            : null
+                    });
                     scheduledOrdinal++;
                     break;
             }
@@ -167,7 +177,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             Array.AsReadOnly(operationNodes.ToArray()), resultValue)
         {
             BehavioralDigest = behavioralDigest,
-            InputArgumentOrdinals = inputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
+            InputArgumentOrdinals = inputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal),
+            InputArgumentTypes = inputArgumentTypes.ToImmutable(),
+            ReturnTypes = [BehavioralFunctionHwirMaterializer.ToHwirType(valueTypes[resultValue])],
+            InputLiterals = inputLiterals.ToImmutable()
         };
         return new(projection, null) { Candidate = extraction.CandidateDesign };
     }

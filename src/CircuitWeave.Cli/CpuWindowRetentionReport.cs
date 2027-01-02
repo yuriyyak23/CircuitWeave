@@ -51,6 +51,20 @@ internal static partial class CpuWindowInspectCommand
                 evidence.retirementCount == snapshot.Observations.Length &&
                 evidence.retirementCount == snapshot.SharedObservations.Length &&
                 evidence.totalArchitecturalCycles == totalCycles);
+            if (options.TryGetValue("--cpu-input", out var inputPath))
+            {
+                string inputPin = options["--cpu-input-sha256"];
+                Require(inputPin == evidence.cpuInputSha256);
+                var input = CpuWindowRetainCommand.DecodeCpuInput(ReadPinnedJson(inputPath, inputPin,
+                    CpuWindowRetainCommand.MaximumCpuInputBytes, token));
+                Require(input.AttemptId == pins.AttemptId && input.SnapshotSha256 == pins.SnapshotSha256 &&
+                    input.ExpectationSha256 == pins.ExpectationSha256 &&
+                    input.InitialImage is { Length: 65_536 } &&
+                    snapshot.InitialImage.AsSpan().SequenceEqual(input.InitialImage) &&
+                    input.DedicatedHwirSha256 == pins.Dedicated.HwirSha256 &&
+                    input.SharedHwirSha256 == pins.Shared.HwirSha256 &&
+                    CpuWindowPlan.ExpectationDigest(input.AttemptId, input.Frames) == pins.ExpectationSha256);
+            }
             token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) { throw; }

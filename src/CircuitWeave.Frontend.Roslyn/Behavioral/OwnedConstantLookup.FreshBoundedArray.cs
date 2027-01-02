@@ -68,21 +68,21 @@ internal static partial class OwnedConstantLookup
         axis >= 0 && axis < array.Rank;
 
     internal static bool TryFreshBoundedQuery(IOperation operation,
-        CancellationToken token, out IOperation extent, out BoundedArrayQuery query)
+        CancellationToken token, out IOperation extent, out BoundedArrayQuery query, SemanticModel? sourceModel = null)
     {
         extent = null!;
         return TryBoundedArrayQuery(operation, out var receiver, out query) &&
-            TryFreshBoundedExtent(receiver, token, out extent, out _);
+            TryFreshBoundedExtent(receiver, token, out extent, out _, sourceModel);
     }
 
     internal static bool TryFreshBoundedRectangularQuery(IOperation operation, CancellationToken token,
-        out ImmutableArray<IOperation> extents, out BoundedArrayQuery query, out int axis)
+        out ImmutableArray<IOperation> extents, out BoundedArrayQuery query, out int axis, SemanticModel? sourceModel = null)
     {
         extents = [];
         axis = -1;
         if (!TryBoundedArrayQuery(operation, out var receiver, out query) ||
             Unwrap(receiver) is not IArrayCreationOperation creation ||
-            !TryBoundedRectangularCreation(creation, token, out _))
+            !TryBoundedRectangularCreation(creation, token, out _, sourceModel))
             return false;
         axis = BoundedArrayAxis(operation);
         extents = creation.DimensionSizes;
@@ -187,14 +187,14 @@ internal static partial class OwnedConstantLookup
     }
 
     private static bool TryBoundedRectangularCreation(IArrayCreationOperation creation, CancellationToken token,
-        out ImmutableArray<int> minimumExtents)
+        out ImmutableArray<int> minimumExtents, SemanticModel? sourceModel = null)
     {
         int budget = 2048;
-        return TryBoundedRectangularCreation(creation, token, ref budget, out minimumExtents);
+        return TryBoundedRectangularCreation(creation, token, ref budget, out minimumExtents, sourceModel);
     }
 
     private static bool TryBoundedRectangularCreation(IArrayCreationOperation creation, CancellationToken token,
-        ref int budget, out ImmutableArray<int> minimumExtents)
+        ref int budget, out ImmutableArray<int> minimumExtents, SemanticModel? sourceModel = null)
     {
         minimumExtents = [];
         if (creation is not
@@ -207,12 +207,13 @@ internal static partial class OwnedConstantLookup
             TryReadShape(creation, out _, out _, out _, out _))
             return false;
 
+        var proofDimensions = DimensionProofOperands(creation, sourceModel, token);
         long maximumElements = 1;
         var minimums = ImmutableArray.CreateBuilder<int>(dimensions.Length);
         for (int axis = 0; axis < dimensions.Length; axis++)
         {
             token.ThrowIfCancellationRequested();
-            IOperation dimension = dimensions[axis];
+            IOperation dimension = proofDimensions[axis];
             if (dimension.Type?.SpecialType != SpecialType.System_Int32 ||
                 !TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
                 bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
@@ -238,11 +239,19 @@ internal static partial class OwnedConstantLookup
 
     // Only the immediate shape of the framework empty array is observable here.
     // A stored or escaping array is outside this scalar projection.
-    internal static bool TryEmptyArrayQuery(IOperation operation, out BoundedArrayQuery query)
+    internal static bool TryEmptyArrayQuery(IOperation operation, out int value)
     {
-        query = default;
-        return TryBoundedArrayQuery(operation, out var receiver, out query) &&
-            receiver is IInvocationOperation invocation && IsFrameworkEmptyArray(invocation);
+        value = default;
+        if (!TryBoundedArrayQuery(operation, out var receiver, out var query) ||
+            receiver is not IInvocationOperation invocation || !IsFrameworkEmptyArray(invocation))
+            return false;
+        value = query switch
+        {
+            BoundedArrayQuery.Rank => 1,
+            BoundedArrayQuery.UpperBound => -1,
+            _ => 0
+        };
+        return true;
     }
 
     internal static bool IsOwnedEmptyArrayCall(IInvocationOperation invocation)
@@ -288,18 +297,18 @@ internal static partial class OwnedConstantLookup
     }
 
     internal static bool TryFreshBoundedRead(IArrayElementReferenceOperation read,
-        CancellationToken token, out IOperation extent)
+        CancellationToken token, out IOperation extent, SemanticModel? sourceModel = null)
     {
         extent = null!;
-        if (!TryFreshBoundedExtent(read.ArrayReference, token, out var candidate, out int minimumLength) ||
-            !TryBoundedZeroIndex(read, minimumLength, token))
+        if (!TryFreshBoundedExtent(read.ArrayReference, token, out var candidate, out int minimumLength, sourceModel) ||
+            !TryBoundedZeroIndex(read, minimumLength, token, sourceModel))
             return false;
         extent = candidate;
         return true;
     }
 
     internal static bool TryFreshBoundedRectangularRead(IArrayElementReferenceOperation read,
-        CancellationToken token, out ImmutableArray<IOperation> extents)
+        CancellationToken token, out ImmutableArray<IOperation> extents, SemanticModel? sourceModel = null)
     {
         extents = [];
         int indexBudget = 2048;
@@ -307,8 +316,8 @@ internal static partial class OwnedConstantLookup
                 { Type: IArrayTypeSymbol array } creation ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
             read.Indices.IsDefaultOrEmpty || !IsZeroArrayValueRead(read) ||
-            !TryBoundedRectangularCreation(creation, token, ref indexBudget, out var minimumExtents) ||
-            !TryProveRectangularIndices(read.Indices, minimumExtents, ref indexBudget, token))
+            !TryBoundedRectangularCreation(creation, token, ref indexBudget, out var minimumExtents, sourceModel) ||
+            !TryProveRectangularIndices(IndexProofOperands(read, sourceModel, token), minimumExtents, ref indexBudget, token))
             return false;
         extents = creation.DimensionSizes;
         return true;
@@ -335,21 +344,46 @@ internal static partial class OwnedConstantLookup
     internal static bool TryBoundedZeroIndex(IArrayElementReferenceOperation read, int minimumLength,
         CancellationToken token, SemanticModel? sourceModel = null)
     {
-        if (read.Indices is not [var index] || !IsZeroArrayValueRead(read)) return false;
+        if (read.Indices.Length != 1 || !IsZeroArrayValueRead(read)) return false;
+        int budget = 2048;
+        return TryProveZeroArrayIndex(IndexProofOperands(read, sourceModel, token)[0], minimumLength, ref budget, token);
+    }
+
+    private static ImmutableArray<IOperation> IndexProofOperands(IArrayElementReferenceOperation read,
+        SemanticModel? sourceModel, CancellationToken token) =>
+        IndexProofRead(read, sourceModel, token).Indices;
+
+    private static IArrayElementReferenceOperation IndexProofRead(IArrayElementReferenceOperation read,
+        SemanticModel? sourceModel, CancellationToken token)
+    {
         // CFG operations have no SemanticModel. Use the original expression
         // for the proof only. Lowering still evaluates the current CFG index.
-        if (read.SemanticModel is null && sourceModel is not null &&
-            sourceModel.SyntaxTree == read.Syntax.SyntaxTree &&
-            Unwrap(read.ArrayReference) is ILocalReferenceOperation target &&
-            sourceModel.GetOperation(read.Syntax, token) is IArrayElementReferenceOperation
-                { Indices: [var sourceIndex] } original &&
-            Unwrap(original.ArrayReference) is ILocalReferenceOperation source &&
-            SymbolEqualityComparer.Default.Equals(target.Local, source.Local) &&
-            sourceIndex.Syntax.Span == index.Syntax.Span &&
-            SymbolEqualityComparer.Default.Equals(sourceIndex.Type, index.Type))
-            index = sourceIndex;
-        int budget = 2048;
-        return TryProveZeroArrayIndex(index, minimumLength, ref budget, token);
+        if (read.SemanticModel is not null || sourceModel is null || sourceModel.SyntaxTree != read.Syntax.SyntaxTree ||
+            sourceModel.GetOperation(read.Syntax, token) is not IArrayElementReferenceOperation original ||
+            !SameAccess(read, original, allowRow: true))
+            return read;
+        return original;
+
+        static bool SameAccess(IArrayElementReferenceOperation left, IArrayElementReferenceOperation right, bool allowRow) =>
+            SameSource(left, right) &&
+            SymbolEqualityComparer.Default.Equals(left.ArrayReference.Type, right.ArrayReference.Type) &&
+            left.Indices.Length == right.Indices.Length &&
+            left.Indices.Zip(right.Indices).All(pair => SameSource(pair.First, pair.Second)) &&
+            (Unwrap(left.ArrayReference), Unwrap(right.ArrayReference)) switch
+            {
+                (ILocalReferenceOperation a, ILocalReferenceOperation b) =>
+                    SymbolEqualityComparer.Default.Equals(a.Local, b.Local),
+                (IFieldReferenceOperation a, IFieldReferenceOperation b) =>
+                    a.Instance is null && b.Instance is null && SymbolEqualityComparer.Default.Equals(a.Field, b.Field),
+                (IArrayCreationOperation a, IArrayCreationOperation b) => SameSource(a, b),
+                (IArrayElementReferenceOperation a, IArrayElementReferenceOperation b) when allowRow =>
+                    SameAccess(a, b, allowRow: false),
+                _ => false
+            };
+
+        static bool SameSource(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span &&
+            SymbolEqualityComparer.Default.Equals(left.Type, right.Type);
     }
 
     private static bool IsZeroArrayValueRead(IArrayElementReferenceOperation read)
@@ -374,8 +408,24 @@ internal static partial class OwnedConstantLookup
         TryIndexRange(index, null, ref budget, token, out var bounds) &&
             bounds.Min >= 0 && bounds.Min <= bounds.Max && bounds.Max < minimumLength;
 
+    private static ImmutableArray<IOperation> DimensionProofOperands(IArrayCreationOperation creation,
+        SemanticModel? sourceModel, CancellationToken token)
+    {
+        if (creation.SemanticModel is not null || sourceModel is null ||
+            sourceModel.SyntaxTree != creation.Syntax.SyntaxTree ||
+            sourceModel.GetOperation(creation.Syntax, token) is not IArrayCreationOperation original ||
+            !SymbolEqualityComparer.Default.Equals(creation.Type, original.Type) ||
+            creation.DimensionSizes.Length != original.DimensionSizes.Length ||
+            !creation.DimensionSizes.Zip(original.DimensionSizes).All(pair =>
+                pair.First.Syntax.SyntaxTree == pair.Second.Syntax.SyntaxTree &&
+                pair.First.Syntax.Span == pair.Second.Syntax.Span &&
+                SymbolEqualityComparer.Default.Equals(pair.First.Type, pair.Second.Type)))
+            return creation.DimensionSizes;
+        return original.DimensionSizes;
+    }
+
     private static bool TryFreshBoundedExtent(IOperation receiver, CancellationToken token,
-        out IOperation extent, out int minimumLength)
+        out IOperation extent, out int minimumLength, SemanticModel? sourceModel = null)
     {
         extent = null!;
         minimumLength = 0;
@@ -395,7 +445,7 @@ internal static partial class OwnedConstantLookup
         // An explicit initializer is allowed only when it is empty and its extent
         // is exactly zero, so nonempty tables retain their own path.
         int budget = 2048;
-        if (!TryIndexRange(dimension, null, ref budget, token, out var bounds) ||
+        if (!TryIndexRange(DimensionProofOperands(creation, sourceModel, token)[0], null, ref budget, token, out var bounds) ||
             bounds.Min < 0 || bounds.Min > bounds.Max || bounds.Max > 256)
             return false;
         // Shape queries are valid for empty arrays; element reads separately require a positive minimum.

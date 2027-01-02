@@ -1803,6 +1803,16 @@ internal static class RoslynScalarOperationFacts
             {
                 return IntegralConstant(value) is { } n && n >= domain.Min && n <= domain.Max ? (n, n) : null;
             }
+            if (OwnedConstantLookup.TryEmptyArrayQuery(value, out int emptyShapeValue))
+                return (emptyShapeValue, emptyShapeValue);
+            // This proof has no SSA table map. The binders therefore require
+            // the allocation itself as receiver and validate every initializer.
+            if (value is IPropertyReferenceOperation property &&
+                OwnedConstantLookup.TryBindLength(property, null, out int size))
+                return (size, size);
+            if (value is IInvocationOperation dimension &&
+                OwnedConstantLookup.TryBindDimension(dimension, null, out int extent))
+                return (extent, extent);
             if (value is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } formal)
                 return formals is not null && formals.TryGetValue(formal.Parameter, out var bound) ? bound ?? domain : domain;
             if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
@@ -2830,6 +2840,8 @@ internal static class RoslynScalarOperationFacts
                 (IsScalarIdentityConversion(conversion) ||
                  BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)))
                 return IsPureScalarValue(conversion.Operand, depth + 1);
+            if (value.Type?.SpecialType == SpecialType.System_Boolean)
+                return IsPureBooleanValue(value, depth);
             if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false } unary &&
                 SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) &&
                 RoslynBehavioralScalarBuilder.ScalarType(unary.Type) is { IsBoolean: false, Width: 32 or 64 } &&
@@ -2859,6 +2871,7 @@ internal static class RoslynScalarOperationFacts
             {
                 ISwitchExpressionOperation selection when behavioral =>
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection),
+                IDefaultValueOperation when behavioral => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 ILiteralOperation { ConstantValue.HasValue: true } => true,

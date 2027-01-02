@@ -1117,12 +1117,8 @@ internal static class BehavioralFunctionHwirMaterializer
                 return;
             case BehavioralOpcode.Constant:
             {
-                HwBitVectorType resultType = ToHwirType(instruction.Type);
-                BigInteger raw = instruction.ConstantBits!.Value;
-                BigInteger modulus = BigInteger.One << resultType.Width;
-                BigInteger normalized = ((raw % modulus) + modulus) % modulus;
-                nodes.Add(new HwConstantNode(instruction.Result, resultType,
-                    ToBitPattern(normalized, resultType.Width),
+                var literal = CreateLiteral(instruction);
+                nodes.Add(new HwConstantNode(instruction.Result, literal.Type, literal.Bits,
                     SourceOrigin(options, instruction.Origin)));
                 signalByValue.Add(instruction.Result, instruction.Result);
                 typeByValue.Add(instruction.Result, instruction.Type);
@@ -1274,10 +1270,8 @@ internal static class BehavioralFunctionHwirMaterializer
                 break;
             case BehavioralOpcode.RomRead:
             {
-                BigInteger mask = (BigInteger.One << outputType.Width) - 1;
-                Add(new HwRomReadNode(resultSignal, operands[0], outputType,
-                    instruction.RomWords.Select(word => ToBitPattern(word & mask, outputType.Width)).ToImmutableArray(),
-                    origin));
+                var image = CreateRomImage(instruction);
+                Add(new HwRomReadNode(resultSignal, operands[0], image.ResultType, image.Words, origin));
                 break;
             }
             case BehavioralOpcode.Negate:
@@ -1293,6 +1287,22 @@ internal static class BehavioralFunctionHwirMaterializer
 
         signalByValue.Add(instruction.Result, resultSignal);
         typeByValue.Add(instruction.Result, instruction.Type);
+    }
+
+    internal static BehavioralScheduleLiteral CreateLiteral(BehavioralInstruction instruction)
+    {
+        HwBitVectorType type = ToHwirType(instruction.Type);
+        BigInteger modulus = BigInteger.One << type.Width;
+        BigInteger raw = instruction.ConstantBits!.Value;
+        BigInteger normalized = ((raw % modulus) + modulus) % modulus;
+        return new(type, ToBitPattern(normalized, type.Width));
+    }
+
+    internal static BehavioralScheduleRomImage CreateRomImage(BehavioralInstruction instruction)
+    {
+        HwBitVectorType type = ToHwirType(instruction.Type);
+        BigInteger mask = (BigInteger.One << type.Width) - 1;
+        return new(type, instruction.RomWords.Select(word => ToBitPattern(word & mask, type.Width)).ToImmutableArray());
     }
 
     private static string AllocateSafeId(HashSet<string> reservedNodeIds, string preferred)
@@ -1318,7 +1328,7 @@ internal static class BehavioralFunctionHwirMaterializer
     private static bool IsBoolean(BehavioralScalarType type) =>
         type.IsBoolean && type.Width == 1 && !type.IsSigned;
 
-    private static HwBitVectorType ToHwirType(BehavioralScalarType type) =>
+    internal static HwBitVectorType ToHwirType(BehavioralScalarType type) =>
         ToHwirTypeOrNull(type) ?? throw new InvalidDataException("Unsupported Behavioral scalar type.");
 
     private static HwBitVectorType? ToHwirTypeOrNull(BehavioralScalarType type)

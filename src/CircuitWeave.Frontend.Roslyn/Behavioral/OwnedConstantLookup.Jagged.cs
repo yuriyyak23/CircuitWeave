@@ -48,12 +48,16 @@ internal static partial class OwnedConstantLookup
 
     internal static bool TryRowQuery(IOperation query,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, CancellationToken token,
-        out JaggedRows rows)
+        out JaggedRows rows, SemanticModel? sourceModel = null)
     {
         rows = null!;
         int budget = 2048;
-        return RowReceiver(query) is { } receiver &&
-            TryRows(receiver, tables, token, ref budget, 0, true, out rows);
+        if (RowReceiver(query) is not { } receiver ||
+            Unwrap(receiver) is not IArrayElementReferenceOperation { Indices: [var index] } row ||
+            !TryRows(IndexProofRead(row, sourceModel, token), tables, token, ref budget, 0, true, out rows))
+            return false;
+        rows = rows with { Index = index };
+        return true;
     }
 
     private static IOperation? RowReceiver(IOperation query) => query switch
@@ -75,15 +79,19 @@ internal static partial class OwnedConstantLookup
 
     internal static bool TryJaggedRead(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, CancellationToken token,
-        out JaggedRows rows, out int firstAddress, out int lastAddress)
+        out JaggedRows rows, out int firstAddress, out int lastAddress, SemanticModel? sourceModel = null)
     {
         rows = null!;
         firstAddress = lastAddress = -1;
         int budget = 2048;
-        if (read.Indices is not [var column] ||
+        if (read.Indices is not [_] ||
             read.ArrayReference.Type is not IArrayTypeSymbol rowType ||
             !SymbolEqualityComparer.Default.Equals(rowType.ElementType, read.Type) ||
-            !TryRows(read.ArrayReference, tables, token, ref budget, 0, true, out rows) ||
+            Unwrap(read.ArrayReference) is not IArrayElementReferenceOperation { Indices: [var index] })
+            return false;
+        var proof = IndexProofRead(read, sourceModel, token);
+        var column = proof.Indices[0];
+        if (!TryRows(proof.ArrayReference, tables, token, ref budget, 0, true, out rows) ||
             !TryIndexRange(column, tables, ref budget, token, out var range) ||
             range.Min < 0 || range.Max < range.Min || range.Max >= rows.MaximumLength)
             return false;
@@ -96,6 +104,7 @@ internal static partial class OwnedConstantLookup
         firstAddress = rows.Lengths.Take(rows.First).Sum() + (int)range.Min;
         lastAddress = rows.Lengths.Take(rows.Last).Sum() +
             Math.Min(rows.Lengths[rows.Last] - 1, (int)range.Max);
+        rows = rows with { Index = index };
         return firstAddress <= lastAddress && lastAddress < rows.Entries.Count;
     }
 

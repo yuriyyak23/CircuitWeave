@@ -256,7 +256,24 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             _ => throw new InvalidDataException("Unsupported scheduled operation.")
         };
         ImmutableArray<HwConstantNode> constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
-        HashSet<string> literals = constants.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var constantsById = constants.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        HwPortContract[] inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+        foreach (string value in projection.InputValueIds)
+        {
+            token.ThrowIfCancellationRequested();
+            if (projection.InputArgumentOrdinals.TryGetValue(value, out int ordinal))
+            {
+                if ((uint)ordinal >= (uint)inputPorts.Length ||
+                    !projection.InputArgumentTypes.TryGetValue(value, out var argumentType) ||
+                    inputPorts[ordinal].Type != argumentType)
+                    throw new InvalidDataException("Fixed HWIR formal type differs from the BIR projection: " + value);
+                continue;
+            }
+            if (!projection.InputLiterals.TryGetValue(value, out var expected) ||
+                !constantsById.TryGetValue(value, out var actual) ||
+                actual.Type != expected.Type || actual.BitPattern != expected.Bits)
+                throw new InvalidDataException("Fixed HWIR literal differs from the BIR projection: " + value);
+        }
         Dictionary<string, HwBitVectorType> types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
             .ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (HwNode op in ops.Values)
@@ -269,8 +286,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             });
         foreach (HwConstantNode c in constants) types.Add(c.Id, c.Type);
         HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        HwPortContract[] inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
-        HwPortContract[] outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
+        HwPortContract[] outputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
         string InputSignal(string value)
         {
             if (!projection.InputArgumentOrdinals.TryGetValue(value, out int ordinal))
@@ -281,7 +297,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         }
 
         if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
-            outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
+            projection.ReturnTypes.IsDefault || projection.ReturnTypes.Length != drives.Length ||
+            outputPorts.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
             outputResets is not null && outputResets.Count != drives.Length ||
             module.Nodes.Count != ops.Count + constants.Length + drives.Length || cycles.Keys.Any(id => !ops.ContainsKey(id)))
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
@@ -291,9 +308,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             string resultValue = InputSignal(projection.ReturnValueIds[i]);
             if (drive.Value != resultValue)
                 throw new InvalidDataException("A scheduled output drives a different operation result than its root returns.");
+            HwPortContract port = outputPorts[i];
+            if (port.Name != drive.OutputPort || port.Type != projection.ReturnTypes[i])
+                throw new InvalidDataException("Fixed HWIR output order or type differs from the BIR projection: " +
+                    drive.OutputPort);
             string? bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
-            if (outputsByName.Where(p => p.Name == drive.OutputPort).ToArray() is not [var port] ||
-                !types.TryGetValue(drive.Value, out HwBitVectorType? type) || type != port.Type ||
+            if (!types.TryGetValue(drive.Value, out HwBitVectorType? type) || type != port.Type ||
                 bits is null || bits.Length != type.Width || bits.Any(bit => bit is not ('0' or '1')))
                 throw new InvalidDataException("Each scheduled drive requires a unique typed output and matching reset bits.");
         }
@@ -309,6 +329,15 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             token.ThrowIfCancellationRequested();
             HwNode node = ops[operation.ResultValueId];
             string kind = operation.Signature.Split(':', 2)[0];
+            if (kind == "Negate")
+            {
+                if (ConditionalUnitAllocation.MatchNegation(operation, node, InputSignal,
+                        SignalType, id => constantsById.GetValueOrDefault(id)) is not { } zero ||
+                    projection.InputValueIds.Contains(zero))
+                    throw new InvalidDataException("Fixed HWIR negation differs from the BIR projection: " +
+                        operation.OperationId);
+                continue;
+            }
             if (kind.StartsWith("Convert.", StringComparison.Ordinal))
             {
                 if (!ConditionalUnitAllocation.MatchesFixedConversion(operation, node, InputSignal,
@@ -333,7 +362,22 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                         operation.OperationId);
                 continue;
             }
-            bool? matchesKind = kind switch
+            if (kind.StartsWith("RomRead.", StringComparison.Ordinal))
+            {
+                if (operation.RomImage is not { } expected || expected.Words.IsDefaultOrEmpty ||
+                    node is not HwRomReadNode rom || rom.Words.IsDefault ||
+                    kind != FormattableString.Invariant($"RomRead.{expected.Words.Length}") ||
+                    rom.ResultType != expected.ResultType ||
+                    !rom.Words.AsSpan().SequenceEqual(expected.Words.AsSpan()) ||
+                    operation.OperandValueIds is not [var address] || rom.Address != InputSignal(address))
+                    throw new InvalidDataException("Fixed HWIR ROM differs from the BIR projection: " +
+                        operation.OperationId);
+                continue;
+            }
+            if (types[operation.ResultValueId] != operation.ResultType)
+                throw new InvalidDataException("Fixed HWIR operation result type differs from the BIR projection: " +
+                    operation.OperationId);
+            bool matchesKind = kind switch
             {
                 "Add" => node is HwOperationNode { Opcode: "add" },
                 "Subtract" => node is HwOperationNode { Opcode: "sub" },
@@ -343,12 +387,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 "BitwiseXor" => node is HwOperationNode { Opcode: "xor" },
                 "OnesComplement" or "LogicalNot" => node is HwOperationNode { Opcode: "not" },
                 "Select" => node is HwOperationNode { Opcode: "mux" } or HwMuxNode,
-                _ when kind.StartsWith("RomRead.", StringComparison.Ordinal) =>
-                    node is HwRomReadNode rom && kind == FormattableString.Invariant($"RomRead.{rom.Words.Length}"),
-                _ => null
+                _ => false
             };
-            if (matchesKind is bool matched && (!matched ||
-                !Operands(node).SequenceEqual(operation.OperandValueIds.Select(InputSignal), StringComparer.Ordinal)))
+            if (!matchesKind ||
+                node is HwOperationNode { Overflow: not HwOverflowMode.Wrap } or
+                    HwOperationNode { Faults: not HwFaultSemantics.None } ||
+                !Operands(node).SequenceEqual(operation.OperandValueIds.Select(InputSignal), StringComparer.Ordinal))
                 throw new InvalidDataException("Fixed HWIR operation or ordered operands differ from the BIR projection: " +
                     operation.OperationId);
         }
@@ -442,7 +486,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             if (readyByValue.TryGetValue(value, out int readyCycle) && consumer < readyCycle)
                 throw new InvalidDataException("A physical operand is used before its scheduled result is ready.");
             if (birth > consumer) throw new InvalidDataException("An operand is used before its scheduled definition.");
-            if (literals.Contains(value)) birth = outputReset is null ? consumer : 0;
+            if (constantsById.ContainsKey(value)) birth = outputReset is null ? consumer : 0;
             string signal = value;
             for (int edge = birth; edge < consumer; edge++)
             {

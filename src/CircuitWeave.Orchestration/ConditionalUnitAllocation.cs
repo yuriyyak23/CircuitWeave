@@ -215,7 +215,7 @@ internal static class ConditionalUnitAllocation
                 hardwareGroup.Add(mux with { Id = inputId, ResultType = route.Type,
                     Operands = [predicate, a.Operands[slot], b.Operands[falseSlot]] });
                 scheduledGroup.Add(select with { ResultValueId = inputId, Signature = route.Signature,
-                    OperandValueIds = [guard, trueInput, falseInput] });
+                    OperandValueIds = [guard, trueInput, falseInput], ResultType = route.Type });
                 routing.Add(new(slot, inputId, trueInput, falseInput));
             }
             if (first.Shift is { } shiftA && second.Shift is { } shiftB)
@@ -289,17 +289,12 @@ internal static class ConditionalUnitAllocation
             string kind = arm.Signature.Split(':', 2)[0];
             if (kind == "Negate")
             {
-                if (arm.OperandValueIds is not [var value] || result is not
-                        { Opcode: "sub", Operands: [var zero, var input],
-                          ResultType: { Signedness: HwSignedness.Signed, Width: 32 or 64, FourState: false } type } ||
-                    input != Signal(value) || TypeOf(input) != type ||
-                    nodes.GetValueOrDefault(zero) is not HwConstantNode constant ||
-                    constant.Type != type || constant.BitPattern.Length != type.Width ||
-                    constant.BitPattern.Any(bit => bit != '0') ||
+                if (MatchNegation(arm, result, Signal, TypeOf, id => nodes.GetValueOrDefault(id) as HwConstantNode)
+                        is not { } zero ||
                     uses[zero].Count() != 1 || logicalUses[zero].Any() || projection.InputValueIds.Contains(zero))
                     return null;
-                string name = type.Width == 32 ? "int" : "long";
-                if (arm.Signature != $"Negate:{name}({name})" || selectSignature != $"Select:{name}(bool,{name},{name})")
+                string name = IntegralType(result.ResultType)!;
+                if (selectSignature != $"Select:{name}(bool,{name},{name})")
                     return null;
                 return new(result, kind, NegationZero: zero);
             }
@@ -381,6 +376,23 @@ internal static class ConditionalUnitAllocation
         (64, HwSignedness.Unsigned) => "ulong",
         _ => null
     };
+
+    internal static string? MatchNegation(BehavioralScheduleOperationV1 operation, HwNode node,
+        Func<string, string> signal, Func<string, HwBitVectorType?> typeOf, Func<string, HwConstantNode?> constantOf)
+    {
+        if (operation.OperandValueIds is not [var operand] || node is not HwOperationNode
+            {
+                Opcode: "sub", Operands: [var zero, var input],
+                ResultType: { Signedness: HwSignedness.Signed, Width: 32 or 64, FourState: false } type,
+                Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
+            } ||
+            input != signal(operand) || typeOf(input) != type ||
+            constantOf(zero) is not { } constant || constant.Type != type ||
+            constant.BitPattern.Length != type.Width || constant.BitPattern.Any(bit => bit != '0'))
+            return null;
+        string name = IntegralType(type)!;
+        return operation.Signature == $"Negate:{name}({name})" ? zero : null;
+    }
 
     internal static bool MatchesFixedConversion(BehavioralScheduleOperationV1 operation, HwNode node,
         Func<string, string> signal, Func<string, HwBitVectorType?> typeOf, Func<string, HwOperationNode?> auxiliary) =>

@@ -57,15 +57,19 @@ internal static partial class CpuWindowInspectCommand
         var optionNames = args.Where((_, i) => i >= 2 && i % 2 == 0).ToArray();
         bool includeRtl = optionNames.Any(name => name is "--rtl-capture" or "--rtl-capture-sha256");
         bool requireRetentionReport = optionNames.Any(name => name is "--retention-report" or "--retention-report-sha256");
+        bool requireCpuInput = optionNames.Any(name => name is "--cpu-input" or "--cpu-input-sha256");
         bool requireReceipt = optionNames.Any(name => name is "--runtime-receipt" or "--runtime-receipt-sha256" or
             "--runtime-context" or "--runtime-context-sha256");
         bool retainEvidence = optionNames.Contains("--retain-runtime-evidence", StringComparer.Ordinal);
         bool openEvidence = optionNames.Contains("--runtime-evidence-manifest-sha256", StringComparer.Ordinal);
         if (retainEvidence && openEvidence || (retainEvidence || openEvidence) && !requireReceipt || requireReceipt && !includeRtl)
             throw new InvalidDataException("A runtime receipt requires a paired RTL capture and at most one retention mode.");
+        if (requireCpuInput && !requireRetentionReport)
+            throw new InvalidDataException("Checking a retained CPU input requires its pinned retention report.");
         List<string> files = ["--runtime-state", "--step-trace"];
         if (includeRtl) files.Add("--rtl-capture");
         if (requireRetentionReport) files.Add("--retention-report");
+        if (requireCpuInput) files.Add("--cpu-input");
         if (requireReceipt) files.AddRange(["--runtime-receipt", "--runtime-context"]);
         string[] evidenceOptions = retainEvidence ? ["--retain-runtime-evidence"] :
             openEvidence ? ["--runtime-evidence-manifest-sha256"] : [];

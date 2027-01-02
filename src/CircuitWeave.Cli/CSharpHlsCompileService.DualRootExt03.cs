@@ -51,9 +51,10 @@ public sealed partial class CSharpHlsCompileService
         ArgumentNullException.ThrowIfNull(pair);
         ArgumentNullException.ThrowIfNull(pinnedFiles);
         var options = new Dictionary<string, string>(pinnedFiles, StringComparer.Ordinal);
+        bool includeReplay = options.Remove("--include-replay-summary", out _);
         bool requireCoverage = options.Remove("--dual-elastic-require-coverage", out var coverage);
         if (requireCoverage && !IsDualCoverageMode(coverage))
-            throw new InvalidDataException("FG-08/09-COVERAGE: Expected true, round-robin-v2 or joint-reset-v3.");
+            throw new InvalidDataException($"FG-08/09-COVERAGE: Expected {DualCoverageModes}.");
         string[] names = ["export", "expectations", "trace", "vectors"];
         if (options.ContainsKey("--dual-elastic-host")) names = [.. names, "host", "capture"];
         if (invocation == Guid.Empty || options.Count != names.Length * 2 || names.Any(name =>
@@ -92,6 +93,6 @@ public sealed partial class CSharpHlsCompileService
         var result = pair.Replay(expected.Workers, trace.Edges, (_, sample) => post.Add(sample), token);
         if (requireCoverage) RequireDualCoverage(result, trace.Edges, coverage!, token);
         return CheckDualExt03Samples(pair.First.Candidate.HandshakePlan!, pair.Top, identity.TopModule, rtl,
-            invocation, trace.Edges, post.MoveToImmutable(), options, token);
+            invocation, trace.Edges, post.MoveToImmutable(), options, token, includeReplay ? result : null, coverage);
     }
 }

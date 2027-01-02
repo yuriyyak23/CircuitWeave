@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -8,6 +9,46 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Recognizes only a newly created, immediately invoked static method group.</summary>
 internal static class ImmediateStaticDelegate
 {
+    internal sealed record CapturedReceiver(IMethodSymbol Target, IMethodSymbol Invoke, SyntaxNode Call);
+
+    internal static bool TryCaptureReceiver(IOperation value, SemanticModel model, CancellationToken token,
+        out CapturedReceiver capture)
+    {
+        capture = null!;
+        IOperation operand = UnwrapDelegate(value);
+        if (value.Syntax.SyntaxTree != model.SyntaxTree ||
+            operand is not IDelegateCreationOperation
+                { Target: IMethodReferenceOperation { Instance: null, Method: { } capturedMethod } } ||
+            value.Syntax.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault() is not { } site ||
+            model.GetOperation(site, token) is not IInvocationOperation { Instance: { } receiver } invocation ||
+            !TryResolve(invocation, out var target) ||
+            !SymbolEqualityComparer.Default.Equals(target, capturedMethod) ||
+            !SymbolEqualityComparer.Default.Equals(value.Type, receiver.Type) ||
+            UnwrapDelegate(receiver) is not IDelegateCreationOperation
+                { Target: IMethodReferenceOperation sourceReference } ||
+            operand is not IDelegateCreationOperation { Target: IMethodReferenceOperation capturedReference } ||
+            sourceReference.Syntax.SyntaxTree != capturedReference.Syntax.SyntaxTree ||
+            sourceReference.Syntax.Span != capturedReference.Syntax.Span)
+            return false;
+        capture = new(target, invocation.TargetMethod, site);
+        return true;
+    }
+
+    internal static bool TryResolveCaptured(IInvocationOperation invocation,
+        IReadOnlyDictionary<CaptureId, CapturedReceiver>? captures, out IMethodSymbol target)
+    {
+        target = null!;
+        if (captures is null || invocation.Instance is not { } receiver ||
+            UnwrapDelegate(receiver) is not IFlowCaptureReferenceOperation reference ||
+            !captures.TryGetValue(reference.Id, out var capture) ||
+            capture.Call.SyntaxTree != invocation.Syntax.SyntaxTree || capture.Call.Span != invocation.Syntax.Span ||
+            !SymbolEqualityComparer.Default.Equals(capture.Invoke, invocation.TargetMethod) ||
+            !SymbolEqualityComparer.Default.Equals(capture.Invoke.ContainingType, reference.Type))
+            return false;
+        target = capture.Target;
+        return true;
+    }
+
     // Direct calls share the same closed, capture-free top-level local profile.
     internal static bool TryResolveDirectLocal(IInvocationOperation invocation, out IMethodSymbol target,
         SemanticModel? sourceModel = null)
@@ -42,9 +83,7 @@ internal static class ImmediateStaticDelegate
         SemanticModel? sourceModel = null)
     {
         target = null!;
-        IOperation? receiver = invocation.Instance;
-        while (receiver is not null && DelegateOperand(receiver) is { } operand)
-            receiver = operand;
+        IOperation? receiver = invocation.Instance is { } instance ? UnwrapDelegate(instance) : null;
         if (invocation.TargetMethod is not { MethodKind: MethodKind.DelegateInvoke } invoke ||
             receiver is not IDelegateCreationOperation
             {
@@ -83,8 +122,9 @@ internal static class ImmediateStaticDelegate
                 return false;
         var seen = new HashSet<int>();
         foreach (var argument in invocation.Arguments)
-            if (argument is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { } formal } ||
-                formal.Ordinal < 0 || formal.Ordinal >= invoke.Parameters.Length || !seen.Add(formal.Ordinal) ||
+            if (argument.Parameter is not { } formal ||
+                (argument.ArgumentKind != ArgumentKind.Explicit && !IsLiteralDefaultArgument(argument)) ||
+                (uint)formal.Ordinal >= (uint)invoke.Parameters.Length || !seen.Add(formal.Ordinal) ||
                 !SymbolEqualityComparer.Default.Equals(formal, invoke.Parameters[formal.Ordinal]) ||
                 !SymbolEqualityComparer.Default.Equals(argument.Value.Type, formal.Type))
                 return false;
@@ -92,6 +132,20 @@ internal static class ImmediateStaticDelegate
         target = method;
         return true;
     }
+
+    // Omitted delegate arguments come from Invoke's signature, not the method group.
+    // Exclude attributed parameters and synthesized caller-dependent defaults.
+    internal static bool IsLiteralDefaultArgument(IArgumentOperation argument) =>
+        argument is
+        {
+            ArgumentKind: ArgumentKind.DefaultValue,
+            IsImplicit: true,
+            Parameter: { IsOptional: true, HasExplicitDefaultValue: true, RefKind: RefKind.None } formal,
+            Value: ILiteralOperation { ConstantValue: { HasValue: true, Value: { } literal } } value
+        } &&
+        formal.GetAttributes().IsEmpty &&
+        SymbolEqualityComparer.Default.Equals(value.Type, formal.Type) &&
+        Equals(literal, formal.ExplicitDefaultValue);
 
     // An identity conversion of the exact delegate type can only preserve the
     // receiver. Any conversion that changes its type remains outside this profile.
@@ -107,6 +161,12 @@ internal static class ImmediateStaticDelegate
         } when SymbolEqualityComparer.Default.Equals(type, operandType) => operand,
         _ => null
     };
+
+    private static IOperation UnwrapDelegate(IOperation operation)
+    {
+        while (DelegateOperand(operation) is { } operand) operation = operand;
+        return operation;
+    }
 
     private static SemanticModel? ResolveLocalModel(IInvocationOperation invocation, IMethodSymbol method,
         SemanticModel? sourceModel, bool immediate)

@@ -37,12 +37,16 @@ public sealed partial class CSharpHlsCompileService
                 if (args.Contains("--dual-elastic-host", StringComparer.Ordinal))
                     files = [.. files, "--dual-elastic-host", "--dual-elastic-capture"];
             }
-            bool coverage = inspect && args.Where((_, i) => i >= 2 && i % 2 == 0)
-                .Contains("--dual-elastic-require-coverage", StringComparer.Ordinal);
+            string[] switches = inspect ? args.Where((_, i) => i >= 2 && i % 2 == 0)
+                .Where(key => key is "--dual-elastic-require-coverage" or "--include-replay-summary")
+                .Distinct(StringComparer.Ordinal).ToArray() : [];
             var options = CpuWindowInspectCommand.PinnedFileOptions(args, false, files,
-                coverage ? ["--dual-elastic-require-coverage"] : []);
-            if (coverage && !IsDualCoverageMode(options["--dual-elastic-require-coverage"]))
-                throw new InvalidDataException("FG-08/09-COVERAGE: Expected true, round-robin-v2 or joint-reset-v3.");
+                switches);
+            if (options.TryGetValue("--dual-elastic-require-coverage", out var coverage) && !IsDualCoverageMode(coverage))
+                throw new InvalidDataException($"FG-08/09-COVERAGE: Expected {DualCoverageModes}.");
+            if (options.TryGetValue("--include-replay-summary", out var summary) &&
+                (summary != "true" || !options.ContainsKey("--dual-elastic-host")))
+                throw new InvalidDataException("FG-08/09-EXT03: Replay summary requires true and pinned Host and capture inputs.");
             var spec = DecodeDualExt03<Composition>(CpuWindowInspectCommand.ReadPinnedJson(
                 options["--composition"], options["--composition-sha256"], 65536, token), token);
             options.Remove("--composition");

@@ -51,16 +51,18 @@ public sealed partial class CSharpHlsCompileService
 
     private const string DualRoundRobinCoverage = "round-robin-v2";
     private const string DualJointResetCoverage = "joint-reset-v3";
+    private const string DualSharedSlotCoverage = "shared-slot-v4";
+    private const string DualCoverageModes = "true, round-robin-v2, joint-reset-v3 or shared-slot-v4";
 
     private static bool IsDualCoverageMode(string? mode) =>
-        mode is "true" or DualRoundRobinCoverage or DualJointResetCoverage;
+        mode is "true" or DualRoundRobinCoverage or DualJointResetCoverage or DualSharedSlotCoverage;
 
     private static void RequireDualCoverage(DualElasticReplayResult replay, ImmutableArray<DualElasticEdge> edges,
         string mode, CancellationToken token)
     {
         if (replay.ContendedGrants == 0)
             throw new InvalidDataException("FG-08/09-COVERAGE: No contended grant.");
-        if ((mode is DualRoundRobinCoverage or DualJointResetCoverage) &&
+        if ((mode is DualRoundRobinCoverage or DualJointResetCoverage or DualSharedSlotCoverage) &&
             (replay.ContendedGrantsByWorker is not [> 0, > 0] || replay.ConsecutiveContendedAlternations == 0))
             throw new InvalidDataException("FG-08/09-COVERAGE: Expected alternating consecutive contended grants to both workers.");
         int[] pending = [0, 0];
@@ -106,8 +108,10 @@ public sealed partial class CSharpHlsCompileService
         for (int w = 0; w < 2; w++)
             if (!isolated[w] || !held[w] || !recovered[w])
                 throw new InvalidDataException($"FG-08/09-COVERAGE: Worker {w} isolatedStall={isolated[w]}, outputHeld={held[w]}, resetDrop={flushed[w]}, retiredAfterDrop={recovered[w]}.");
-        if (mode == DualJointResetCoverage && !jointRecovery)
+        if ((mode is DualJointResetCoverage or DualSharedSlotCoverage) && !jointRecovery)
             throw new InvalidDataException("FG-08/09-COVERAGE: Expected shared output stall immediately before reset with both workers pending and retirement of both after that reset.");
+        if (mode == DualSharedSlotCoverage && replay.SharedSlotReplacementsByWorker is not [> 0, > 0])
+            throw new InvalidDataException("FG-08/09-COVERAGE: Expected same-edge retirement and replacement of the shared slot in both worker directions.");
     }
 
     private static CSharpHlsCompileResponse InspectDualElastic(byte[] current, ElasticHandshakePlan plan,

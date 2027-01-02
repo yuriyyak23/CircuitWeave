@@ -544,7 +544,7 @@ public sealed partial class CSharpHlsCompileService
         bool inspectDual = !dualLineage && dualInputs.Any(key => optional.ContainsKey(key) || optional.ContainsKey(key + "-sha256"));
         if (optional.TryGetValue("--dual-elastic-require-coverage", out var coverage) &&
             (!IsDualCoverageMode(coverage) || !inspectDual || !dualElastic))
-            return new(CompilerOutcome.Refused, "FG-08/09-COVERAGE: Expected true, round-robin-v2 or joint-reset-v3 with dual elastic inspection.", true);
+            return new(CompilerOutcome.Refused, $"FG-08/09-COVERAGE: Expected {DualCoverageModes} with dual elastic inspection.", true);
         if (checkDualLineage && !inspectDual || inspectDual && (!dualElastic || dualInputs.Any(key =>
             !optional.ContainsKey(key) || !Digest(optional.GetValueOrDefault(key + "-sha256")))))
             return new(CompilerOutcome.Refused, "Dual elastic inspection requires all three independently pinned artifacts.", true);

@@ -87,6 +87,11 @@ internal static class CpuWindowPhysicalAxes
             var first = FirstProblem(a);
             var second = FirstProblem(b);
             var memoryIds = first.MemoryPorts.Select(p => p.ResourceId).ToHashSet(StringComparer.Ordinal);
+            // The serial STA problem omits the separately certified operand
+            // address and CMA slots. Include those explicit reservations.
+            var usedResources = first.Operations.Select(op => op.RequiredResourceId)
+                .Append(a.OperandAddress?.RequiredResourceId).Append(a.CmaComplement?.RequiredResourceId)
+                .OfType<string>().ToHashSet(StringComparer.Ordinal);
             if (!first.MemoryPorts.SequenceEqual(second.MemoryPorts) ||
                 first.Resources.Length != second.Resources.Length)
                 throw Refuse("Memory ports or resource inventory changed.");
@@ -105,10 +110,10 @@ internal static class CpuWindowPhysicalAxes
                 if (capacityChanged || intervalChanged)
                 {
                     if ((capacityChanged && !capacityAxis) || (intervalChanged && !issueIntervalAxis) ||
-                        memoryIds.Contains(oldResource.Id) ||
+                        memoryIds.Contains(oldResource.Id) || !usedResources.Contains(oldResource.Id) ||
                         oldResource.Capacity < 1 || newResource.Capacity < 1 ||
                         oldResource.IssueIntervalCycles is < 1 or > 32 || newResource.IssueIntervalCycles is < 1 or > 32)
-                        throw Refuse("A resource outside the selected axis changed.");
+                        throw Refuse($"Resource {oldResource.Id} is outside the selected axis or has no bound operation.");
                     capacityChanges.Add(new { oldResource.Id, beforeCapacity = oldResource.Capacity,
                         afterCapacity = newResource.Capacity, beforeIssueInterval = oldResource.IssueIntervalCycles,
                         afterIssueInterval = newResource.IssueIntervalCycles });

@@ -79,7 +79,8 @@ public sealed partial class CSharpHlsCompileService
 
     private static CSharpHlsCompileResponse CheckDualExt03Samples(ElasticHandshakePlan plan,
         DualElasticCandidate dual, string top, byte[] rtl, Guid invocation, ImmutableArray<DualElasticEdge> edges,
-        ImmutableArray<DualElasticPostEdge> postEdges, IReadOnlyDictionary<string, string> options, CancellationToken token)
+        ImmutableArray<DualElasticPostEdge> postEdges, IReadOnlyDictionary<string, string> options, CancellationToken token,
+        DualElasticReplayResult? replaySummary = null, string? coverageMode = null)
     {
         static void Require(bool ok, string reason)
         {
@@ -207,7 +208,8 @@ public sealed partial class CSharpHlsCompileService
 
         bool hasHost = options.ContainsKey("--dual-elastic-host");
         bool hasCapture = options.ContainsKey("--dual-elastic-capture");
-        Require(hasHost == hasCapture, "Host profile and capture are required together.");
+        Require(hasHost == hasCapture && (replaySummary is null || hasCapture),
+            "Host profile and capture are required together and for a replay summary.");
         if (!hasHost)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -233,9 +235,10 @@ public sealed partial class CSharpHlsCompileService
         int matched = ClockedParityObservation.ReplaySingle(request, observation, host.IverilogPath, host.VvpPath);
         Require(matched == edges.Length, "Replayed edge count differs.");
         token.ThrowIfCancellationRequested();
-        return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+        var report = new
         {
-            schema = "cw.dual-elastic-ext03-inspection/v1", status = "CandidateOnly", invocation,
+            schema = replaySummary is null ? "cw.dual-elastic-ext03-inspection/v1" : "cw.dual-elastic-ext03-inspection/v2",
+            status = "CandidateOnly", invocation,
             exportSha256 = options["--dual-elastic-export-sha256"], traceSha256 = vectors.TraceSha256,
             expectationsSha256 = options["--dual-elastic-expectations-sha256"],
             vectorsSha256 = vectorsPin, hostSha256 = options["--dual-elastic-host-sha256"],
@@ -245,7 +248,24 @@ public sealed partial class CSharpHlsCompileService
             matchedSamples = vectors.Vectors.Length, preEdgeSamples = edges.Length - 1, resetWarmupSamples = 1,
             publication = "NotRun", qualification = "NotRun",
             independentlyVerified = false
-        }, DualExt03Json));
+        };
+        if (replaySummary is null)
+            return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(report, DualExt03Json));
+        Require(replaySummary.Edges == matched, "Replay summary and capture edge counts differ.");
+        var detailed = JsonSerializer.SerializeToNode(report, DualExt03Json)!.AsObject();
+        detailed["replaySummary"] = JsonSerializer.SerializeToNode(new
+        {
+            workers = Enumerable.Range(0, 2).Select(worker => new
+            {
+                worker, accepted = replaySummary.Accepted[worker], retired = replaySummary.Retired[worker],
+                dropped = replaySummary.Dropped[worker], contendedGrants = replaySummary.ContendedGrantsByWorker[worker],
+                sharedSlotReplacements = replaySummary.SharedSlotReplacementsByWorker[worker]
+            }),
+            replaySummary.ContendedGrants, replaySummary.ConsecutiveContendedAlternations,
+            replaySummary.SharedStallEdges, replaySummary.ResetEdges,
+            coverageMode, coverage = coverageMode is null ? "NotRun" : "Matched"
+        }, DualExt03Json);
+        return new(CompilerOutcome.CandidateOnly, detailed.ToJsonString(DualExt03Json));
     }
 
     private static ExternalSimulationRequest BindDualExt03Host(DualHost host, string top,

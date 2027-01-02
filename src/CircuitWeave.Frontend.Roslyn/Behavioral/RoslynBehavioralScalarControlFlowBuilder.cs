@@ -847,6 +847,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 }
             Dictionary<BasicBlock, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>> capturesAtExit = new Dictionary<BasicBlock,
                 Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
+            Dictionary<BasicBlock, Dictionary<CaptureId, ImmediateStaticDelegate.CapturedReceiver>> delegateReceiversAtExit = [];
             Dictionary<BasicBlock, BehavioralTerminator> terminatorsByBlock = new Dictionary<BasicBlock, BehavioralTerminator>();
             Dictionary<BasicBlock, string[]> returnValuesByBlock = new Dictionary<BasicBlock, string[]>();
             foreach (BasicBlock block in topological)
@@ -950,11 +951,22 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         if (predecessors.All(p => rectangularArraysAtExit[p].TryGetValue(pair.Key, out var other) &&
                             other == pair.Value))
                             rectangularArrays.Add(pair.Key, pair.Value);
+                // A captured method group has no runtime value or phi. Keep
+                // only the very same definition along every incoming edge.
+                Dictionary<CaptureId, ImmediateStaticDelegate.CapturedReceiver> delegateReceivers = [];
+                if (predecessors.Length != 0)
+                    foreach (var pair in delegateReceiversAtExit[predecessors[0]])
+                        if (predecessors.All(p => delegateReceiversAtExit[p].TryGetValue(pair.Key, out var other) &&
+                            ReferenceEquals(other, pair.Value)))
+                            delegateReceivers.Add(pair.Key, pair.Value);
+                if (delegateReceivers.Count + currentCaptures.Count > 64 ||
+                    delegateReceivers.Keys.Any(currentCaptures.ContainsKey))
+                    return Refuse("CFG flow-capture join must preserve distinct receiver and scalar definitions within the 64-capture cap.");
                 var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
                     currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
                     constantTables: tables, boundedZeroArrays: boundedArrays, sourceModel: semanticModel,
-                    boundedRectangularArrays: rectangularArrays);
+                    boundedRectangularArrays: rectangularArrays, delegateReceivers: delegateReceivers);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
                 bool HasIncomingRangeProof(IOperation update, ImmutableArray<IOperation> operations, int updatePosition)
                 {
@@ -987,6 +999,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     cancellationToken.ThrowIfCancellationRequested();
                     if (operation is IFlowCaptureOperation flowCapture)
                     {
+                        if (!allowMultiResult && flowCapture.Value.Type?.TypeKind == TypeKind.Delegate)
+                        {
+                            if (delegateReceivers.Count + currentCaptures.Count >= 64 ||
+                                currentCaptures.ContainsKey(flowCapture.Id) ||
+                                !ImmediateStaticDelegate.TryCaptureReceiver(flowCapture.Value, semanticModel, cancellationToken, out var receiver) ||
+                                !delegateReceivers.TryAdd(flowCapture.Id, receiver))
+                                return Refuse("A captured delegate must be the exact receiver of one immediate static invocation.");
+                            continue;
+                        }
+                        if (delegateReceivers.ContainsKey(flowCapture.Id))
+                            return Refuse("A scalar capture cannot overwrite an immediate delegate receiver.");
                         if (flowCapture.Value.Type is null ||
                             RoslynBehavioralScalarBuilder.ScalarType(flowCapture.Value.Type) is not { } captureType)
                             return Refuse("Flow-capture definition must have one exact built-in scalar type.");
@@ -994,7 +1017,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             (RoslynBehavioralScalarBuilder.ScalarType(captureOperationType) is not { } operationType ||
                              operationType != captureType))
                             return Refuse("Flow-capture operation type must match its exact scalar value type.");
-                        if (!currentCaptures.ContainsKey(flowCapture.Id) && currentCaptures.Count >= 64)
+                        if (!currentCaptures.ContainsKey(flowCapture.Id) &&
+                            currentCaptures.Count + delegateReceivers.Count >= 64)
                             return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
                         currentCaptures[flowCapture.Id] = (Lower(flowCapture.Value), captureType);
                         continue;
@@ -1244,6 +1268,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 boundedArraysAtExit.Add(block, boundedArrays);
                 rectangularArraysAtExit.Add(block, rectangularArrays);
                 capturesAtExit.Add(block, currentCaptures);
+                delegateReceiversAtExit.Add(block, delegateReceivers);
             }
 
             BehavioralFunctionBodyBlock[] bodyBlocks = topological.Select(block =>
